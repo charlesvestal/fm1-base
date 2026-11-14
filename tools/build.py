@@ -7,10 +7,10 @@
 
   tools/build.py APP_DIR [--release X.Y[.Z][-suffix]] [--no-ble]
   tools/build.py APP_DIR --host        the host simulator instead: APP_DIR/build/host/NAME_host (cc, no toolchain)
-  tools/build.py APP_DIR --web         the browser emulator instead: APP_DIR/build/emu/ (emcc); the page is the
-                                       simulator alone (panel, screen, sound, screen reader), for a site to link or frame;
+  tools/build.py APP_DIR --web         the browser emulator instead: APP_DIR/build/emu/ (zig cc, the Zig
+                                       tools/setup_toolchain.sh pins); the page is the simulator alone (panel, screen, sound, screen reader), for a site to link or frame;
                                        an app may bring its own (APP_DIR/web/emu/index.html, worklet.js)
-  tools/build.py APP_DIR --rfm1        the app as an .rfm1 instead: APP_DIR/build/rfm1/ID-dev+COMMIT.rfm1 (emcc), the
+  tools/build.py APP_DIR --rfm1        the app as an .rfm1 instead: APP_DIR/build/rfm1/ID-dev+COMMIT.rfm1 (zig cc), the
                                        host simulator in WebAssembly for host apps (RemoteFM1 for iOS: RemoteFM1IOS's
                                        docs/RFM1-FORMAT.md); host/rfm1.c, tools/rfm1_pack.py. With --release X.Y:
                                        APP_DIR/build/NAME-X.Y.rfm1, beside the release's package
@@ -47,12 +47,12 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              that nothing calls or loads the chip ROM skips them
   mul64_check_skip = ["mul_f256"]   functions the note on inlined 64-bit multiplies beside loads leaves out
                              (felucca-bsp docs/CPU.md; the compiler runtime's __* are left out anyway)
-  web_cflags = ["-sX=1"]     more emcc flags for the emulator, compiling and linking (fm1-ripple: Lua's setjmp in
-                             WebAssembly itself, -sSUPPORT_LONGJMP=wasm)
+  web_cflags = ["-mX"]       more zig cc flags for the emulator, compiling and linking (wasm32-wasi: Lua's setjmp,
+                             for one, is wasm exception handling, -mllvm -wasm-enable-sjlj)
   web = ["build/web/*.c"]    units for the browser's emulator only (relative to APP_DIR, globs too): what the device
                              loads at run time, linked in (fm1-ripple's currents)
   web_link = ["build/web/*.a"]   archives linked into the browser's emulator as they are (relative to APP_DIR, globs
-                             too): what a firmware builds for it itself (fm1-ripple: its C++ currents, by emcc)
+                             too): what a firmware builds for it itself, for wasm32-wasi (zig cc or zig c++)
   vendored = ["third_party/"]   other people's libraries, compiled for the FM-1 with their machine-specific code off
                              by flags: the register check skips them entirely (it reads the text: x86 asm behind
                              an #if would fail it)
@@ -2001,9 +2001,10 @@ def o2_level(flags, f, os_units):
     return [a if a not in ("-O2", "-Os", "-Oz") else "-Os" if f in os_units else "-O2" for a in flags]
 
 
-def o2_objects(cc, base_flags, out):
+def o2_objects(cc, base_flags, out, env=None):
     """the o2 units compiled apart (each with its own flags: o2_cflags, o2_include, its directory) for the host or the
-    browser; their objects"""
+    browser; their objects. cc: the compiler command, a name or a list (zig cc and its target)"""
+    cc = [cc] if isinstance(cc, str) else list(cc)
     extra = [*CONF.get("o2_cflags", []), *[a for h in CONF.get("o2_include", []) for a in ("-include", str(APP / h))],
              *slot_flags()]
     out.mkdir(parents=True, exist_ok=True)
@@ -2011,8 +2012,8 @@ def o2_objects(cc, base_flags, out):
 
     def one(job):
         f, o = job
-        r = subprocess.run([cc, *base_flags, *extra, f"-I{f.parent}", "-c", str(f), "-o", str(o)],
-                           capture_output=True, text=True)
+        r = subprocess.run([*cc, *base_flags, *extra, f"-I{f.parent}", "-c", str(f), "-o", str(o)],
+                           capture_output=True, text=True, env=env)
         return r.stderr if r.returncode else ""
     with ThreadPoolExecutor(8) as ex:
         errs = [e for e in ex.map(one, jobs) if e]
@@ -2022,7 +2023,7 @@ def o2_objects(cc, base_flags, out):
     return [str(o) for _, o in jobs]
 
 
-def web_objects(base_flags, out):
+def web_objects(cc, base_flags, out, env=None):
     """fm1.toml web = [...]: units compiled into the browser's emulator only (a firmware's plug-ins, linked in where
     the device loads them at run time), relative to APP_DIR (globs too); their objects"""
     files = [f for u in CONF.get("web", []) for f in (sorted(APP.glob(u)) if any(ch in u for ch in "*?[") else [APP / u])]
@@ -2031,7 +2032,7 @@ def web_objects(base_flags, out):
 
     def one(job):
         f, o = job
-        r = subprocess.run(["emcc", *base_flags, f"-I{f.parent}", "-c", str(f), "-o", str(o)], capture_output=True, text=True)
+        r = subprocess.run([*cc, *base_flags, f"-I{f.parent}", "-c", str(f), "-o", str(o)], capture_output=True, text=True, env=env)
         return r.stderr if r.returncode else ""
     with ThreadPoolExecutor(8) as ex:
         errs = [e for e in ex.map(one, jobs) if e]
@@ -2348,32 +2349,59 @@ def emu_parts_out(emu, parts):
     print(f"emu      parts: {' '.join(parts)}")
 
 
+def web_cc():
+    """the browser builds' compiler (--web, --rfm1), and the environment to run it in: zig cc for wasm32-wasi, a
+    reactor (clang with a wasi-libc it builds from the source it ships: one signed archive, no package tree): ZIG,
+    else the Zig tools/setup_toolchain.sh pinned in .toolchain/ (fm1-base's, or the app repository's with fm1-base
+    a submodule), else zig on the PATH; its caches inside the repository, not in the user's home"""
+    pinned = [d / "zig" / "zig" for d in (SRC / ".toolchain", APP.parent.parent / ".toolchain") if (d / "zig" / "zig").exists()]
+    zig = os.environ.get("ZIG") or (str(pinned[0]) if pinned else "zig")
+    cache = pinned[0].parent.parent if pinned else OUT
+    env = {**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(cache / "zig-cache"), "ZIG_LOCAL_CACHE_DIR": str(OUT / "zig-cache")}
+    return [zig, "cc", "-target", "wasm32-wasi", "-mexec-model=reactor"], env
+
+
+def radio_note(what):
+    """what a browser build does with the app's radios (fm1.toml ble, wifi): fm1-base's stand-ins (host/plat_host.c;
+    the own Wi-Fi stack's radio, host/wifi_fake), never a radio stack's own code, JieLi's or the own one; the device
+    build keeps them as they are"""
+    radios = [n for n, on in (("Bluetooth", BLE), ("Wi-Fi", WIFI or WIFI_OWN)) if on]
+    if radios:
+        one = len(radios) == 1
+        print(f"{what}: {' and '.join(radios)} as fm1-base's stand-in{'' if one else 's'} (host/), no radio; the device "
+              f"build has the real {'one' if one else 'ones'}")
+
+
 def build_web():
     """the host simulator in WebAssembly (web/emu/emu_web.c) and its page, in OUT/emu; the screen reader's voice
     (eSpeak NG, GPL: a separate program the page loads) from an fm1-reader checkout next to fm1-base, if there"""
     import shutil
     emu = OUT / "emu"
     emu.mkdir(parents=True, exist_ok=True)
+    cc, env = web_cc()
+    radio_note("emu")
     web_inc = [f"-I{d}" for d in (SRC / "host", SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))]
     wf = CONF.get("web_cflags", [])
     if CONF.get("sd"):                       # (the card in memory, emu_web.c web_card_new: FatFs formats it; a card's
-        wf = [*wf, "-DFF_USE_MKFS=1", "-sALLOW_MEMORY_GROWTH=1"]   # files can be big)
-    o2_objs = o2_objects("emcc", ["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],
-                         emu / "o2")
-    o2_objs += web_objects(["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],
-                           emu / "web")
+        wf = [*wf, "-DFF_USE_MKFS=1"]        # files can be big: wasm-ld lets the memory grow by default)
+    o2_objs = o2_objects(cc, ["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],
+                         emu / "o2", env)
+    o2_objs += web_objects(cc, ["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],
+                           emu / "web", env)
     parts = emu_parts()
-    cmd = ["emcc", "-O2", "-ffp-contract=off", "-std=gnu99", "-Wall", "-Wno-unused-function", "-Wno-unused-parameter",
+    # a WASI reactor with the exports the worklet calls, a 1 MiB stack, 32 MiB of memory
+    link = ["-g0", "-Wl,--export-dynamic", "-Wl,--strip-all", "-Wl,-z,stack-size=1048576", "-Wl,--initial-memory=33554432"]
+    cmd = [*cc, "-O2", "-ffp-contract=off", "-std=gnu99", "-Wall", "-Wno-unused-function", "-Wno-unused-parameter",
            "-Wno-unused-variable", "-DPLAT_HOST", "-DPLAT_WEB", *opt_flags(), *(f"-DFM1B_EMU_{p.upper()}=1" for p in parts), *["-DFM1B_BLE=1"] * BLE, *["-DFM1B_BLE_CENTRAL=1"] * (BLE and bool(CONF.get("ble_central"))), *["-DFM1B_BT_AUDIO=1"] * bta_sim(), *(bta_mem_flags() if bta_sim() else []), *["-DFM1B_WIFI=1"] * WIFI, *wifi_own_flags(host=True), *(f'-DAPP_VERSION="{VERSION}"',) * bool(VERSION),
            *(f"-I{d}" for d in (SRC / "host", SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))),
-           *wf, "--no-entry", "-sSTANDALONE_WASM", "-sSTACK_SIZE=1048576", "-sINITIAL_MEMORY=33554432", "-sFILESYSTEM=0",
+           *wf, *link,
            "-o", str(emu / "app.wasm"), str(SRC / "web" / "emu" / "emu_web.c"), *o2_objs,
            *[str(f) for u in CONF.get("web_link", []) for f in (sorted(APP.glob(u)) if any(ch in u for ch in "*?[")
-                                                               else [APP / u])]]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+                                                               else [APP / u])], "-lm"]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     sys.stderr.write(r.stderr)
     if r.returncode:
-        raise SystemExit("build: the emulator did not compile (emcc: Emscripten)")
+        raise SystemExit("build: the emulator did not compile (zig cc: tools/setup_toolchain.sh, or ZIG)")
     # the page: the app's own (APP_DIR/web/emu/index.html, worklet.js), or fm1-base's
     web = {f: (APP / "web" / "emu" / f if (APP / "web" / "emu" / f).exists() else SRC / "web" / "emu" / f)
            for f in ("index.html", "worklet.js")}
@@ -2425,7 +2453,8 @@ def c_str(s):
 def build_rfm1():
     """the host simulator in WebAssembly with host/rfm1.c's exports, packed as an .rfm1 (tools/rfm1_pack.py): the
     manifest from fm1.toml, app.h and git; the credits and licence texts of the app, fm1-base, felucca-bsp and
-    Emscripten's runtime"""
+    wasi-libc (zig cc's C library, compiled in)"""
+    import shutil
     out = OUT / "rfm1"
     out.mkdir(parents=True, exist_ok=True)
     repo = Path(git("rev-parse", "--show-toplevel") or APP.parent)
@@ -2441,8 +2470,9 @@ def build_rfm1():
     url = re.sub(r"\.git$", "", url)
     source_url = f"{url}@{head}" if head else url
     base_head = git("rev-parse", "HEAD", cwd=SRC)
-    emver = subprocess.run(["emcc", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
-    emver = re.search(r"\) ([0-9][^ ]*)", emver)[1] if re.search(r"\) ([0-9][^ ]*)", emver) else emver
+    cc, env = web_cc()
+    radio_note("rfm1")
+    zig_version = subprocess.run([cc[0], "version"], capture_output=True, text=True, env=env).stdout.strip() or "?"
     authors = CONF.get("authors") or ([CONF["author"]] if CONF.get("author") else None)
     authors = authors or [a for a in [git("log", "--reverse", "--format=%an", cwd=repo).split("\n")[0]] if a]
     mem = int(CONF.get("rfm1_memory_mib", 8))
@@ -2463,42 +2493,40 @@ def build_rfm1():
         f"#define RFM1_ID {c_str(rid)}\n#define RFM1_NAME {c_str(app_name)}\n#define RFM1_VERSION {c_str(version)}\n"
         f"#define RFM1_SOURCE_URL {c_str(source_url)}\n#define RFM1_LICENSE {c_str(licence)}\n"
         f"#define RFM1_CREDITS \\\n{c_str(credits)}\n")
-    # the licence texts: the app's, fm1-base's, felucca-bsp's, Emscripten's (its runtime and musl are compiled in)
+    # the licence texts: the app's, fm1-base's, felucca-bsp's, wasi-libc's (zig cc's C library, compiled in)
     lic = []
     for f in [repo / "LICENSE", repo / "COPYING", *sorted((repo / "LICENSES").glob("*")), repo / "LICENSING.md"]:
         if f.is_file():
             lic.append((f"{app_name}: {f.relative_to(repo)}", f))
     lic += [("fm1-base: LICENSE (MPL-2.0)", SRC / "LICENSE"), ("felucca-bsp: LICENSE", BSP / "LICENSE")]
-    em_root = subprocess.run(["em-config", "EMSCRIPTEN_ROOT"], capture_output=True, text=True).stdout.strip()
-    em_lic = next((d / "LICENSE" for d in (Path(em_root), Path(em_root).parent) if em_root and (d / "LICENSE").exists()), None)
-    if em_lic:
-        lic.append(("Emscripten (its runtime, compiled in): LICENSE", em_lic))
-        musl = Path(em_root) / "system" / "lib" / "libc" / "musl" / "COPYRIGHT"
-        if musl.exists():
-            lic.append(("musl libc (in Emscripten's runtime): COPYRIGHT", musl))
+    wasi_lic = Path(shutil.which(cc[0]) or cc[0]).resolve().parent / "lib" / "libc" / "wasi" / "LICENSE"
+    if wasi_lic.exists():
+        lic.append(("wasi-libc (zig cc's C library, compiled in): LICENSE", wasi_lic))
     else:
-        print("rfm1: Emscripten's LICENSE not found (em-config EMSCRIPTEN_ROOT): the file goes without it")
+        print(f"rfm1: wasi-libc's LICENSE not found ({wasi_lic}): the file goes without it")
     lic = [(n, f) for n, f in lic if f.is_file()]
-    feats = ["-mcpu=mvp", "-msign-ext", "-mnontrapping-fptoint", "-mbulk-memory", "-mmutable-globals"]   # wasm3 0.5.0's
+    feats = ["-mcpu=mvp+sign_ext+nontrapping_fptoint+bulk_memory+mutable_globals"]   # wasm3 0.5.0's
     inc = [f"-I{d}" for d in (SRC / "host", SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))]
     defs = ["-DPLAT_HOST", "-DPLAT_WEB", "-DPLAT_RFM1", *opt_flags(), *["-DFM1B_BLE=1"] * BLE,
             *["-DFM1B_BLE_CENTRAL=1"] * (BLE and bool(CONF.get("ble_central"))), *["-DFM1B_WIFI=1"] * WIFI,
             *(f'-DAPP_VERSION="{VERSION}"',) * bool(VERSION)]
-    o2_objs = o2_objects("emcc", [*feats, "-O2", "-ffp-contract=off", "-std=gnu99", "-w", *defs, *inc], out / "o2")
+    o2_objs = o2_objects(cc, [*feats, "-O2", "-ffp-contract=off", "-std=gnu99", "-w", *defs, *inc], out / "o2", env)
     wasm = out / "app.wasm"
-    cmd = ["emcc", *feats, "-O2", "-ffp-contract=off", "-std=gnu99", "-Wall", "-Wno-unused-function",
+    # a WASI reactor with rfm1.c's exports (RF_EXPORT), a 1 MiB stack, and the fixed memory (initial = maximum)
+    cmd = [*cc, *feats, "-O2", "-ffp-contract=off", "-std=gnu99", "-Wall", "-Wno-unused-function",
            "-Wno-unused-parameter", "-Wno-unused-variable", *defs, *inc,
-           "--no-entry", "-sSTANDALONE_WASM", "-sFILESYSTEM=0", "-sSTACK_SIZE=1048576",
-           f"-sINITIAL_MEMORY={mem << 20}", "-sALLOW_MEMORY_GROWTH=0",
-           "-o", str(wasm), str(SRC / "host" / "rfm1.c"), *o2_objs]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+           "-g0", "-Wl,--strip-all", "-Wl,-z,stack-size=1048576",
+           f"-Wl,--initial-memory={mem << 20}", f"-Wl,--max-memory={mem << 20}",
+           "-o", str(wasm), str(SRC / "host" / "rfm1.c"), *o2_objs, "-lm"]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     sys.stderr.write(r.stderr)
     if r.returncode:
-        raise SystemExit("build: the .rfm1 did not compile (emcc: Emscripten; rfm1_memory_mib if the data does not fit)")
+        raise SystemExit("build: the .rfm1 did not compile (zig cc: tools/setup_toolchain.sh, or ZIG; rfm1_memory_mib if "
+                         "the data does not fit)")
     manifest = {"rfm1": 1, "abi": 6, "id": rid, "name": app_name, "version": version, "license": licence,
                 "source_url": source_url, "authors": authors,
                 "glue_url": f"https://github.com/charlesvestal/fm1-base/tree/{base_head}" if base_head else None,
-                "built_by": f"fm1-base {base_head[:7]} tools/build.py --rfm1, emcc {emver}", "memory_mib": mem}
+                "built_by": f"fm1-base {base_head[:7]} tools/build.py --rfm1, zig cc {zig_version}", "memory_mib": mem}
     manifest = {k: v for k, v in manifest.items() if v}
     import json
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False))

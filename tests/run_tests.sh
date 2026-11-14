@@ -10,8 +10,19 @@ set -u
 cd "$(dirname "$0")/.."
 CC="${CC:-cc}"
 PY="${PYTHON:-python3}"
-# the pinned Node (tools/setup_toolchain.sh) for the web tests, where it is
+# the pinned Node and Zig (tools/setup_toolchain.sh), where they are: Node for the web tests; Zig's zig cc builds the
+# browser emulator and the .rfm1 (tools/build.py --web, --rfm1). Without either those tests are skipped, except in CI
+# (CI set, as GitHub's runners set it), which fetches both: there a missing one fails the run.
 [ -d .toolchain/node/bin ] && PATH="$PWD/.toolchain/node/bin:$PATH"
+have_web() { { [ -x "${ZIG:-}" ] || [ -x .toolchain/zig/zig ] || command -v zig >/dev/null 2>&1; } &&
+             command -v node >/dev/null 2>&1; }
+skip_web() {
+    if [ -n "${CI:-}" ]; then
+        echo "  FAIL $1: no Zig or no Node (tools/setup_toolchain.sh --only zig,node), and CI must run it"; FAIL=1
+    else
+        echo "  skip $1 (no Zig or no Node: tools/setup_toolchain.sh --only zig,node)"
+    fi
+}
 # the package's SDK files (tools/fm1pkg_make.py): AC79_SDK, the home checkout, else the pinned three in .toolchain/ac79-sdk
 [ -n "${AC79_SDK:-}" ] || [ ! -d "$HOME/fw-AC79_AIoT_SDK" ] || export AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
 # gen_font.py's Pillow loads FriBiDi (raqm) from the system, and on macOS uv's Python doesn't look in Homebrew's lib
@@ -365,11 +376,11 @@ run host-usb-audio "$PY" tests/host_usb_audio_test.py template/build/host/templa
 # the computer's audio as the app's input (APP_USB_ROUTE, plat_usb_audio_route): tests/route_app
 run host-usb-route sh -c "$PY tools/build.py tests/route_app --host && \
     $PY tests/host_usb_route_test.py tests/route_app/build/host/routetest_host tests/route_app/build/tests/usb_route"
-if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+if have_web; then
     rm -f template/build/rfm1/*.rfm1
     run rfm1 sh -c "$PY tools/build.py template --rfm1 && node tests/rfm1_test.mjs template/build/rfm1/*.rfm1"
 else
-    echo "  skip rfm1 (no emcc or node)"
+    skip_web rfm1
 fi
 # the simulated data area: a file put at its offset in each window, read back there by plat_data (tests/data.txt)
 run host-data sh -c "printf '\\022\\064\\126\\170' > $OUT/data4.bin && \
@@ -397,10 +408,10 @@ run dim-app sh -c "$PY tools/build.py tests/dim_app --host && \
 # the backlight's level (plat_backlight) in the host simulator: tests/bl_app
 run bl-app sh -c "$PY tools/build.py tests/bl_app --host && \
     tests/bl_app/build/host/bltest_host tests/bl_app/tests/bl.txt tests/bl_app/build/host"
-# the browser emulator (tools/build.py --web, emcc): the template's worklet and app.wasm under node (boot, screen, a
+# the browser emulator (tools/build.py --web, zig cc): the template's worklet and app.wasm under node (boot, screen, a
 # key, MIDI in and out); its optional parts' build (fm1.toml emu); then each part's own test, tests/emu_NAME_test.mjs,
 # which builds what it needs (the template is left built as it is: resample, the part on without asking)
-if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+if have_web; then
     export PYTHON="$PY"
     run emu-build "$PY" tools/build.py template --web
     run emu node tests/emu_test.mjs template/build/emu
@@ -411,14 +422,14 @@ if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
     done
     run emu-plain "$PY" tools/build.py template --web
 else
-    echo "  skip emu (no emcc or node)"
+    skip_web emu
 fi
 # and in the browser emulator (web/emu/emu_web.c web_sx_in, web_sx_out_*), its app.wasm under node
-if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+if have_web; then
     run emu-sysex sh -c "$PY tools/build.py tests/sysex_app --web && node tests/sysex_web_test.mjs tests/sysex_app/build/emu"
     run companion-web sh -c "$PY tools/build.py tests/companion_app --web && node tests/companion_web_test.mjs tests/companion_app/build/emu"
 else
-    echo "  skip emu-sysex (no emcc or node)"
+    skip_web emu-sysex
 fi
 # the backup in the host simulator (backup, expect value) on a small app with backup = true: tests/backup_app (the
 # emulator's part "backup" has its own test, emu_backup_test.mjs, on the same app)

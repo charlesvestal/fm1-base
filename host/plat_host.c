@@ -332,7 +332,7 @@ int32_t plat_enc(int role)
     return v;
 }
 uint32_t plat_master(void) { return mirror_in_master(master); }
-#ifdef __EMSCRIPTEN__
+#ifdef PLAT_WEB                        /* (the browser emulator and the .rfm1, both zig cc's wasm32-wasi) */
 int plat_battery(void) { return -1; }  /* the browser emulator has no battery: not read, so none is shown */
 #ifdef APP_BATTERY_RAW
 int32_t plat_battery_raw(void) { return 0; }     /* (not read, as a device's before its first reading) */
