@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
 # Copyright (C) 2026 henri (hdavid)
-"""The host simulator's USB audio (host/plat_host.c usb_play, usb_rec) with the template, which mixes the computer's
-audio at MASTER and records the master (no APP_USB_CAPTURE): a computer plays a known stereo signal
-(16-bit: a sine on L, a ramp on R) while it records; with MASTER at full and the template silent, the recording is
-the signal, every frame, bit for bit, from the render that started after usb_play. Then MASTER at half: the
-recording the signal at master^2 (main_fm1.c's uac_play gain), within a rounding.
+"""The host simulator's USB audio (host/plat_host.c usb_play, usb_rec) with the template, which records the master (no
+APP_USB_CAPTURE): a computer plays a known stereo signal (16-bit: a sine on L, a ramp on R) while it records. As on the
+device (device/uac_mix.h: uac_tap before uac_play), the recording is the app's render alone, so with the template
+silent it is silence from start to end, and the output (the script's wav) has the signal at MASTER^2 (uac_play's
+gain), every frame, from the render that started after usb_play, then silence.
 
   tests/host_usb_audio_test.py HOST_EXE OUTDIR"""
 import math
@@ -50,24 +50,23 @@ def main() -> int:
     n = 44100
     sig = [(round(12000 * math.sin(2 * math.pi * 997 * i / 44100)), (i * 7) % 65536 - 32768) for i in range(n)]
     wav_write(out / "usb_in.wav", sig)
-    for master, exact in ((4096, True), (2048, False)):
-        run(exe, out, f"master {master}\nwait 100\nusb_rec rec.wav\nusb_play usb_in.wav\nwait 1200\n"
-                      f"expect usb_play_frames {n}\nusb_recstop\n")
+    for master in (4096, 2048):
+        run(exe, out, f"master {master}\nwait 100\nwav out.wav\nusb_rec rec.wav\nusb_play usb_in.wav\nwait 1200\n"
+                      f"expect usb_play_frames {n}\nusb_recstop\nwavstop\n")
         nch, bits, rec = wav_read(out / "rec.wav")
         assert nch == 2 and bits == 16, (nch, bits)
+        assert len(rec) > n, len(rec)
+        assert all(f == (0, 0) for f in rec), "the recording: the app alone (silence), never the computer's audio"
+        nch, bits, got = wav_read(out / "out.wav")
+        assert nch == 2 and bits == 16, (nch, bits)
         g = (master * master >> 12) / 4096.0
-        start = next(i for i, f in enumerate(rec) if f != (0, 0))   # (the first render after usb_play)
-        got = rec[start:start + n]
-        assert len(got) == n, len(got)
-        if exact:
-            bad = [i for i in range(n) if got[i] != sig[i]]
-            assert not bad, f"MASTER full: frame {bad[0]}: {got[bad[0]]} != {sig[bad[0]]}"
-        else:
-            err = max(abs(got[i][c] - sig[i][c] * g) for i in range(n) for c in (0, 1))
-            assert err <= 1.0, err
-        assert all(f == (0, 0) for f in rec[start + n:]), "silence after the computer's audio"
-        print(f"  ok host USB audio, MASTER {master}: {n} frames recorded as played"
-              f"{' bit for bit' if exact else f' x {g:.3f}'} (from frame {start}), silence after")
+        start = next(i for i, f in enumerate(got) if f != (0, 0))   # (the first render after usb_play)
+        assert start + n <= len(got), (start, len(got))
+        err = max(abs(got[start + i][c] - sig[i][c] * g) for i in range(n) for c in (0, 1))
+        assert err <= 2.0, err                      # (the output wav: 24-bit x 32767 / 2^23, truncated)
+        assert all(f == (0, 0) for f in got[start + n:]), "silence after the computer's audio"
+        print(f"  ok host USB audio, MASTER {master}: recording silent ({len(rec)} frames), output the computer's "
+              f"{n} frames x {g:.3f} (from frame {start}, within {err:.1f}), silence after")
     return 0
 
 

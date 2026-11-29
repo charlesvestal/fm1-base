@@ -41,7 +41,9 @@
  *   out                          print the MIDI sent since the last "out" (and forget it; clocks not shown)
  *   expect_out PORT B0 B1 B2     check that this message went out to PORT since the last "out" (USB, BLE, BLE-DEV, USBH)
  *   expect_no_out PORT B0 B1 B2  check that it did not
- *   expect WHAT VALUE            check state: exit 1 on mismatch; VALUE "<N" / ">N" is a bound (WHAT data.ADDR: the
+ *   expect WHAT VALUE            check state: exit 1 on mismatch; VALUE "<N" / ">N" is a bound (WHAT: store_writes,
+ *                                store_tries, clocks_out, midi_out, usb_play_gain, usb_audio_full, usb_rec_frames,
+ *                                usb_play_frames, ... below; data.ADDR: the
  *                                flash's byte at ADDR, as plat_data reads it; -1 outside its windows)
  *   reboot                       re-run boot from the simulated flash (persistence test)
  *                                (the app's plat_restart does the same, at the end of its millisecond; expect restarts)
@@ -2507,13 +2509,6 @@ static void sim_render(int32_t *blk)            /* one APP_BLOCK-frame block, as
     memset(usb_ch, 0, sizeof usb_ch);
 #endif
     app_render(blk, APP_BLOCK, uac_full ? 4096u : APP_GAIN(master));
-    if (FM1B_UAC_OUT && usb_play_buf) {         /* the computer's audio at MASTER and plat_usb_play_gain, as uac_mix.h */
-        static int32_t pl[2 * APP_BLOCK];
-        const float g = (float)(uac_full ? 4096u : master * master >> 12) * (float)usb_play_q12 * (1.0f / (4096.0f * 4096.0f));
-        if (usb_play_take(pl, APP_BLOCK))
-            for (k = 0; k < 2u * APP_BLOCK; k++)
-                blk[k] += (int32_t)((float)pl[k] * g);
-    }
 #if HOST_USB_CH
     usb_ch_master(blk);
     if (uwav) {
@@ -2537,6 +2532,14 @@ static void sim_render(int32_t *blk)            /* one APP_BLOCK-frame block, as
 #else
         usb_rec_put(blk, APP_BLOCK);
 #endif
+    }
+    if (FM1B_UAC_OUT && usb_play_buf) {         /* the computer's audio at MASTER and plat_usb_play_gain, after the USB
+                                                 * recording took the app alone, as uac_mix.h (MASTER below with USB audio full) */
+        static int32_t pl[2 * APP_BLOCK];
+        const float g = (float)(uac_full ? 4096u : master * master >> 12) * (float)usb_play_q12 * (1.0f / (4096.0f * 4096.0f));
+        if (usb_play_take(pl, APP_BLOCK))
+            for (k = 0; k < 2u * APP_BLOCK; k++)
+                blk[k] += (int32_t)((float)pl[k] * g);
     }
     {   /* (the USB audio input took it at full level) the speaker: MASTER, slid from the last block's (uac_mix.h) */
         static float last = -1.0f;
