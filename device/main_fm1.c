@@ -901,6 +901,9 @@ static int log_frame(const uint8_t *p, uint32_t n)
  *   2 k0 k1 k2 k3    the keys held (bit k = key k, seven bits a byte, low first)
  *   3 role delta     an encoder turned (EN_*; delta - 64 detents)
  *   4 lo hi          MASTER's position (0..4096, seven bits a byte; 4097 or more: the pot's own again)
+ *   5                the encoders' layout: the answer is F0 7D 4C 43 05 NE F7 (7: the FM-1's roles, EN_SELECT EN_ALGO
+ *                    EN_PRESET EN_K1..EN_K4; 8: an SMK-37 with APP_SMK_8ENC, EN_K1..EN_K8). A firmware before it
+ *                    doesn't answer: the FM-1's
  * Each is added to the panel's own input (plat_fm1.c remote); the answer is F0 7D 4C 43 op F7. */
 static int remote_frame(const uint8_t *p, uint32_t n)
 {
@@ -927,6 +930,11 @@ static int remote_frame(const uint8_t *p, uint32_t n)
             remote.master = v > 4096u ? -1 : (int32_t)v;
         }
         break;
+    case 5: {
+        static const uint8_t layout[7] = {0xF0, 0x7D, 0x4C, 0x43, 5, NE, 0xF7};
+        ota_wire_send(layout, sizeof layout);
+        return 1;
+    }
     default:
         return 1;
     }
