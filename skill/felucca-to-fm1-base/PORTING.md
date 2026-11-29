@@ -148,6 +148,7 @@ Before writing a feature into the app, look for it in fm1-base (`include/plat.h`
 | USB audio output in 24-bit too | `usb_audio_out_24bit` |
 | USB audio input and output as two named devices (two functions), the input's channels named | `usb_audio_split`, `usb_audio_in_name`, `usb_audio_out_name`, `usb_audio_in_channel_names` |
 | the computer's USB audio muted or turned down (usb_audio_out) | `plat_usb_play_gain` |
+| the computer's USB audio as the firmware's input (usb_audio_out) | `APP_USB_ROUTE`, `plat_usb_audio_route`, `plat_usb_audio_in` |
 | lower case in the big fonts | `font_full = ["L"]` |
 | its own exports in the browser build | `APP_WEB` (the app's `web.c`), and its own page in `app/web/emu/` |
 | a second core for part of the render (Melodee's or X0X's `fm1_cpu1`) | `cpu2 = true` and `plat_cpu2_*` (felucca-bsp's `chip/fm1_cpu1.h`, the same core): [docs/SECOND-CORE.md](../../docs/SECOND-CORE.md) |

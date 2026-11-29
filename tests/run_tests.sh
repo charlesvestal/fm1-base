@@ -317,6 +317,9 @@ if sh tests/bt/run.sh; then :; else FAIL=1; fi
 # app drives it: the descriptor, the screen, a chord, the reader over SysEx, the flash image booted from again
 # the simulator's USB audio (usb_play, usb_rec): a computer's signal through the template's MASTER, recorded back
 run host-usb-audio "$PY" tests/host_usb_audio_test.py template/build/host/template_host template/build/tests/usb_audio
+# the computer's audio as the app's input (APP_USB_ROUTE, plat_usb_audio_route): tests/route_app
+run host-usb-route sh -c "$PY tools/build.py tests/route_app --host && \
+    $PY tests/host_usb_route_test.py tests/route_app/build/host/routetest_host tests/route_app/build/tests/usb_route"
 if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
     rm -f template/build/rfm1/*.rfm1
     run rfm1 sh -c "$PY tools/build.py template --rfm1 && node tests/rfm1_test.mjs template/build/rfm1/*.rfm1"

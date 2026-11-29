@@ -713,12 +713,16 @@ void plat_host_patience(uint32_t try_ms, uint32_t total_ms);   /* each try's wai
 /* USB audio full (FM1B_UAC): 1, the USB audio input at full level (the app's render at gain 4096), MASTER for the
  * speaker and headphones only; 0, both at MASTER (the default) */
 void plat_usb_audio_full(int on);
-/* USB audio output as the app's input (FM1B_UAC_OUT): on, the computer's audio is the app's to use (a synth's external
- * input: through its filter and amplifier) and no longer plays after it; off (the default), it plays at MASTER after
- * the app's render. Read once a render: a change takes the next */
+/* USB audio output as the app's input (an app with #define APP_USB_ROUTE in app.h; usb_audio_out): on, the computer's
+ * audio is the app's to use (a synth's external input: through its filter and amplifier) and no longer plays after it;
+ * off (the default), it plays at MASTER and plat_usb_play_gain after the app's render. Read once a render: a change
+ * takes the next. The level is the app's: the input comes as sent, plat_usb_play_gain not applied. The USB recording
+ * (usb_audio_in) takes the app's render, so routed it holds the computer's audio as the app played it (a synth's
+ * external input recorded through it). Without APP_USB_ROUTE neither call exists (and no block is kept) */
 void plat_usb_audio_route(int on);
 /* during app_render, the route on: the computer's audio for this render's frames, stereo interleaved, 24-bit as
- * app_render's lr at full level (+-8388607; silence while nothing plays); 0 with the route off (or no USB audio) */
+ * app_render's lr at full level (+-8388607; silence while nothing plays); 0 with the route off, outside app_render,
+ * or without usb_audio_out. The simulator: its script's usb_play FILE */
 const int32_t *plat_usb_audio_in(void);
 /* USB audio, an app's own channels (fm1.toml usb_audio_in_channels; app.h
  * APP_USB_CAPTURE, below). plat_usb_audio_rec: 1, the computer takes the USB audio input this render

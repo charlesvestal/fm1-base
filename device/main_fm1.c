@@ -16,7 +16,7 @@ extern uint8_t _app_xip_end[];
 #define FS 44100u
 #define REND_FRAMES HALF_FRAMES             /* app_render's frames per call */
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
-#if FELUCCA_UAC_OUT
+#if FM1B_USB_ROUTE
 static int32_t uac_in[2u * REND_FRAMES] __attribute__((section(".pool")));   /* the computer's audio for the app
                                                                                * (plat_usb_audio_route); in the pool,
                                                                                * not the RAM apps count on */
@@ -86,7 +86,7 @@ static void render_block(int32_t *o)                /* ALNK0: one half, measured
         const int full = 0;
 #endif
         for (k = 0; k < HALF_FRAMES; k += REND_FRAMES) {
-#if FELUCCA_UAC_OUT
+#if FM1B_USB_ROUTE
             const int route = uac_route != 0;       /* (read once: app_render may change it, for the next) */
 #else
             const int route = 0;
@@ -100,17 +100,14 @@ static void render_block(int32_t *o)                /* ALNK0: one half, measured
                     o[2u * k + i] = 0;
 #endif
             } else {
-#if FELUCCA_UAC_OUT
+#if FM1B_USB_ROUTE
                 if (route) {                        /* the computer's audio the app's input, at full level */
-                    uint32_t i;
-                    for (i = 0; i < 2u * REND_FRAMES; i++)
-                        uac_in[i] = 0;
-                    uac_play(uac_in, REND_FRAMES, 4096u);
+                    uac_route_in(uac_in, REND_FRAMES);
                     uac_in_now = uac_in;
                 }
 #endif
                 app_render(o + 2u * k, REND_FRAMES, full ? 4096u : gain);
-#if FELUCCA_UAC_OUT
+#if FM1B_USB_ROUTE
                 uac_in_now = 0;
 #endif
             }

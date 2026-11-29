@@ -136,6 +136,35 @@ int main(void)
         check(uo_w - uo_r < UO_TGT + N, "muted: the ring does not fill", (long)(uo_w - uo_r), UO_TGT);
     }
 
+    {   /* routed (plat_usb_audio_route): the computer's audio read before the render (uac_route_in) at full level,
+         * whatever plat_usb_play_gain; the render recorded, nothing added after it; the ring read once a block */
+        int32_t in[2u * N], o[2u * N];
+        uint32_t i, r0, r1, w, under = uo.underruns;
+        r0 = uo_r;
+        block(4096, 4096, 0, 4096, &l, &r, &rec);
+        r1 = uo_r;
+        UA_RING();
+        feed(N);
+        for (i = 0; i < 2u * N; i++)
+            in[i] = 12345;                  /* (overwritten, not added to) */
+        uac_route_in(in, N);
+        check(near(in[0], PC * 256) && near(in[1], -PC * 256), "routed: the input at full level", in[0], PC * 256);
+        check(in[2u * (N - 1u)] == in[0], "routed: the input's every frame", in[2u * (N - 1u)], in[0]);
+        for (i = 0; i < N; i++)             /* the app's render: its input at half level over its own */
+            o[2u * i] = o[2u * i + 1u] = APP + in[2u * i] / 2;
+        w = ua_w;
+        uac_mix(o, N, 4096, 4096, 0, 0, 1);
+        check(o[0] == APP + in[0] / 2 && o[2u * (N - 1u)] == o[0], "routed: nothing added after the render", o[0],
+              APP + in[0] / 2);
+        check((int16_t)(ua_ring[w & (UA_N - 1u)] & 0xFFFFu) == (APP + in[0] / 2 + 128) >> 8,
+              "routed: the recording, the app's render", (int16_t)(ua_ring[w & (UA_N - 1u)] & 0xFFFFu),
+              (APP + in[0] / 2 + 128) >> 8);
+        ua_r = ua_w;
+        check(uo_r - r1 + 1u >= r1 - r0 && uo_r - r1 <= r1 - r0 + 1u, "routed: the ring read once a block",
+              (long)(uo_r - r1), (long)(r1 - r0));
+        check(uo.go == 1 && uo.underruns == under, "routed: still primed", uo.go, 1);
+    }
+
     /* USB AUDIO full: the render (at 4096) recorded, then the computer's at its level, then MASTER over both, slid
      * from where the last block left it (4096) */
     slide(4096, 1024, 2048);
