@@ -314,7 +314,7 @@ static void sd_begin(void)
     fm1_sd_open(SD_BAUDS[sd.step]);
 }
 
-static void sd_end(void) { fm1_sd_close(LCD_BAUD); }
+static void sd_end(void) { fm1_sd_close(lcd_baud_run); }   /* (the panel's clock: lcd.c) */
 
 static int sd_init(void)                   /* the card from power-on (or any state) to ready, at 400 kHz */
 {

@@ -24,6 +24,7 @@ static void lcd_sync(void)                 /* as device/lcd.c's: a card stream e
         sdm.lcd_overlap++;
 }
 #define LCD_BAUD 0u
+static uint32_t lcd_baud_run = LCD_BAUD;    /* (lcd.c's: the panel's clock after lcd_init) */
 uint32_t plat_ms(void) { return sdm_ms; }
 
 #define FM1B_MSC 1                      /* plat_sd_disk, on a disk mode always mounted */

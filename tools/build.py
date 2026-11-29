@@ -179,8 +179,11 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              board whose ceiling falls between them runs nearer it; the start tries more steps on it
   sd_sck_hd = true           with sd: SCK driven hard during the card's sessions (felucca-bsp FM1_SD_SCK_HD; the panel
                              keeps its drive): one FM-1 with an earlier board read right at 10 MHz with it, 8.57 without
-  lcd_panel = true           the M-VAVE panel's own ST7789V setup after the reset (FM1B_LCD_PANEL: porch, gate voltages, VCOM
-                             0x18, supplies, 60 Hz, gammas; device/lcd.c LCD_SEQ). Off: the init is byte-identical
+  lcd_panel = false          on by default: the M-VAVE panel's own ST7789V setup in its firmware's order (FM1B_LCD_PANEL: porch,
+                             gate voltages, VCOM 0x18, supplies, 60 Hz, gammas; device/lcd.c LCD_SEQ), and on the newer
+                             FM-1s (flash JEDEC 0xB36014) the panel at M-VAVE's 12 MHz (app.h LCD_BAUD_NEWER). Their panels
+                             show washed-out colours, no reds or a blank screen without it; the first FM-1s look the same.
+                             false: the bare init as before 2026-11-29 (reset, colour format, scan, inversion), 60 MHz
   backup = true              backup and restore of the app's saved objects over USB (FM1B_BACKUP: device/backup.c;
                              tools/fm1_backup.py); app.h gives APP_BACKUP_OBJS, _MAGIC, _VERSION and the app_backup_* hooks
   resources = "FILE"         the resource region (FM1B_RES: device/res.c, plat_res in plat.h; with backup): FILE (relative
@@ -2021,12 +2024,15 @@ def slot_flags():
     return [f"-DFM1B_APP_END={end:#x}u", f"-DFL_APP_END={end:#x}u"] if end and end != APP_END else []
 
 
+OPT_ON = ("lcd_panel",)   # the optional parts on unless fm1.toml says false
+
+
 def opt_flags():
     """the optional parts an fm1.toml turns on that need no SDK: the same on the device, the host and the web"""
     flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
                                            ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"))
-            if (CONF.get(key) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
+            if (CONF.get(key, key in OPT_ON) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
     if cache_ram_ways():
         flags.append(f"-DFM1B_CACHE_RAM={cache_ram_ways()}")   # (the host and the web: plat_cache_ram's stand-in)
     ahead = int(CONF.get("sd_read_ahead", 0))

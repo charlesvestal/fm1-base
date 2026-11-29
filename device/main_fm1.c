@@ -1417,7 +1417,14 @@ static void fm1_main(void)
                                                      * VDDIO 3.2 V, WiFi's regulator automatic (fm1_sys.h) */
         fm1_clock_read(clock_boot);
         clock_fix = (int8_t)fm1_clock_stock();      /* the stock 360 MHz, whichever bootloader started us (fm1_clock.h) */
-        flash_ok = FM1B_FLASH_JEDEC_OK(FL_FAR(fl_jedec_ram)());   /* a known 1 MiB part, else RAM only */
+        {
+            uint32_t id = FL_FAR(fl_jedec_ram)();
+            flash_ok = FM1B_FLASH_JEDEC_OK(id);     /* a known 1 MiB part, else RAM only */
+#if FM1B_LCD_PANEL
+            if (id == 0xB36014u)                    /* the UC25HQ80: a newer FM-1, its panel at M-VAVE's 12 MHz */
+                lcd_baud_run = LCD_BAUD_NEWER;      /* (lcd.c; lcd_init below) */
+#endif
+        }
 #if FM1B_WIFI || FM1B_BLE || defined(FELUCCA_USB_SERIAL_FN)
         if (flash_ok)
             FL_FAR(fl_uid_ram)(flash_uid);

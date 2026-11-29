@@ -27,6 +27,7 @@ static void lcd_sync(void)                 /* as device/lcd.c's: the bus lent to
         busy_lent++;                       /* (the card busy: its DO low against the panel's D/C between transfers) */
 }
 #define LCD_BAUD 0u
+static uint32_t lcd_baud_run = LCD_BAUD;    /* (lcd.c's: the panel's clock after lcd_init) */
 uint32_t plat_ms(void) { return sdm_ms; }
 #if FM1B_SD_AHEAD
 #define FM1_IRQ_SPI1 16u                   /* (felucca-bsp chip/fm1_irq.h's, stood in for) */
