@@ -54,7 +54,8 @@
  *   rs_playing()          the app plays (app_backup_playing)
  *   rs_begin()            a backup to restore: the screen is ours (then rs_show(pct))
  *   rs_show(pct)          progress 0..100
- *   rs_ask()              the question on the screen: 1 yes, 0 no (HOME, 60 s, playing)
+ *   rs_ask()              the question on the screen: 1 yes (SEL), RS_ASK_HOME, RS_ASK_PLAYING (the app started
+ *                         playing: MIDI start) or RS_ASK_TIMEOUT (60 s), each told to the host as its own code
  *   rs_reload()           everything from the flash again (app_backup_restored)
  *   rs_rec_erase() rs_rec_prog(off, p, n) rs_rec_read(off, p, n)   the journal record's sector (RS_REC)
  *   bu_room()             a frame fits the TX ring now (it is empty): 1; not yet: 0; USB gone (unplugged,
@@ -92,7 +93,9 @@ static const uint16_t bu_objs[] = APP_BACKUP_OBJS;
 #define RS_REC 0x000E1000u                            /* the journal record: the update's staging area's 2nd sector */
 #define RS_REC_MAGIC 0x31534C50u                      /* "PLS1" */
 enum { RS_E_SIZE = 1, RS_E_FETCH, RS_E_HEAD, RS_E_OBJ, RS_E_CRC, RS_E_TOTAL, RS_E_ERASE, RS_E_PROG, RS_E_VERIFY,
-       RS_E_PLAYING, RS_E_NO, RS_E_COMMIT };
+       RS_E_PLAYING, RS_E_NO, RS_E_COMMIT, RS_E_TIMEOUT };
+enum { RS_ASK_HOME = 0, RS_ASK_PLAYING = -1, RS_ASK_TIMEOUT = -2 };   /* rs_ask's answers but yes (1): all "not now" once,
+                                                                      * one code, so a decline nobody made could not be told apart */
 
 static int rs_fetch(uint32_t addr, uint8_t *dst, uint32_t n);
 static int rs_note(uint32_t addr);
@@ -630,9 +633,11 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
         goto out;
     }
     rs_note(RS_ASK_ADDR);                             /* the host: "confirm on the FM-1" */
-    if (!rs_ask()) {
-        rc = RS_E_NO;
-        goto out;
+    switch (rs_ask()) {
+    case 1: break;
+    case RS_ASK_PLAYING: rc = RS_E_PLAYING; goto out;
+    case RS_ASK_TIMEOUT: rc = RS_E_TIMEOUT; goto out;
+    default: rc = RS_E_NO; goto out;
     }
     if (rs_playing()) {
         rc = RS_E_PLAYING;

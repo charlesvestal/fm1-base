@@ -46,7 +46,7 @@ import fm1_install as I  # noqa: E402
 RS_REQ, BU_REQ, BU_END = 0x41, 0x42, 0x43
 OK_ADDR, ASK_ADDR, FAIL_ADDR = 0xC0000000, 0xC1000000, 0xCF000000
 HEAD, REC, PAYLOAD_MAX = 16, 8, 3840
-PLAYING, DECLINED = 10, 11
+PLAYING, DECLINED, TIMEOUT = 10, 11, 13
 DELAY = {"poll": 0.5, "idle": 10.0, "ask": 75.0, "first": 3.0}
 EXIT = dict(I.EXIT, playing=5)
 
@@ -330,7 +330,8 @@ def errors(kind):
             4: "a part's header", 5: "a part's CRC-32 (a byte changed on the way)", 6: "the whole file's CRC-32",
             7: "a flash erase", 8: "a flash write", 9: "the read-back (the flash does not hold what was written)",
             10: f"{kind.who} is playing: STOP FIRST, then restore", 11: "answered HOME (no) on the FM-1",
-            12: "writing the headers (the FM-1 finishes it when switched on again)"}
+            12: "writing the headers (the FM-1 finishes it when switched on again)",
+            13: "no answer on the FM-1 within a minute"}
 
 
 def restore(backend, path, port=None, yes=False, ask=I.ask_tty, out=sys.stdout, kind=ANY):
@@ -371,7 +372,10 @@ def restore(backend, path, port=None, yes=False, ask=I.ask_tty, out=sys.stdout, 
         print(f"STOP FIRST: {kind.who} is playing. Stop it, then restore again.", file=sys.stderr)
         return EXIT["playing"]
     if code == DECLINED:
-        print("not restored: answered no on the FM-1. Nothing changed.", file=out)
+        print("not restored: HOME was pressed on the FM-1. Nothing changed.", file=out)
+        return 1
+    if code == TIMEOUT:
+        print("not restored: nobody answered on the FM-1 within a minute. Nothing changed.", file=out)
         return 1
     if code:
         print(f"error: not restored: {errors(kind).get(code, 'code %d' % code)}." +

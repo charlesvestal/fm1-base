@@ -128,7 +128,7 @@ class FakeFM1 {                                                // its app's magi
     try { PB.parse(g); } catch (_) { yield [(PB.FAIL_ADDR | 5) >>> 0, 8]; return; }
     yield [PB.ASK_ADDR, 8];
     this.asked++;
-    if (!this.answer) { yield [(PB.FAIL_ADDR | PB.DECLINED) >>> 0, 8]; return; }
+    if (this.answer !== true) { yield [(PB.FAIL_ADDR | (this.answer || PB.DECLINED)) >>> 0, 8]; return; }   // false: HOME; else the FM-1's code
     this.image = g;
     yield [PB.OK_ADDR, 8];
   }
@@ -198,6 +198,11 @@ const err = async (p) => { try { await p; return null; } catch (e) { return e; }
   const dev = new FakeFM1(other, { answer: false });
   const code = await PB.restore((await connect(dev)).link, img);
   check(code === PB.DECLINED && same(dev.image, other) && dev.asked === 1, "HOME on the FM-1: not restored, nothing changed");
+}
+{
+  const dev = new FakeFM1(other, { answer: PB.TIMEOUT });
+  const code = await PB.restore((await connect(dev)).link, img);
+  check(code === PB.TIMEOUT && same(dev.image, other) && dev.asked === 1, "no answer in a minute: its own code, nothing changed");
 }
 {
   const bad = img.slice(); bad[bad.length >> 1] ^= 1;

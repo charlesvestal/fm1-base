@@ -484,6 +484,20 @@ int main(int argc, char **argv)
                                                                          notes[0] == RS_ASK_ADDR &&
                                                                          notes[1] == (RS_FAIL_ADDR | RS_E_NO));
     check("... nothing changed, nothing reloaded", same(&now, &set_b) && reloads == 0);
+    answer = RS_ASK_PLAYING;                      /* the app started playing at the question (MIDI start) */
+    asks = reloads = 0;
+    rc = restore();
+    snap(&now);
+    check("playing at the question: RS_E_PLAYING (not \"no\"), the host told", rc == RS_E_PLAYING && asks == 1 &&
+                                                                          notes[1] == (RS_FAIL_ADDR | RS_E_PLAYING));
+    check("... nothing changed, nothing reloaded", same(&now, &set_b) && reloads == 0);
+    answer = RS_ASK_TIMEOUT;                      /* nobody answered in 60 s */
+    asks = reloads = 0;
+    rc = restore();
+    snap(&now);
+    check("no answer in a minute: RS_E_TIMEOUT (not \"no\"), the host told", rc == RS_E_TIMEOUT && asks == 1 &&
+                                                                         notes[1] == (RS_FAIL_ADDR | RS_E_TIMEOUT));
+    check("... nothing changed, nothing reloaded", same(&now, &set_b) && reloads == 0);
 
     /* ---- SEL: restored */
     answer = 1;

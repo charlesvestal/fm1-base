@@ -510,7 +510,7 @@ static void rs_show(uint32_t pct)
     sys_box(0, 92, 240, SYS_S, "RESTORE", C_WHITE, 1);
     sys_box(0, 124, 240, SYS_S, b, C_HI, 1);
 }
-static int rs_ask(void)                             /* SEL yes, HOME no; playing or 60 s: no. The hand's buttons only */
+static int rs_ask(void)                             /* SEL yes, HOME no, playing / 60 s: their own (RS_ASK_*). The hand's buttons only */
 {
     uint32_t t0 = fm1_ms, was = plat_buttons() & ~mirror_in_buttons() & ~remote.btn;
     rs_screen("RESTORE FROM USB?", "SEL yes   HOME no");
@@ -522,10 +522,12 @@ static int rs_ask(void)                             /* SEL yes, HOME no; playing
         was = b;
         if (down >> B_SEL & 1u)
             return 1;
-        if ((down >> B_HOME & 1u) || rs_playing())
-            return 0;
+        if (down >> B_HOME & 1u)
+            return RS_ASK_HOME;
+        if (rs_playing())
+            return RS_ASK_PLAYING;
     }
-    return 0;
+    return RS_ASK_TIMEOUT;
 }
 static void rs_reload(void)
 {

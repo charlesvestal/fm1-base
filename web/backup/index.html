@@ -136,7 +136,7 @@ const PB = (() => {
   const NAME = FW.name, MAGIC = [...FW.magic].map((c) => c.charCodeAt(0)), VERSION = FW.version;   // app.h's
   const VERSION_MIN = Number.isInteger(FW.versionMin) ? FW.versionMin : VERSION;   // (unfilled: its own only)
   const HEAD = 16, REC = 8, PAYLOAD_MAX = 3840, MAXDATA = 512;
-  const PLAYING = 10, DECLINED = 11;
+  const PLAYING = 10, DECLINED = 11, TIMEOUT = 13;
   const ID = FW.id;                                                // the firmware's package identity (its prefix)
   const DELAY = { poll: 500, idle: 10000, ask: 75000, first: 3000, hs: 1000, hsFull: 600 };   // ms, as fm1_backup.py
   const ERRORS = {
@@ -145,6 +145,7 @@ const PB = (() => {
     7: `erasing ${NAME}'s memory`, 8: `writing ${NAME}'s memory`, 9: "reading back what was written",
     10: `${NAME} is playing`, 11: "HOME was pressed on the FM-1",
     12: `writing the last step (${NAME} finishes it when it's switched on again)`,
+    13: "no answer on the FM-1 within a minute",
   };
 
   function fail(code, msg) { const e = new Error(msg); e.code = code; return e; }
@@ -425,7 +426,7 @@ const PB = (() => {
     }
   }
 
-  return { HS_QUERY, HS_FULL, RS_REQ, BU_REQ, BU_END, OK_ADDR, ASK_ADDR, FAIL_ADDR, VERSION, VERSION_MIN, PLAYING, DECLINED, ID, NAME, MAGIC, DELAY, ERRORS,
+  return { HS_QUERY, HS_FULL, RS_REQ, BU_REQ, BU_END, OK_ADDR, ASK_ADDR, FAIL_ADDR, VERSION, VERSION_MIN, PLAYING, DECLINED, TIMEOUT, ID, NAME, MAGIC, DELAY, ERRORS,
            pack7, unpack7, crc32, frame, parseFrame, response, parseRequest, parseIdentity, parse, split, join, summary, find, others, backup,
            restore };
 })();
@@ -650,7 +651,8 @@ $("askYes").addEventListener("click", async () => {
       say(`Done. ${esc(FW.name)} restored the backup and ${esc(picked.sections.map((s) => s.ex.what).join(" and "))}, and reloaded everything.${notes}`);
     } else if (code === 0) say(`Done. ${esc(FW.name)} restored the backup and reloaded everything.${notes}`);
     else if (code === PB.PLAYING) say(`<b>STOP FIRST.</b> ${esc(FW.name)} is playing. Press <kbd>PLAY</kbd> on the FM-1 to stop it, then press Restore again. Nothing changed.`, "err");
-    else if (code === PB.DECLINED) say("Not restored. Someone pressed <kbd>HOME</kbd> on the FM-1, or nobody answered within a minute. Nothing changed.", "err");
+    else if (code === PB.TIMEOUT) say("Not restored. Nobody answered on the FM-1 within a minute. Nothing changed. Press Restore again, then press <kbd>SEL</kbd> on the FM-1.", "err");
+    else if (code === PB.DECLINED) say("Not restored. <kbd>HOME</kbd> was pressed on the FM-1. Nothing changed.", "err");
     else say(`Not restored. There was a problem with ${esc(PB.ERRORS[code] || "code " + code)}.` + (code === 12 ? "" : " Nothing changed. Try again."), "err");
   } catch (e) {
     progress(null);

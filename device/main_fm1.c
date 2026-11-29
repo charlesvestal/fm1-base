@@ -1167,7 +1167,10 @@ static void usb_cmd(uint32_t d)
         if (begun)
             app_ui_init();                          /* the screen again (restored: everything reloaded) */
         app_say(rc == RS_E_PLAYING ? "STOP FIRST" : "RESTORE FROM USB",
-                !rc ? "RESTORED" : rc == RS_E_PLAYING ? "then restore" : rc == RS_E_NO ? "NOTHING CHANGED" : "NOT RESTORED");
+                !rc                                    ? "RESTORED"
+                : rc == RS_E_PLAYING                   ? "then restore"
+                : rc == RS_E_NO || rc == RS_E_TIMEOUT ? "NOTHING CHANGED"
+                                                       : "NOT RESTORED");
         return;
     }
 #endif
