@@ -468,6 +468,8 @@ int plat_usb_host_rx(uint32_t *pkt)
 static void usbh_in_pkt(uint32_t p)             /* a packet from the device: raw to the app, else the MIDI input (cable 0) */
 {
     if (uhs.raw) {
+        if (!(p & 15u))
+            return;                             /* (CIN 0: a device's padding, left out as felucca-bsp's) */
         if (uhs.raw_w - uhs.raw_r < 64u)
             uhs.raw_q[uhs.raw_w++ % 64u] = p;
     } else {
