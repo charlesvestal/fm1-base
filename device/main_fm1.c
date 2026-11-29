@@ -6,6 +6,7 @@
  * 10 kHz), audio (ALNK0), USB; then the main loop: UI at ~60 frames/s, input polled in between. */
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
 extern uint32_t _pool_start[], _pool_end[], _rt_start[], _rt_end[], _rt_load[];
+extern uint32_t _spare_start[], _spare_end[];
 extern uint8_t _app_xip_end[];
 #include "boot_lzma.h"
 
@@ -27,6 +28,10 @@ struct fm1b_dbg {
 #endif
 } fm1b_dbg __attribute__((section(".noinit")));
 static uint8_t safe_mode;                           /* two failed boots: no audio, USB on (safe_main) */
+#if FM1B_CPU_396 || defined(APP_CPU_396)
+static uint8_t cpu_396;                             /* the start raised the CPU to 396 MHz (plat_cpu_396) */
+int plat_cpu_396(void) { return cpu_396; }
+#endif
 int8_t clock_fix;                                   /* fm1_clock_stock() at the start: 0 stock already, 1 set, -1 failed */
 static uint8_t power_boot[4];                       /* ANA_CON0, CON5, CON7, WLDO12_AUTO as the start found them */
 static int8_t power_fix;                            /* fm1_power_stock(): 1 the DC-DC turned on, 0 it was on */
@@ -142,22 +147,17 @@ void fm1_alnk0_irq(void)                            /* via isr_alnk0 (hal/fm1_is
         uint32_t half = fm1_audio_free_half();
 #if FM1B_AUDIO_ASIDE && FM1B_AUDIO_AHEAD
         uint32_t ok;
-        static uint8_t behind;                      /* (renders in a row that ran past their half) */
         fm1_audio_ack_half();
         ok = audio_commit(half);                    /* the block rendered last time */
         render_block(aside);                        /* the next: one running past its half leaves the next half
                                                      * pending, served as soon as this returns (a block's worth of
-                                                     * latency for a render up to two halves long) */
-        if (fm1_audio_pending() & FM1_AUDIO_HALF) {
-            if (++behind >= 2u) {                   /* (two in a row: that half dropped, as without the lookahead,
-                                                     * so the main loop gets its time; without this it starved) */
-                fm1_audio_ack_half();
-                behind = 0;
-                fm1b_dbg.late++;
-                audio_xruns++;
-            }
-        } else
-            behind = 0;
+                                                     * latency: a run of late renders plays whole while its lateness
+                                                     * stays under a block, the main loop waiting meanwhile) */
+        if (!ok && (fm1_audio_pending() & FM1_AUDIO_HALF))
+            fm1_audio_ack_half();                   /* (a half missed anyway: the next dropped too, so the main loop
+                                                     * gets its time. Lateness never passes a block, so the main loop
+                                                     * waits at most while the load stays just under 100 %: 0.6 s at
+                                                     * 99 %, the watchdog's ~8 s far off) */
         if (!ok) {
 #elif FM1B_AUDIO_ASIDE
         uint32_t ok;
@@ -1265,8 +1265,20 @@ static int update_ready(void)
 #endif
 }
 
+/* an app's SysEx stream left open when an update or UBOOT starts: ended, else the ring stays held (sx_busy) and the update's
+ * own requests never leave (the FM-1 silent until a cold boot). The card's open read is ended by the update's
+ * sd_bus_release and, before UBOOT, by lcd_fill (lcd_sync: sd_bus_lend) */
+static void update_sysex_end(void)
+{
+#ifdef APP_SYSEX
+    if (sxs.on)
+        (void)plat_sysex_end();
+#endif
+}
+
 static void enter_uboot(const char *why)
 {
+    update_sysex_end();
     {
         uint32_t f = irq_save();
         fm1_clock_restore();                        /* (the chip's update mode at the stock clock) */
@@ -1445,11 +1457,18 @@ static void fm1_main(void)
 #endif
     if (safe_mode)
         safe_main();                                /* never returns */
+#if FM1B_CPU_396 || defined(APP_CPU_396)
+    /* fm1.toml cpu_clock = 396, or the app's saved choice (APP_CPU_396: app_cpu_396, read here from its store): PLL1
+     * 24 / 12 * 297 = 594 MHz, the system clock 2/3 of it (JieLi's top, not for mass production); after safe mode's
+     * choice, so two hung starts start at 360. The app's choice also waits out a start that failed (a crash or a hang
+     * in the first 30 s: bootguard): the next start is at 360, the one after a start that ran at 396 again. The resets
+     * put the stock clock back first (felucca-bsp fm1_sys.h) */
 #if FM1B_CPU_396
-    {                                               /* fm1.toml cpu_clock = 396: PLL1 24 / 12 * 297 = 594 MHz, the
-                                                     * system clock 2/3 of it (JieLi's top, not for mass production);
-                                                     * after safe mode's choice, so two hung starts start at 360. The
-                                                     * resets put the stock clock back first (felucca-bsp fm1_sys.h) */
+    cpu_396 = 1;
+#else
+    cpu_396 = (uint8_t)(flash_ok && bootguard.failed == 0u && app_cpu_396());
+#endif
+    if (cpu_396) {
         uint32_t f = irq_save();
         fm1_clock_pll1(297u);
         irq_restore(f);
@@ -1619,6 +1638,7 @@ static void fm1_main(void)
         if (usb.ota_req && update_ready()) {        /* (the app stopped cleanly first, or its time is up) */
             usb.ota_req = 0;
             app_panic();                            /* silence: the update rewrites the flash */
+            update_sysex_end();
             {
                 uint32_t f = irq_save();
                 fm1_clock_restore();                /* (the update loader at the stock clock) */
@@ -1631,8 +1651,8 @@ static void fm1_main(void)
 #endif
             if (flash_ok)
                 ota_session();                      /* returns only if nothing was committed */
-#if FM1B_CPU_396
-            {                                       /* (nothing installed: back to cpu_clock's) */
+#if FM1B_CPU_396 || defined(APP_CPU_396)
+            if (cpu_396) {                          /* (nothing installed: back to the start's clock) */
                 uint32_t f = irq_save();
                 fm1_clock_pll1(297u);
                 irq_restore(f);
@@ -1706,6 +1726,8 @@ void fm1_cstart(void)
     p3 |= (bootguard.failed >= 2u) << 8;            /* two failed boots: safe mode (kept past the .bss clear) */
     fm1_irq_init();
     for (d = _bss_start; d < _bss_end; d++)
+        *d = 0;
+    for (d = _spare_start; d < _spare_end; d++)     /* (NOINIT's spare room: zeroed as .bss, the records kept) */
         *d = 0;
     uint32_t *pool_dirty_end = _pool_end;           /* (where the boot decoder's tables may have left the RAM dirty) */
     if (_rt_load[0] == BOOT_LZMA_MAGIC) {

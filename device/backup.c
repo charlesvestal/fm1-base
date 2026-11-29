@@ -38,12 +38,15 @@
  * RAM: one object's buffer for a restore (bu_buf, 3840 B, the pool; or the app's, APP_BACKUP_BUF), the staging list;
  * the flash does the rest. A backup sends each object from its current copy on the flash, a chunk a frame (saving is
  * held meanwhile; a copy written over anyway fails its record's CRC on a restore, which then changes nothing).
- * An app with a pooled store (APP_STORE_POOL, storage.c) has no second copy of everything to stage into: 2. stages
- * nothing (every record still received and checked, so a wrong or cut backup changes nothing), and 4. erases the
- * pooled objects the backup holds (one it does not, OBJ_BLE's keys say, is kept), then fetches the image again and
- * saves each object (rs_rewrite; the backup is the user's own: a
- * cable pulled in between leaves a partly restored set, and restoring again finishes it). An older backup's
- * placeholders (APP_STORE_POOL_EMPTY) are not written.
+ * An app with a pooled store (APP_STORE_POOL, storage.c) stages a pooled object in 2. into a pool sector no current
+ * copy holds (an erased one, or a copy older than its object's current one), each object its own, and its record's
+ * entry names the sector (a pooled object the backup holds empty: RS_DROP); 4. writes the headers, then erases the
+ * pooled objects' other copies (one the backup does not hold, OBJ_BLE's keys say, is kept), all from the flash: after
+ * SEL nothing is fetched, so a host that drops the FM-1 then (a tester's Windows and Android, 2026-11-28: the page
+ * gave up at 95 %) changes nothing, and a power cut is finished at the next boot as an A/B commit is. Only when the
+ * pool has no room to stage the backup (rs_late) does 4. erase the pooled objects the backup holds first, then fetch
+ * the image again and save each object (rs_rewrite: a cable pulled in between leaves a partly restored set, and
+ * restoring again finishes it). An older backup's placeholders (APP_STORE_POOL_EMPTY) are not written.
  *
  * Hooks (the platform's, unity.c; the app's are app_backup_*, plat.h):
  *   rs_fetch(addr, p, n)  the image's bytes from the host (ota_read)                 0 = ok
@@ -69,6 +72,13 @@
 #define RS_FAIL_ADDR 0xCF000000u
 #define BU_MAGIC APP_BACKUP_MAGIC
 #define BU_VERSION APP_BACKUP_VERSION
+/* an app that adds objects at its list's end (APP_BACKUP_OBJS) raises its version and keeps restoring the older ones:
+ * APP_BACKUP_VERSION_MIN (default: only its own). An older backup holds the list's first objects, as many as its count
+ * says; the others restore as none (an empty object: storage.c erases its copies), and the app makes what it loads of
+ * the older ones as it would any old save (LOOM-8 2026-11-27: its user presets moved to two objects of their own) */
+#ifndef APP_BACKUP_VERSION_MIN
+#define APP_BACKUP_VERSION_MIN APP_BACKUP_VERSION
+#endif
 #ifndef APP_BACKUP_WHAT
 #define APP_BACKUP_WHAT "replaces what is saved"
 #endif
@@ -294,6 +304,7 @@ static struct {
     uint32_t crc;
 } rs_rec __attribute__((aligned(4)));
 _Static_assert(sizeof rs_rec <= 4096u, "the journal record fits its sector: fewer objects (APP_BACKUP_OBJS)");
+static uint32_t rs_nf;                                /* the objects the image holds (an older version's: fewer) */
 
 static void rs_head(const rs_ent_t *e, st_hdr_t *h)   /* the header storage.c would write: the copy's commit */
 {
@@ -309,19 +320,58 @@ static void rs_head(const rs_ent_t *e, st_hdr_t *h)   /* the header storage.c wo
 
 /* object e->obj's payload (bu_buf, e->len bytes) into the copy its next save would take, without its header (so
  * not there yet for st_load); the seq that will make it current */
+#define RS_DROP 0xFFFFu                               /* a pooled object's entry: none (its copies erased) */
+#ifdef APP_STORE_POOL
+static uint32_t rs_taken;                             /* the pool's sectors this restore staged into */
+_Static_assert(APP_STORE_POOL_N <= 32u, "rs_taken: a bit a pool sector");
+static uint8_t rs_late;                               /* the pool had no room to stage every object: rs_rewrite */
+#ifndef RS_POOL_ROOM
+#define RS_POOL_ROOM APP_STORE_POOL_N                 /* the sectors a restore may stage into (a test's: fewer) */
+#endif
+#endif
 static int rs_stage(rs_ent_t *e)
 {
     st_hdr_t h;
-    int cur = st_current(e->obj, &h);
+    int cur;
     uint32_t base, off;
-    e->copy = (uint16_t)(cur == 0 ? 1u : 0u);
-    e->seq = cur < 0 ? 1u : h.seq + 1u;
+#ifdef APP_STORE_POOL
+    if (st_pooled(e->obj)) {                          /* a sector no current copy holds (storage.c's rank), one each */
+        uint32_t i;
+        e->seq = st_pool_maxseq(e->obj) + 1u;
+#ifdef APP_STORE_POOL_EMPTY
+        if (e->len && APP_STORE_POOL_EMPTY(e->obj, bu_buf, e->len))
+            e->len = 0;                               /* (an older backup's placeholder: no sector, storage.c) */
+#endif
+        if (!e->len) {
+            e->copy = RS_DROP;
+            return 0;
+        }
+        if (rs_late)
+            return 0;
+        for (i = 0; i < RS_POOL_ROOM && ((rs_taken >> i & 1u) || st_pool_rank(0xFFFFu, i) == 0xFFu); i++)
+            ;
+        if (i == RS_POOL_ROOM) {
+            rs_late = 1;
+            return 0;
+        }
+        rs_taken |= 1u << i;
+        e->copy = (uint16_t)i;
+    } else
+#endif
+    {
+        cur = st_current(e->obj, &h);
+        e->copy = (uint16_t)(cur == 0 ? 1u : 0u);
+        e->seq = cur < 0 ? 1u : h.seq + 1u;
+    }
     base = st_sector(e->obj, e->copy);
     if (st_erase(base))
         return RS_E_ERASE;
+    for (off = 0; off < e->len; off++)
+        st_buf[off] = bu_buf[off];                    /* the driver wants RAM sources (an app's APP_BACKUP_BUF may lie
+                                                       * in the cache's RAM: LOOM-8's) */
     for (off = 0; off < e->len; off += 256u) {
         uint32_t n = e->len - off > 256u ? 256u : e->len - off;
-        if (st_prog(base + ST_PAYLOAD_OFF + off, bu_buf + off, n))
+        if (st_prog(base + ST_PAYLOAD_OFF + off, st_buf + off, n))
             return RS_E_PROG;
     }
     if (st_read(base, &h, sizeof h) || st_read(base + ST_PAYLOAD_OFF, st_buf, e->len) ||
@@ -346,22 +396,44 @@ static int rs_heads(void)
     for (uint32_t i = 0; i < BU_NOBJ; i++) {
         st_hdr_t h, f;
         const rs_ent_t *e = &rs_rec.e[i];
-        uint32_t base = st_sector(e->obj, e->copy);
+        uint32_t base;
+        if (e->copy == RS_DROP)
+            continue;
+        base = st_sector(e->obj, e->copy);
         rs_head(e, &h);
         if (st_read(base, &f, sizeof f))
             rc = -1;
         else if (memcmp(&f, &h, sizeof h) && st_prog(base, &h, sizeof h))
             rc = -1;
     }
-    for (uint32_t i = 0; i < BU_NOBJ; i++) {          /* each the current copy now */
+#ifdef APP_STORE_POOL
+    for (uint32_t i = 0; i < BU_NOBJ; i++) {          /* a pooled object's other copies erased (the new one current
+                                                       * already: the highest seq) */
         st_hdr_t h;
         const rs_ent_t *e = &rs_rec.e[i];
-        if (st_current(e->obj, &h) != (int)e->copy || h.seq != e->seq || h.crc != e->crc || h.len != e->len)
+        if (!st_pooled(e->obj))
+            continue;
+        for (uint32_t j = 0; j < st_pool_scan; j++)
+            if (j != e->copy && st_head(e->obj, j, &h) == 0 && st_erase(APP_STORE_POOL_BASE + j * ST_SECTOR))
+                rc = -1;
+    }
+#endif
+    for (uint32_t i = 0; i < BU_NOBJ; i++) {          /* each the current copy now (a dropped one: none) */
+        st_hdr_t h;
+        const rs_ent_t *e = &rs_rec.e[i];
+        int cur = st_current(e->obj, &h);
+        if (e->copy == RS_DROP ? cur >= 0
+                               : cur != (int)e->copy || h.seq != e->seq || h.crc != e->crc || h.len != e->len)
             rc = -1;
     }
     return rc;
 }
 
+#ifdef APP_STORE_POOL                                /* a pooled object's copy in a record: past the pool, not RS_DROP */
+#define RS_COPY_BAD(c) ((c) != RS_DROP && (c) >= APP_STORE_POOL_N)
+#else                                                 /* (no pool: c >= 0 would fail -Wtype-limits) */
+#define RS_COPY_BAD(c) ((c) != RS_DROP)
+#endif
 /* boot: a commit cut short (a power loss after its record was written) finished: 1; 0 none; -1 failed */
 static int rs_boot(void)
 {
@@ -378,7 +450,9 @@ static int rs_boot(void)
         return 0;
     }
     for (i = 0; i < BU_NOBJ; i++)                     /* (a record of objects storage.c does not have: ignored) */
-        if (rs_rec.e[i].obj != bu_obj(i) || rs_rec.e[i].copy > 1u || rs_rec.e[i].len > ST_PAYLOAD_MAX) {
+        if (rs_rec.e[i].obj != bu_obj(i) || rs_rec.e[i].len > ST_PAYLOAD_MAX ||
+            (st_pooled(rs_rec.e[i].obj) ? RS_COPY_BAD(rs_rec.e[i].copy)
+                                        : rs_rec.e[i].copy > 1u)) {
             rs_rec_erase();
             return 0;
         }
@@ -416,20 +490,23 @@ static int rs_commit(void)
 }
 
 #ifdef APP_STORE_POOL
-/* the pool's restore, after the question: the copies of every pooled object the backup holds erased (a pooled object
+/* the pool's restore after the question when the pool had no room to stage the backup (rs_late): the copies of every pooled object the backup holds erased (a pooled object
  * it does not, the radio's keys say, kept), then each object of the image (fetched again, each record's CRC checked
  * again) saved; 0 = done */
 static int rs_rewrite(void)
 {
     uint32_t pos = BU_HEAD, i, k;
-    (void)rs_stage;                                   /* (the A/B pairs' staging and commit: not a pool's) */
-    (void)rs_commit;
     for (i = 0; i < BU_NOBJ; i++)
         if (st_pooled(bu_obj(i)) && st_pool_drop(bu_obj(i)))
             return RS_E_ERASE;
     for (i = 0; i < BU_NOBJ; i++) {
         uint8_t r[BU_REC];
         uint32_t len, crc;
+        if (i >= rs_nf) {                             /* (past an older image's objects: none) */
+            if (st_save(bu_obj(i), bu_buf, 0))
+                return RS_E_PROG;
+            continue;
+        }
         if (rs_fetch(pos, r, BU_REC))
             return RS_E_FETCH;
         pos += BU_REC;
@@ -468,7 +545,7 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
         rc = RS_E_PLAYING;
         goto out;
     }
-    if (len < BU_HEAD + BU_NOBJ * BU_REC + 4u || len > BU_MAXIMG) {
+    if (len < BU_HEAD + BU_REC + 4u || len > BU_MAXIMG) {
         rc = RS_E_SIZE;
         goto out;
     }
@@ -476,19 +553,37 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
         rc = RS_E_FETCH;
         goto out;
     }
-    if (bu_rd32(hd) != BU_MAGIC || bu_rd16(hd + 4) != BU_VERSION || bu_rd16(hd + 6) != BU_NOBJ ||
-        bu_rd32(hd + 12) != bu_crc(0, hd, 12)) {
+    rs_nf = bu_rd16(hd + 6);
+    if (bu_rd32(hd) != BU_MAGIC || bu_rd32(hd + 12) != bu_crc(0, hd, 12) ||
+        (bu_rd16(hd + 4) == BU_VERSION ? rs_nf != BU_NOBJ
+                                       : bu_rd16(hd + 4) < APP_BACKUP_VERSION_MIN || bu_rd16(hd + 4) > BU_VERSION ||
+                                             rs_nf < 1u || rs_nf > BU_NOBJ)) {
         rc = RS_E_HEAD;
+        goto out;
+    }
+    if (len < BU_HEAD + rs_nf * BU_REC + 4u) {
+        rc = RS_E_SIZE;
         goto out;
     }
     rs_begin();
     begun = 1;
     rs_show(0);
+#ifdef APP_STORE_POOL
+    st_pool_read();                                   /* (what each sector holds: rs_stage's room) */
+    rs_taken = 0;
+    rs_late = 0;
+#endif
     c = bu_crc(0, hd, BU_HEAD);
     pos = BU_HEAD;
     for (i = 0; i < BU_NOBJ; i++) {
         rs_ent_t *e = &rs_rec.e[i];
         uint8_t r[BU_REC];
+        if (i >= rs_nf) {                             /* (past an older image's objects: none) */
+            e->obj = bu_obj(i), e->len = 0, e->crc = bu_crc(0, bu_buf, 0);
+            if ((rc = rs_stage(e)) != 0)
+                goto out;
+            continue;
+        }
         if (rs_fetch(pos, r, BU_REC)) {
             rc = RS_E_FETCH;
             goto out;
@@ -515,10 +610,8 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
             rc = RS_E_CRC;
             goto out;
         }
-#ifndef APP_STORE_POOL
         if ((rc = rs_stage(e)) != 0)
             goto out;
-#endif
         rs_show((i + 1u) * 90u / BU_NOBJ);
     }
     {
@@ -547,14 +640,14 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
     }
     rs_show(95);
 #ifdef APP_STORE_POOL
-    if ((rc = rs_rewrite()) != 0) {
-        rs_reload();                                  /* (part written: what the flash holds now) */
-        goto out;
-    }
-    if (0) {
-#else
-    if ((rc = rs_commit()) != 0) {
+    if (rs_late) {
+        if ((rc = rs_rewrite()) != 0) {
+            rs_reload();                              /* (part written: what the flash holds now) */
+            goto out;
+        }
+    } else
 #endif
+    if ((rc = rs_commit()) != 0) {
         if (rc == RS_E_COMMIT)
             rs_reload();                              /* (headers part written: what the flash holds now) */
         goto out;
