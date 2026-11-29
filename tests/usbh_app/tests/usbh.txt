@@ -72,3 +72,30 @@ expect usbh 1
 reboot
 wait 300
 expect usbh 0
+# raw packets: the device's packets as they come (SysEx, cable 1) to the app, none to the MIDI input; a SysEx packet
+# the app sends goes to the device unchanged; raw off, the MIDI input again
+# (the app keeps its state over the reboot, still asking for the host: off, then on)
+tap SEL
+wait 50
+tap SEL
+wait 50
+usbh plug Test_Keys_25
+wait 300
+expect usbh 2
+tap ENV
+wait 20
+usbh pkt 04F07D00
+usbh pkt 19903C7F
+usbh pkt 09903C7F
+wait 20
+expect app_raw 3
+expect app_raw_sysex 1
+expect app_raw_c1 1
+expect app_in 3
+expect usbh_sysex 1
+tap ENV
+wait 20
+usbh midi 90 40 64
+wait 20
+expect app_in 4
+expect app_raw 3

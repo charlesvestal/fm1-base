@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Henri David */
 /* The USB host test app: see app.h */
-static int uh_on, uh_msg;
-static uint32_t uh_prev, uh_lost, uh_in;
+static int uh_on, uh_msg, uh_raw;
+static uint32_t uh_prev, uh_lost, uh_in, uh_raw_n, uh_raw_sysex, uh_raw_c1;
 
 static void uh_input(void)
 {
@@ -12,7 +12,20 @@ static void uh_input(void)
         uh_on = !uh_on;
         plat_usb_host(uh_on);
     }
+    if ((b & ~uh_prev) & (1u << B_ENV)) {                /* ENV: the device's packets raw (plat_usb_host_raw) or as MIDI */
+        uh_raw = !uh_raw;
+        plat_usb_host_raw(uh_raw);
+    }
     uh_prev = b;
+    while (uh_raw && plat_usb_host_rx(&pkt)) {           /* raw: counted, a SysEx packet sent back to the device */
+        uh_raw_n++;
+        if ((pkt & 15u) >= 4u && (pkt & 15u) <= 7u) {
+            uh_raw_sysex++;
+            plat_midi_send(pkt, TO_USB);
+        }
+        if ((pkt >> 4 & 15u) == 1u)
+            uh_raw_c1++;
+    }
     m = plat_usb_host_msg();
     if (m != USBH_MSG_NONE)
         uh_msg = m;
@@ -49,6 +62,12 @@ int app_expect(const char *what, int *got)
         *got = (int)uh_lost;
     else if (!strcmp(what, "app_in"))
         *got = (int)uh_in;
+    else if (!strcmp(what, "app_raw"))
+        *got = (int)uh_raw_n;
+    else if (!strcmp(what, "app_raw_sysex"))
+        *got = (int)uh_raw_sysex;
+    else if (!strcmp(what, "app_raw_c1"))
+        *got = (int)uh_raw_c1;
     else if (!strcmp(what, "app_host"))
         *got = uh_on;
     else if (!strcmp(what, "app_name")) {
