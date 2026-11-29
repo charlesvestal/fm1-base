@@ -8,8 +8,8 @@ own sequence in its firmware's order (zvenson/dinghy docs/NEWER-FM1-SCREEN.md: S
 registers once each, MADCTL, COLMOD, SPI2EN, WRDISBV, INVON, NORON), at the values device/lcd.c names (VCOMS 0x18,
 GCTRL 0x56, VRHS 0x1F, FRCTRL2 0x0F, both gammas 14 bytes). tools/build.py's opt_flags gives FM1B_LCD_PANEL=1 unless
 fm1.toml says lcd_panel = false (on by default since 2026-11-29), and FM1B_LCD_PANEL=0 in the environment wins. The
-newer FM-1s' clock (lcd.c LCD_BAUD_NEWER, set by main_fm1.c from the flash's JEDEC id 0xB36014) is checked in the
-source. What the panel shows with them is only seen on an FM-1. Run from the repo root:
+newer FM-1s' clock (lcd.c LCD_BAUD_NEWER, set by main_fm1.c from the flash's JEDEC id 0xB36014) is the fast one
+unless fm1.toml says lcd_slow_newer = true (12 MHz), checked in the source and opt_flags. What the panel shows with them is only seen on an FM-1. Run from the repo root:
   python3 tests/lcd_panel_test.py"""
 import importlib
 import os
@@ -105,16 +105,24 @@ for conf, env, want in (({"lcd_panel": True}, None, True), ({}, None, True), ({"
     ok(got == want, f"opt_flags with {conf or 'no lcd_panel'}{f', FM1B_LCD_PANEL={env}' if env else ''}: "
                     f"FM1B_LCD_PANEL {'on' if want else 'off'}")
 
-# the newer FM-1s' clock: 12 MHz (baud 4) unless app.h says otherwise, set from the flash's JEDEC id with lcd_panel only,
-# before lcd_init, which leaves the panel at it; the SD card gives SPI1 back at it
+# the newer FM-1s' clock: the fast one (LCD_BAUD) unless fm1.toml lcd_slow_newer gives FM1B_LCD_SLOW_NEWER (12 MHz,
+# baud 4); set from the flash's JEDEC id with lcd_panel only, and only when it differs, before lcd_init, which leaves the
+# panel at it; the SD card gives SPI1 back at it
 MAIN = (ROOT / "device" / "main_fm1.c").read_text()
 SD = (ROOT / "device" / "sd.c").read_text()
-ok(re.search(r"#define LCD_BAUD_NEWER 4u", SRC) is not None, "LCD_BAUD_NEWER 4 (12 MHz) by default")
-m = re.search(r"#if FM1B_LCD_PANEL\s*\n\s*if \(id == 0xB36014u\)[^\n]*\n\s*lcd_baud_run = LCD_BAUD_NEWER;", MAIN)
-ok(m is not None and m.start() < MAIN.index("lcd_init();"), "main_fm1.c: 0xB36014 with lcd_panel -> LCD_BAUD_NEWER, "
-                                                            "before lcd_init")
+m = re.search(r"#ifndef LCD_BAUD_NEWER.*?\n#if FM1B_LCD_SLOW_NEWER\s*\n#define LCD_BAUD_NEWER 4u.*?\n#else.*?\n"
+              r"#define LCD_BAUD_NEWER LCD_BAUD\b", SRC, re.S)
+ok(m is not None, "LCD_BAUD_NEWER: LCD_BAUD (fast) by default, 4 (12 MHz) with FM1B_LCD_SLOW_NEWER")
+m = re.search(r"#if FM1B_LCD_PANEL && LCD_BAUD_NEWER != LCD_BAUD\s*\n\s*if \(id == 0xB36014u\)[^\n]*\n\s*"
+              r"lcd_baud_run = LCD_BAUD_NEWER;", MAIN)
+ok(m is not None and m.start() < MAIN.index("lcd_init();"), "main_fm1.c: 0xB36014 with lcd_panel -> LCD_BAUD_NEWER "
+                                                            "when it differs, before lcd_init")
 ok("fm1_lcd_baud(lcd_baud_run);" in SRC and "fm1_sd_close(lcd_baud_run)" in SD,
    "lcd_init and sd_end leave the panel at lcd_baud_run")
+for conf, want in (({}, False), ({"lcd_slow_newer": False}, False), ({"lcd_slow_newer": True}, True)):
+    build.CONF = conf
+    ok(("-DFM1B_LCD_SLOW_NEWER=1" in build.opt_flags()) == want,
+       f"opt_flags with {conf or 'no lcd_slow_newer'}: FM1B_LCD_SLOW_NEWER {'on' if want else 'off'}")
 
 print("lcd-panel: " + ("FAILED" if failed else "all passed"))
 sys.exit(1 if failed else 0)

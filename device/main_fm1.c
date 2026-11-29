@@ -1420,9 +1420,9 @@ static void fm1_main(void)
         {
             uint32_t id = FL_FAR(fl_jedec_ram)();
             flash_ok = FM1B_FLASH_JEDEC_OK(id);     /* a known 1 MiB part, else RAM only */
-#if FM1B_LCD_PANEL
-            if (id == 0xB36014u)                    /* the UC25HQ80: a newer FM-1, its panel at M-VAVE's 12 MHz */
-                lcd_baud_run = LCD_BAUD_NEWER;      /* (lcd.c; lcd_init below) */
+#if FM1B_LCD_PANEL && LCD_BAUD_NEWER != LCD_BAUD
+            if (id == 0xB36014u)                    /* the UC25HQ80: a newer FM-1, its panel at LCD_BAUD_NEWER */
+                lcd_baud_run = LCD_BAUD_NEWER;      /* (lcd.c, fm1.toml lcd_slow_newer; lcd_init below) */
 #endif
         }
 #if FM1B_WIFI || FM1B_BLE || defined(FELUCCA_USB_SERIAL_FN)

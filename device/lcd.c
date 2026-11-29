@@ -14,11 +14,16 @@
                                     * line; the panel's scanline can be read (RDSCL on the data wire), but
                                     * timing writes to it did not stop the tearing on hardware. */
 #endif
-#ifndef LCD_BAUD_NEWER
-#define LCD_BAUD_NEWER 4u          /* with lcd_panel, on the newer FM-1s (the FM-1 / M-VAVE logo under the screen, the
-                                    * UC25HQ80 flash: JEDEC 0xB36014): 12 MHz, M-VAVE's own clock, which their panels
-                                    * want (Jake Handy's h1 0.3.1, Dinghy 0.6.1; zvenson/dinghy docs/NEWER-FM1-SCREEN.md).
-                                    * A busy picture takes longer to send: app.h may set LCD_BAUD_NEWER 0u for the fast one */
+#ifndef LCD_BAUD_NEWER             /* with lcd_panel, on the newer FM-1s (the FM-1 / M-VAVE logo under the screen, the
+                                    * UC25HQ80 flash: JEDEC 0xB36014) */
+#if FM1B_LCD_SLOW_NEWER
+#define LCD_BAUD_NEWER 4u          /* fm1.toml lcd_slow_newer: 12 MHz, M-VAVE's own clock, for a panel that shows noise
+                                    * at the fast one (Jake Handy's h1 0.3.1, Dinghy 0.6.1; zvenson/dinghy
+                                    * docs/NEWER-FM1-SCREEN.md). A busy picture takes ~3x as long to send (h1 0.3.2) */
+#else
+#define LCD_BAUD_NEWER LCD_BAUD    /* by default the fast clock on every FM-1 (as h1 0.3.2): M-VAVE's setup (LCD_SEQ) is
+                                    * what their colours need; app.h may still set LCD_BAUD_NEWER */
+#endif
 #endif
 static uint32_t lcd_baud_run = LCD_BAUD;   /* the panel's clock after lcd_init (LCD_BAUD_NEWER on a newer FM-1: the
                                             * start sets it from the flash's JEDEC id before lcd_init) */

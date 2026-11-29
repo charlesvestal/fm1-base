@@ -180,10 +180,13 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   sd_sck_hd = true           with sd: SCK driven hard during the card's sessions (felucca-bsp FM1_SD_SCK_HD; the panel
                              keeps its drive): one FM-1 with an earlier board read right at 10 MHz with it, 8.57 without
   lcd_panel = false          on by default: the M-VAVE panel's own ST7789V setup in its firmware's order (FM1B_LCD_PANEL: porch,
-                             gate voltages, VCOM 0x18, supplies, 60 Hz, gammas; device/lcd.c LCD_SEQ), and on the newer
-                             FM-1s (flash JEDEC 0xB36014) the panel at M-VAVE's 12 MHz (app.h LCD_BAUD_NEWER). Their panels
-                             show washed-out colours, no reds or a blank screen without it; the first FM-1s look the same.
-                             false: the bare init as before 2026-11-29 (reset, colour format, scan, inversion), 60 MHz
+                             gate voltages, VCOM 0x18, supplies, 60 Hz, gammas; device/lcd.c LCD_SEQ). The newer FM-1s
+                             (flash JEDEC 0xB36014) show washed-out colours, no reds or a blank screen without it; the first
+                             FM-1s look the same. false: the bare init as before 2026-11-29 (reset, colour format, scan,
+                             inversion). Either way the panel runs at the fast clock (LCD_BAUD, 60 MHz) on every FM-1
+  lcd_slow_newer = true      with lcd_panel: the newer FM-1s' panel (flash JEDEC 0xB36014) at M-VAVE's own 12 MHz
+                             (FM1B_LCD_SLOW_NEWER: device/lcd.c LCD_BAUD_NEWER 4), for a panel that shows noise at the fast
+                             clock; a busy screen takes ~3x as long to send. Other FM-1s keep the fast clock
   backup = true              backup and restore of the app's saved objects over USB (FM1B_BACKUP: device/backup.c;
                              tools/fm1_backup.py); app.h gives APP_BACKUP_OBJS, _MAGIC, _VERSION and the app_backup_* hooks
   resources = "FILE"         the resource region (FM1B_RES: device/res.c, plat_res in plat.h; with backup): FILE (relative
@@ -2044,6 +2047,8 @@ def opt_flags():
         flags.append("-DFM1B_SD_FINE=1")
     if CONF.get("sd") and CONF.get("sd_sck_hd"):
         flags.append("-DFM1_SD_SCK_HD=1")
+    if CONF.get("lcd_slow_newer"):
+        flags.append("-DFM1B_LCD_SLOW_NEWER=1")   # (lcd.c LCD_BAUD_NEWER 4: 12 MHz on a newer FM-1, with lcd_panel)
     if usb_audio_channels() > 2:
         flags.append(f"-DFM1B_UAC_CH={usb_audio_channels()}")  # (the host and the web: plat_usb_ch's stand-in)
     if "-DFM1B_COMPANION=1" in flags and PRODUCT:
