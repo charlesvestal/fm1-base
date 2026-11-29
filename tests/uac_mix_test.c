@@ -63,7 +63,7 @@ static void block(uint32_t gain, uint32_t master, int full, uint32_t play, int32
 #if FELUCCA_UAC_OUT
     feed(N);
 #endif
-    uac_mix(o, N, gain, master, full, play);
+    uac_mix(o, N, gain, master, full, play, 0);
     for (i = 1; i < N; i++)
         check(o[2u * i] == o[0] && o[2u * i + 1u] == o[1], "a block's frames alike", o[2u * i], o[0]);
     *l = o[0];
@@ -86,7 +86,7 @@ static void slide(uint32_t g0, uint32_t gain, uint32_t master)
 #if FELUCCA_UAC_OUT
     feed(N);
 #endif
-    uac_mix(o, N, gain, master, 1, 0);
+    uac_mix(o, N, gain, master, 1, 0, 0);
     check(near(o[0], (long)APP * g0 / 4096 + d), "slide: the first frame a step from the last block's", o[0],
           (long)APP * g0 / 4096 + d);
     check(near(o[2u * (N - 1u)], (long)APP * gain / 4096), "slide: the last frame at the new gain", o[2u * (N - 1u)],

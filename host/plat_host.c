@@ -1496,6 +1496,11 @@ uint32_t plat_usb_audio_mem_bytes(void) { return 0u; }   /* (the simulator: no r
 void plat_usb_audio_mem(void *p) { (void)p; }
 static uint32_t usb_play_q12 = 4096u;            /* plat_usb_play_gain: no USB audio on the host; kept for a test */
 void plat_usb_play_gain(uint32_t q12) { usb_play_q12 = q12 > 4096u ? 4096u : q12; }
+/* USB audio output as the app's input: the computer's audio (usb_play FILE) for app_render, at full level */
+static int uac_route;
+static const int32_t *uac_in_now;
+void plat_usb_audio_route(int on) { uac_route = on != 0; }
+const int32_t *plat_usb_audio_in(void) { return uac_in_now; }
 #define HOST_USB_CH (FM1B_UAC_CH > 2 && !FM1B_UAC_CAPTURE)
 #if HOST_USB_CH
 static int16_t usb_ch[APP_BLOCK][FM1B_UAC_CH];      /* plat_usb_ch: the block's frames (1 and 2 the master, after it) */
@@ -2511,7 +2516,14 @@ static void sim_render(int32_t *blk)            /* one APP_BLOCK-frame block, as
 #if HOST_USB_CH
     memset(usb_ch, 0, sizeof usb_ch);
 #endif
+    const int route = FM1B_UAC_OUT && uac_route;   /* (read once, as the device does) */
+    if (route) {                                /* the computer's audio the app's input */
+        static int32_t in[2 * APP_BLOCK];
+        usb_play_take(in, APP_BLOCK);
+        uac_in_now = in;
+    }
     app_render(blk, APP_BLOCK, uac_full ? 4096u : APP_GAIN(master));
+    uac_in_now = 0;
 #if HOST_USB_CH
     usb_ch_master(blk);
     if (uwav) {
@@ -2536,7 +2548,7 @@ static void sim_render(int32_t *blk)            /* one APP_BLOCK-frame block, as
         usb_rec_put(blk, APP_BLOCK);
 #endif
     }
-    if (FM1B_UAC_OUT && usb_play_buf) {         /* the computer's audio at MASTER and plat_usb_play_gain, after the USB
+    if (FM1B_UAC_OUT && usb_play_buf && !route) {   /* the computer's audio at MASTER and plat_usb_play_gain, after the USB
                                                  * recording took the app alone, as uac_mix.h (MASTER below with USB audio full) */
         static int32_t pl[2 * APP_BLOCK];
         const float g = (float)(uac_full ? 4096u : master * master >> 12) * (float)usb_play_q12 * (1.0f / (4096.0f * 4096.0f));

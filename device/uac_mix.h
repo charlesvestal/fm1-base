@@ -17,8 +17,9 @@
 
 /* o: n stereo frames of the render (24-bit, as the I2S takes them; at 4096 when full, else at gain); gain: MASTER's gain
  * (APP_GAIN), put on after the tap when full; master: MASTER's position 0..4096; play_q12: the computer's audio's level,
- * 0 muted .. 4096 as sent */
-static inline void uac_mix(int32_t *o, uint32_t n, uint32_t gain, uint32_t master, int full, uint32_t play_q12)
+ * 0 muted .. 4096 as sent; route: the app had the computer's audio as its input (plat_usb_audio_route), none added */
+static inline void uac_mix(int32_t *o, uint32_t n, uint32_t gain, uint32_t master, int full, uint32_t play_q12,
+                           int route)
 {
 #if FELUCCA_UAC
 #ifdef APP_USB_CAPTURE
@@ -29,9 +30,10 @@ static inline void uac_mix(int32_t *o, uint32_t n, uint32_t gain, uint32_t maste
 #endif
 #endif
 #if FELUCCA_UAC_OUT
-    uac_play(o, n, full ? play_q12 : (master * master >> 12) * play_q12 >> 12);   /* the computer's audio, at MASTER */
+    if (!route)                                     /* (routed: the app had it, plat_usb_audio_route) */
+        uac_play(o, n, full ? play_q12 : (master * master >> 12) * play_q12 >> 12);   /* the computer's audio, at MASTER */
 #else
-    (void)master, (void)play_q12;
+    (void)master, (void)play_q12, (void)route;
 #endif
     {   /* the speaker and headphones: MASTER after the tap, slid frame by frame from the last block's gain to this
          * one's (one gain a block stepped once a block while the pot turned: a zipper); the first block takes it */
