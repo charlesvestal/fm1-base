@@ -14,6 +14,19 @@
                                     * line; the panel's scanline can be read (RDSCL on the data wire), but
                                     * timing writes to it did not stop the tearing on hardware. */
 #endif
+#ifndef LCD_BAUD_NEWER             /* with lcd_panel, on the newer FM-1s (the FM-1 / M-VAVE logo under the screen, the
+                                    * UC25HQ80 flash: JEDEC 0xB36014) */
+#if FM1B_LCD_SLOW_NEWER
+#define LCD_BAUD_NEWER 4u          /* fm1.toml lcd_slow_newer: 12 MHz, M-VAVE's own clock, for a panel that shows noise
+                                    * at the fast one (Jake Handy's h1 0.3.1, Dinghy 0.6.1; zvenson/dinghy
+                                    * docs/NEWER-FM1-SCREEN.md). A busy picture takes ~3x as long to send (h1 0.3.2) */
+#else
+#define LCD_BAUD_NEWER LCD_BAUD    /* by default the fast clock on every FM-1 (as h1 0.3.2): M-VAVE's setup (LCD_SEQ) is
+                                    * what their colours need; app.h may still set LCD_BAUD_NEWER */
+#endif
+#endif
+static uint32_t lcd_baud_run = LCD_BAUD;   /* the panel's clock after lcd_init (LCD_BAUD_NEWER on a newer FM-1: the
+                                            * start sets it from the flash's JEDEC id before lcd_init) */
 
 static uint8_t lcd_small[64];
 static uint8_t lcd_busy;           /* a lcd_data DMA may still run; CS is low */
@@ -123,22 +136,29 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 #endif
 }
 
-/* ST7789V init: reset, then 16-bit colour, scan direction and IPS inversion;
- * voltage and gamma stay at the defaults. Format: cmd, n, n data bytes;
- * cmd 0x00 = wait (data byte: ~ms). */
+/* ST7789V init. Format: cmd, n, n data bytes; cmd 0x00 = wait (data byte: ~ms).
+ * With lcd_panel (fm1.toml, on by default): M-VAVE's own setup, in the order its firmware sends it (zvenson/dinghy
+ * docs/NEWER-FM1-SCREEN.md, from Jake Handy's h1 0.3.1): the ST7789V datasheet's registers at the values the panel is
+ * driven with; without them VCOMS stays at the reset value 0x20 (the panel wants 0x18), GCTRL 0x35 (0x56), VRHS 0x0B
+ * (0x1F) and the gamma at its default. The first FM-1s look the same either way (a VCOM off the panel's value shows as
+ * flicker); the newer ones (the FM-1 / M-VAVE logo under the screen) show washed-out colours, no reds or a blank
+ * screen without it.
+ * Without lcd_panel: reset, then 16-bit colour, scan direction and IPS inversion; voltage and gamma at the defaults. */
 static const uint8_t LCD_SEQ[] = {
     0x01, 0,                     /* SWRESET */
     0x00, 1, 150,
+#if FM1B_LCD_PANEL
+    0x28, 0,                     /* DISPOFF */
+    0x00, 1, 100,
+#endif
     0x11, 0,                     /* SLPOUT */
     0x00, 1, 120,
+#if !FM1B_LCD_PANEL
     0x3A, 1, 0x55,               /* COLMOD: RGB565 */
     0x36, 1, 0x00,               /* MADCTL: top-left origin, RGB order */
     0x21, 0,                     /* INVON: IPS panel */
     0x13, 0,                     /* NORON */
-#if FM1B_LCD_PANEL
-    /* The M-VAVE FM-1 panel's own setup (fm1.toml lcd_panel = true), the ST7789V datasheet's registers at the values the
-     * panel is driven with: without them VCOMS stays at the reset value 0x20 (the panel wants 0x18), GCTRL 0x35 (0x56),
-     * VRHS 0x0B (0x1F) and the gamma at its default (a VCOM off the panel's value shows as flicker). */
+#else
     0xB2, 5, 0x0C, 0x0C, 0x0C, 0x00, 0x33,   /* PORCTRL: porch */
     0xB7, 1, 0x56,                           /* GCTRL: VGH / VGL */
     0xBB, 1, 0x18,                           /* VCOMS */
@@ -150,6 +170,12 @@ static const uint8_t LCD_SEQ[] = {
     0xD0, 2, 0xA6, 0xA1,                     /* PWCTRL1 */
     0xE0, 14, 0xD0, 0x0D, 0x14, 0x0B, 0x0B, 0x07, 0x3A, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2D, 0x32,   /* PVGAMCTRL */
     0xE1, 14, 0xD0, 0x0D, 0x14, 0x0B, 0x0B, 0x07, 0x3A, 0x44, 0x50, 0x08, 0x13, 0x13, 0x2D, 0x32,   /* NVGAMCTRL */
+    0x36, 1, 0x00,                           /* MADCTL: top-left origin, RGB order */
+    0x3A, 1, 0x55,                           /* COLMOD: RGB565 */
+    0xE7, 1, 0x00,                           /* SPI2EN: one data line */
+    0x51, 1, 0xFF,                           /* WRDISBV: full brightness */
+    0x21, 0,                                 /* INVON: IPS panel */
+    0x13, 0,                                 /* NORON */
 #endif
 };
 
@@ -169,7 +195,7 @@ static void lcd_init(void)
         if (LCD_SEQ[r + 1u])
             lcd_data(lcd_small, LCD_SEQ[r + 1u]);
     }
-    fm1_lcd_baud(LCD_BAUD);
+    fm1_lcd_baud(lcd_baud_run);
     lcd_fill(0, 0, 240, 240, 0);
     lcd_cmd(0x29);
 }

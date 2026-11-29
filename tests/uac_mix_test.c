@@ -21,6 +21,12 @@ static void fm1_delay_ms(uint32_t ms) { (void)ms; }
 #define FELUCCA_UAC_CLOCK() 0u                  /* (the packets' clock: no packets here) */
 #include "usb.c"
 #include "../device/uac_mix.h"
+#ifndef UA_RING                         /* (the default input, as it was: a static ring, no pointer to take once) */
+#define UA_RING()
+#endif
+#ifndef UO_RING
+#define UO_RING()
+#endif
 
 #define N 32u
 #define APP 500000                      /* the app's render, 24-bit */
@@ -39,6 +45,7 @@ static int near(long a, long b) { return a - b < 2 && b - a < 2; }
 static void feed(uint32_t n)            /* the computer's packets into the output ring */
 {
     uint32_t i;
+    UO_RING();                          /* (felucca-bsp: the ring may be lent, so a pointer to it) */
     for (i = 0; i < n; i++)
         uo_ring[(uo_w + i) & (UO_N - 1u)] = (uint32_t)(uint16_t)PC | (uint32_t)(uint16_t)(-PC) << 16;
     uo_w += n;
@@ -50,12 +57,13 @@ static void block(uint32_t gain, uint32_t master, int full, uint32_t play, int32
 {
     int32_t o[2u * N];
     uint32_t i, w = ua_w;
+    UA_RING();
     for (i = 0; i < N; i++)
         o[2u * i] = o[2u * i + 1u] = APP;
 #if FELUCCA_UAC_OUT
     feed(N);
 #endif
-    uac_mix(o, N, gain, master, full, play);
+    uac_mix(o, N, gain, master, full, play, 0);
     for (i = 1; i < N; i++)
         check(o[2u * i] == o[0] && o[2u * i + 1u] == o[1], "a block's frames alike", o[2u * i], o[0]);
     *l = o[0];
@@ -71,13 +79,14 @@ static void slide(uint32_t g0, uint32_t gain, uint32_t master)
 {
     int32_t o[2u * N];
     uint32_t i, w = ua_w;
+    UA_RING();
     const long d = ((long)APP * gain - (long)APP * g0) / 4096 / (long)N;
     for (i = 0; i < N; i++)
         o[2u * i] = o[2u * i + 1u] = APP;
 #if FELUCCA_UAC_OUT
     feed(N);
 #endif
-    uac_mix(o, N, gain, master, 1, 0);
+    uac_mix(o, N, gain, master, 1, 0, 0);
     check(near(o[0], (long)APP * g0 / 4096 + d), "slide: the first frame a step from the last block's", o[0],
           (long)APP * g0 / 4096 + d);
     check(near(o[2u * (N - 1u)], (long)APP * gain / 4096), "slide: the last frame at the new gain", o[2u * (N - 1u)],
@@ -125,6 +134,35 @@ int main(void)
         check(uo_r - r1 + 1u >= r1 - r0 && uo_r - r1 <= r1 - r0 + 1u, "muted: the ring read as at unity",
               (long)(uo_r - r1), (long)(r1 - r0));
         check(uo_w - uo_r < UO_TGT + N, "muted: the ring does not fill", (long)(uo_w - uo_r), UO_TGT);
+    }
+
+    {   /* routed (plat_usb_audio_route): the computer's audio read before the render (uac_route_in) at full level,
+         * whatever plat_usb_play_gain; the render recorded, nothing added after it; the ring read once a block */
+        int32_t in[2u * N], o[2u * N];
+        uint32_t i, r0, r1, w, under = uo.underruns;
+        r0 = uo_r;
+        block(4096, 4096, 0, 4096, &l, &r, &rec);
+        r1 = uo_r;
+        UA_RING();
+        feed(N);
+        for (i = 0; i < 2u * N; i++)
+            in[i] = 12345;                  /* (overwritten, not added to) */
+        uac_route_in(in, N);
+        check(near(in[0], PC * 256) && near(in[1], -PC * 256), "routed: the input at full level", in[0], PC * 256);
+        check(in[2u * (N - 1u)] == in[0], "routed: the input's every frame", in[2u * (N - 1u)], in[0]);
+        for (i = 0; i < N; i++)             /* the app's render: its input at half level over its own */
+            o[2u * i] = o[2u * i + 1u] = APP + in[2u * i] / 2;
+        w = ua_w;
+        uac_mix(o, N, 4096, 4096, 0, 0, 1);
+        check(o[0] == APP + in[0] / 2 && o[2u * (N - 1u)] == o[0], "routed: nothing added after the render", o[0],
+              APP + in[0] / 2);
+        check((int16_t)(ua_ring[w & (UA_N - 1u)] & 0xFFFFu) == (APP + in[0] / 2 + 128) >> 8,
+              "routed: the recording, the app's render", (int16_t)(ua_ring[w & (UA_N - 1u)] & 0xFFFFu),
+              (APP + in[0] / 2 + 128) >> 8);
+        ua_r = ua_w;
+        check(uo_r - r1 + 1u >= r1 - r0 && uo_r - r1 <= r1 - r0 + 1u, "routed: the ring read once a block",
+              (long)(uo_r - r1), (long)(r1 - r0));
+        check(uo.go == 1 && uo.underruns == under, "routed: still primed", uo.go, 1);
     }
 
     /* USB AUDIO full: the render (at 4096) recorded, then the computer's at its level, then MASTER over both, slid

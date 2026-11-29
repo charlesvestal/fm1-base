@@ -16,7 +16,11 @@
  *     receives it (a screen drawn, partly again, a ring too small; the panel: SEL held with keys 5 and 9, K1 +3,
  *     PRESETS -2, K2 +4, MASTER 3000, PLAY lit green, SEL dim, key 12 at the mid level, then all let go; a remote request answered) and DIR/screen.bin,
  *     the device's screen at its end (RGB565, high byte first).
- *   cc -Itemplate/build/gen tests/mirror_test.c && ./a.out [--out DIR] [SCREEN.bin ...] */
+ *   cc -Itemplate/build/gen tests/mirror_test.c && ./a.out [--out DIR] [SCREEN.bin ...]
+ * Built with -DMR_PUMP_MS=150u it tests only the wait for room (fm1-base#93): a busy screen with no APP_REDRAW through
+ * the device's ring at the link's pace arrives whole, nothing dropped; a link that takes nothing: dropped after 150 ms
+ * of the free-running timer; the link gone (busy) mid-wait: no wait. Built with -DAPP_MIRROR_ROW: the dropped rows
+ * come from the app's picture (app_mirror_row), never a redraw. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +59,20 @@ uint32_t plat_keys(void) { return keys; }
 uint32_t plat_master(void) { return master; }
 
 #define MRQ 4096u
+#ifndef MR_PUMP_MS
 #define MR_PUMP_MS 0u                                 /* (no pump here: a frame finding the ring full is dropped at once) */
+#endif
+static uint32_t ticks;                                /* plat_ticks24 (the wait for room's clock) */
+uint32_t plat_ticks24(void) { return ticks; }
+#ifdef APP_MIRROR_ROW
+static uint16_t shown[240 * 240];                     /* the screen the "UI" draws (a dump, as stored) */
+static uint32_t rows_asked;
+const uint16_t *app_mirror_row(uint32_t y)
+{
+    rows_asked++;
+    return shown + y * 240u;
+}
+#endif
 #include "../device/mirror.c"
 
 /* the ring (its room set by the test), the stream as the host receives it */
@@ -63,7 +80,18 @@ static uint32_t ring_used, ring_cap = MRQ, link_id = 1, redraws, busy;
 static uint8_t ring[1 << 20], stream[1 << 22];
 static uint32_t ring_n, stream_n;
 static uint32_t mr_free(void) { return ring_cap > ring_used ? ring_cap - ring_used : 0; }
-static void mr_pump(void) {}                          /* (the test's ring: its room set by the test, no pump) */
+static uint32_t pump_bytes, pump_calls, pump_busy;   /* the pump: bytes sent a call (0: the host takes nothing) */
+static void drain_some(uint32_t limit);
+static void mr_pump(void)                             /* (MR_PUMP_MS: the link at ~88 KB/s, h1's measured rate) */
+{
+    uint32_t n0 = ring_n;
+    pump_calls++;
+    if (pump_bytes)
+        drain_some(pump_bytes);                       /* (whole frames: at least one) */
+    ticks += 50u * PLAT_TICKS_PER_US + (n0 - ring_n) * (24000000u / 88000u);
+    if (pump_busy)
+        busy = 1;                                     /* (the bus suspended mid-wait) */
+}
 static void mr_put(const uint8_t *p, uint32_t n)
 {
     memcpy(ring + ring_n, p, n);
@@ -255,7 +283,9 @@ static uint32_t diff_rows(void)                       /* rows the viewer has wro
 
 /* a UI's five bands (Polly's pages.c), from a screen */
 static const uint32_t BAND_Y[6] = {0, 24, 156, 168, 224, 240};
+#ifndef APP_MIRROR_ROW
 static uint16_t shown[240 * 240];                     /* the screen the "UI" draws (a dump, as stored) */
+#endif
 static void blit_band(uint32_t k) { lcd_blit(0, BAND_Y[k], 240, BAND_Y[k + 1] - BAND_Y[k], shown + BAND_Y[k] * 240); }
 static void blit_all(void)
 {
@@ -409,6 +439,10 @@ static void test_drops(void)
     drain();
     decode();
     CHECK(diff_rows() == 0, "drops: %u rows still differ after %u rounds", diff_rows(), rounds);
+#ifdef APP_MIRROR_ROW
+    CHECK(mr.redraws == 0 && redraws == 0 && rows_asked > 0, "row source: %u redraws, %u rows asked", redraws,
+          rows_asked);
+#endif
     printf("drops: a busy screen at 15 kB/s: %u frames dropped, the screen whole after %u ms\n", mr.drops - d0,
            rounds * 20);
     /* busy (a backup streaming): nothing goes, the rows dirty, then sent */
@@ -430,6 +464,12 @@ static void test_drops(void)
         mirror_cmd(2);
         now += 100;
         mirror_step();
+#ifdef APP_MIRROR_ROW
+        for (uint32_t k = 0; k < 20; k++) {           /* (the row source: MR_ROWS_STEP rows a pass) */
+            drain();
+            mirror_step();
+        }
+#endif
         drain();
         decode();
         CHECK(dec_hello == h0 + 1 && dec_on == 1, "refresh: no hello");
@@ -438,6 +478,58 @@ static void test_drops(void)
     }
     redraw_fn = 0;
 }
+
+#if MR_PUMP_MS
+/* the wait for room (fm1-base#93): an app with no APP_REDRAW, its busy screen drawn again and again through the
+ * device's ring at the link's pace: every frame whole, none dropped */
+static void test_pace(void)
+{
+    uint32_t i, k, t0, w0, d0;
+    for (i = 0; i < 240 * 240; i++)
+        shown[i] = (uint16_t)((i * 2654435761u) >> 20 & 7u ? 0x1F00u : (i * 40503u) & 0xFFFFu);
+    ring_cap = MRQ;
+    on();
+    redraw_fn = 0;                                    /* (no APP_REDRAW: a dropped part never sent again) */
+    pump_bytes = 64;
+    t0 = ticks;
+    for (k = 0; k < 8; k++) {
+        for (i = 0; i < 240 * 240; i += 97)
+            shown[i] ^= (uint16_t)(0x0841u * (k + 1u));   /* (every frame changes) */
+        blit_all();
+        decode();
+    }
+    drain();
+    decode();
+    CHECK(mr.drops == 0, "pace: %u frames dropped", mr.drops);
+    CHECK(mr.timeouts == 0, "pace: %u waits timed out", mr.timeouts);
+    CHECK(mr.waits > 0, "pace: never waited (the ring too big?)");
+    CHECK(diff_rows() == 0, "pace: %u rows differ", diff_rows());
+    printf("pace: 8 busy screens, %u bytes in %u ms of link, %u waits, 0 dropped\n", mr.bytes,
+           (ticks - t0) / 24000u, mr.waits);
+    /* the host takes nothing: the frame waits MR_PUMP_MS, then dropped (its rows dirty) */
+    pump_bytes = 0;
+    ring_used = ring_cap;
+    d0 = mr.drops;
+    w0 = mr.timeouts;
+    t0 = ticks;
+    shown[3 * 240] ^= 0xFFFFu;
+    blit_band(0);
+    CHECK(mr.timeouts == w0 + 1 && mr.drops == d0 + 1, "stuck: %u timeouts, %u drops", mr.timeouts - w0,
+          mr.drops - d0);
+    CHECK(ticks - t0 >= 150000u * PLAT_TICKS_PER_US && ticks - t0 < 151000u * PLAT_TICKS_PER_US,
+          "stuck: waited %u us", (ticks - t0) / 24u);
+    CHECK(mr_bit(mr.dirty, 3), "stuck: row 3 not dirty");
+    /* the bus suspended mid-wait: no more waiting */
+    pump_busy = 1;
+    pump_calls = 0;
+    blit_band(0);
+    CHECK(pump_calls == 1, "busy mid-wait: %u pump calls", pump_calls);
+    pump_busy = 0;
+    busy = 0;
+    ring_used = 0;
+    ring_n = 0;
+}
+#endif
 
 static void test_input(void)
 {
@@ -525,6 +617,7 @@ static void test_off(void)
     mirror_step();
     CHECK(!mirror_on, "off: still on for a new connection");
     btn = 1;                                          /* off: no frames, no reports */
+    drain();                                          /* (what went before it: the row source's rows) */
     {
         uint32_t s0 = stream_n;
         lcd_fill(0, 0, 240, 240, 0);
@@ -715,6 +808,11 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
+#if MR_PUMP_MS
+    test_pace();
+    printf("%s: the wait for room\n", fails ? "FAILED" : "ok");
+    return fails ? 1 : 0;
+#endif
     test_drawn();
     for (int i = 1; i < argc; i++)
         test_screen(argv[i]);

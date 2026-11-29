@@ -3,8 +3,8 @@
      Copyright (C) 2026 Charles Vestal
      Backup and restore in the browser (fm1.toml backup = true): tools/fm1_backup.py's backup and restore over Web MIDI
      (SysEx), on the protocol of device/backup.c. From Polly's. tools/make_site.py fills in the firmware's own
-     ({{...}}): NAME, ID its identity's prefix (fm1.toml id_prefix), MAGIC and BACKUP_VERSION (app.h APP_BACKUP_MAGIC,
-     APP_BACKUP_VERSION), EXT the files' extension, HOLDS what a backup holds (a phrase), EXTRA more notes (<li>s),
+     ({{...}}): NAME, ID its identity's prefix (fm1.toml id_prefix), MAGIC, BACKUP_VERSION and BACKUP_VERSION_MIN (app.h
+     APP_BACKUP_MAGIC, APP_BACKUP_VERSION, APP_BACKUP_VERSION_MIN: the oldest backup it restores), EXT the files' extension, HOLDS what a backup holds (a phrase), EXTRA more notes (<li>s),
      EXTRAS_JS the firmware's own sections (default none: "const EXTRAS = [];"), TERMINAL the note on doing it from
      a terminal. The part between the "backup
      protocol" markers is what tests/backup_page_test.mjs runs against a simulated FM-1 and against a transcript of
@@ -12,7 +12,8 @@
      A firmware's sections: what it keeps outside the backup's parts (too big for device/backup.c, which holds a
      restore in RAM until it is checked), read and written by the page over the firmware's own SysEx. Each is an
      object in EXTRAS: {tag (4 letters), what (a phrase: "the samples"), backup(link, onProgress(0..1)) -> bytes,
-     check(bytes) -> a phrase on what it holds (throws on a bad one), restore(link, bytes, onProgress(0..1))
+     check(bytes) -> a phrase on what it holds (throws on a bad one), or {said, note} for one this firmware can't
+     take (a phrase, and a whole sentence on why: the section is left out, the rest restored, the note said), restore(link, bytes, onProgress(0..1))
      (throws on failure)}; link: send(bytes), read(ms) -> a SysEx message or null, drain(), lost. In the file, after
      the backup's own CRC, each section: its tag, u32 length, the bytes, u32 CRC-32 of the bytes (fm1_backup.py
      split). A restore puts the backup back first, then, once the FM-1 said yes, each section the page knows. -->
@@ -125,7 +126,7 @@ cable. This page works in Chrome or Edge, and there is nothing to install.</p>
 <script>
 "use strict";
 // --- backup protocol: begin (tools/fm1_backup.py, device/backup.c; tested by tests/backup_page_test.mjs)
-const FW = { name: "{{NAME}}", id: "{{ID}}", magic: "{{MAGIC}}", version: Number("{{BACKUP_VERSION}}"), ext: "{{EXT}}" };
+const FW = { name: "{{NAME}}", id: "{{ID}}", magic: "{{MAGIC}}", version: Number("{{BACKUP_VERSION}}"), versionMin: Number("{{BACKUP_VERSION_MIN}}"), ext: "{{EXT}}" };
 const PB = (() => {
   const HS_QUERY = [0xF0, 0x00, 0x32, 0x45, 0x00, 0x00, 0x00, 0x40, 0x7F, 0xF7];   // fm1_install.py / fm1ota.js
   // the one with the body 01: the whole identity (HS_QUERY gets NAME_ and three digits, M-UPGRADE 3.11's limit)
@@ -133,8 +134,9 @@ const PB = (() => {
   const RS_REQ = 0x41, BU_REQ = 0x42, BU_END = 0x43;
   const OK_ADDR = 0xC0000000, ASK_ADDR = 0xC1000000, FAIL_ADDR = 0xCF000000;
   const NAME = FW.name, MAGIC = [...FW.magic].map((c) => c.charCodeAt(0)), VERSION = FW.version;   // app.h's
+  const VERSION_MIN = Number.isInteger(FW.versionMin) ? FW.versionMin : VERSION;   // (unfilled: its own only)
   const HEAD = 16, REC = 8, PAYLOAD_MAX = 3840, MAXDATA = 512;
-  const PLAYING = 10, DECLINED = 11;
+  const PLAYING = 10, DECLINED = 11, TIMEOUT = 13;
   const ID = FW.id;                                                // the firmware's package identity (its prefix)
   const DELAY = { poll: 500, idle: 10000, ask: 75000, first: 3000, hs: 1000, hsFull: 600 };   // ms, as fm1_backup.py
   const ERRORS = {
@@ -143,6 +145,7 @@ const PB = (() => {
     7: `erasing ${NAME}'s memory`, 8: `writing ${NAME}'s memory`, 9: "reading back what was written",
     10: `${NAME} is playing`, 11: "HOME was pressed on the FM-1",
     12: `writing the last step (${NAME} finishes it when it's switched on again)`,
+    13: "no answer on the FM-1 within a minute",
   };
 
   function fail(code, msg) { const e = new Error(msg); e.code = code; return e; }
@@ -224,8 +227,10 @@ const PB = (() => {
     if (MAGIC.some((b, i) => image[i] !== b)) throw bad(`This file is not a ${NAME} backup.`);
     const ver = u16(image, 4), n = u16(image, 6), flags = u32(image, 8);
     if (u32(image, 12) !== crc32(image, 0, 12)) throw bad("This backup is damaged (its head).");
-    if (ver < VERSION) throw bad(`This is a backup from an older ${NAME} (version ${ver}). This ${NAME} can't restore it. Nothing was changed.`);
-    if (ver !== VERSION) throw bad(`This is a backup from another version of ${NAME} (version ${ver}). This ${NAME} can't restore it.`);
+    // an older version's backups restore too, as far back as APP_BACKUP_VERSION_MIN (device/backup.c: the parts it
+    // lacks restore as none, and the firmware reads the older saves as it would anyway)
+    if (ver < VERSION_MIN) throw bad(`This is a backup from an older ${NAME} (version ${ver}). This ${NAME} can't restore it. Nothing was changed.`);
+    if (ver > VERSION) throw bad(`This is a backup from a newer ${NAME} (version ${ver}). Update this ${NAME} first, then restore it.`);
     if (image.length < HEAD + n * REC + 4) throw bad("This backup is cut short.");
     const objs = []; let pos = HEAD;
     for (let k = 0; k < n; k++) {
@@ -421,7 +426,7 @@ const PB = (() => {
     }
   }
 
-  return { HS_QUERY, HS_FULL, RS_REQ, BU_REQ, BU_END, OK_ADDR, ASK_ADDR, FAIL_ADDR, VERSION, PLAYING, DECLINED, ID, NAME, MAGIC, DELAY, ERRORS,
+  return { HS_QUERY, HS_FULL, RS_REQ, BU_REQ, BU_END, OK_ADDR, ASK_ADDR, FAIL_ADDR, VERSION, VERSION_MIN, PLAYING, DECLINED, TIMEOUT, ID, NAME, MAGIC, DELAY, ERRORS,
            pack7, unpack7, crc32, frame, parseFrame, response, parseRequest, parseIdentity, parse, split, join, summary, find, others, backup,
            restore };
 })();
@@ -586,11 +591,14 @@ $("file").addEventListener("change", async (e) => {
       const { image, sections } = PB.split(new Uint8Array(await f.arrayBuffer()));
       const { flags, objs } = PB.parse(image);
       const known = sections.map((s) => ({ ...s, ex: EXTRAS.find((ex) => ex.tag === s.tag) })).filter((s) => s.ex);
-      const said = known.map((s) => `, and ${s.ex.check(s.data)}`).join("");
+      const checked = known.map((s) => ({ s, c: s.ex.check(s.data) }));   // (a {said, note}: left out, said why)
+      const said = checked.map(({ c }) => `, and ${typeof c === "string" ? c : c.said}`).join("");
+      const notes = checked.filter(({ c }) => typeof c !== "string").map(({ c }) => c.note);
       const missing = EXTRAS.filter((ex) => !known.some((s) => s.ex === ex));
-      picked = { image, sections: known, name: f.name };
+      picked = { image, sections: checked.filter(({ c }) => typeof c === "string").map(({ s }) => s), notes, name: f.name };
       info.innerHTML = `<b>${esc(f.name)}</b>: ${esc(PB.summary(objs))}${esc(said)}${flags & 1 ? `, taken while ${esc(FW.name)} was playing` : ""}.` +
-        (missing.length ? ` It doesn't hold ${esc(missing.map((ex) => ex.what).join(" or "))}, so ${missing.length > 1 ? "those stay" : "they stay"} as they are.` : "");
+        (missing.length ? ` It doesn't hold ${esc(missing.map((ex) => ex.what).join(" or "))}, so ${missing.length > 1 ? "those stay" : "they stay"} as they are.` : "") +
+        notes.map((n) => ` ${esc(n)}`).join("");
       info.hidden = false;
       say(`Ready to restore. Stop ${esc(FW.name)} first, then press Restore.`);
     } catch (err) {
@@ -627,6 +635,7 @@ $("askYes").addEventListener("click", async () => {
       }
     });
     progress(null);
+    const notes = picked.notes.map((n) => ` ${esc(n)}`).join("");
     if (code === 0 && picked.sections.length) {
       for (const s of picked.sections) {
         say(`Restored. Now sending ${esc(s.ex.what)}&hellip;`);
@@ -639,10 +648,11 @@ $("askYes").addEventListener("click", async () => {
         }
       }
       progress(null);
-      say(`Done. ${esc(FW.name)} restored the backup and ${esc(picked.sections.map((s) => s.ex.what).join(" and "))}, and reloaded everything.`);
-    } else if (code === 0) say(`Done. ${esc(FW.name)} restored the backup and reloaded everything.`);
+      say(`Done. ${esc(FW.name)} restored the backup and ${esc(picked.sections.map((s) => s.ex.what).join(" and "))}, and reloaded everything.${notes}`);
+    } else if (code === 0) say(`Done. ${esc(FW.name)} restored the backup and reloaded everything.${notes}`);
     else if (code === PB.PLAYING) say(`<b>STOP FIRST.</b> ${esc(FW.name)} is playing. Press <kbd>PLAY</kbd> on the FM-1 to stop it, then press Restore again. Nothing changed.`, "err");
-    else if (code === PB.DECLINED) say("Not restored. Someone pressed <kbd>HOME</kbd> on the FM-1, or nobody answered within a minute. Nothing changed.", "err");
+    else if (code === PB.TIMEOUT) say("Not restored. Nobody answered on the FM-1 within a minute. Nothing changed. Press Restore again, then press <kbd>SEL</kbd> on the FM-1.", "err");
+    else if (code === PB.DECLINED) say("Not restored. <kbd>HOME</kbd> was pressed on the FM-1. Nothing changed.", "err");
     else say(`Not restored. There was a problem with ${esc(PB.ERRORS[code] || "code " + code)}.` + (code === 12 ? "" : " Nothing changed. Try again."), "err");
   } catch (e) {
     progress(null);

@@ -51,6 +51,11 @@
  * what the viewer already has is skipped: a 32-bit hash of each MR_SEGW-pixel segment of each full-width row sent is kept;
  * a row drawn again sends only its segments that changed (a playhead moving: a narrow rect, not the band). So a busy
  * screen on a slow link loses frames, never the picture (with APP_REDRAW; without it, until the app draws there again).
+ * Before a frame is dropped it waits for room up to MR_PUMP_MS (150 ms), the ring sent meanwhile: a busy app draws at
+ * the link's pace while a viewer watches, and drops are rare (fm1-base#93). An app that keeps its own framebuffer may
+ * give the dirty rows itself instead of drawing again: APP_MIRROR_ROW, const uint16_t *app_mirror_row(uint32_t y), row
+ * y's 240 pixels as lcd_blit takes them (the panel's byte order), valid until the next call; it is used instead of
+ * APP_REDRAW.
  *
  * Input reports go in the SysEx ring (before the screen: the panel feels live), when something changed, 50 a
  * second at most (encoder turns add up meanwhile), and every MR_INPUT_IDLE_MS anyway.
@@ -65,7 +70,8 @@
  *   mr_ctl_send(p, n) one whole F0..F7 frame into the SysEx ring if it fits now: 0, else -1 (nothing sent)
  *   mr_redraw()       the app draws everything again at its next frame (APP_REDRAW)
  *   mr_pump()         the frame ring's next packet to the host now, if the last has gone (the 2 kHz poll sends two a
- *                     millisecond at most; a full ring is drained at the host's own pace for up to MR_PUMP_MS)
+ *                     millisecond at most; a full ring is drained at the host's own pace for up to MR_PUMP_MS: the
+ *                     main loop's call, never from an interrupt; it sends with the interrupts off itself)
  *   mr_test(on)       a test session on (1) / off (0): 1 done, 0 refused (APP_MIRROR_TEST)
  * and plat_ms, plat_buttons, plat_keys, plat_master (plat.h). The flag mirror_on is the includer's (lcd.c). */
 #define MR_REQ 0x50u
@@ -95,6 +101,10 @@
 #define MR_NSEG (MR_W / MR_SEGW)
 _Static_assert(MR_W % MR_SEGW == 0, "MR_SEGW divides the row");
 #define MR_MROWS 32u                                  /* rows a rect frame takes at most */
+#define MR_ROWS_STEP 24u                              /* APP_MIRROR_ROW: rows sent from it a main-loop pass at most */
+#ifdef APP_MIRROR_ROW
+const uint16_t *app_mirror_row(uint32_t y);           /* the app's picture, row y (the panel's byte order) */
+#endif
 #define MR_NIN 27u
 
 static uint32_t mr_free(void);
@@ -102,10 +112,15 @@ static void mr_put(const uint8_t *p, uint32_t n);
 static int mr_link(void);
 static int mr_busy(void);
 static int mr_ctl_send(const uint8_t *p, uint32_t n);
-static void mr_redraw(void);
+static void mr_redraw(void) __attribute__((unused));   /* (unused with APP_MIRROR_ROW) */
 static void mr_pump(void);
 #ifndef MR_PUMP_MS
-#define MR_PUMP_MS 4u                                 /* a frame waits this long at most for room (app.h may change it) */
+#define MR_PUMP_MS 150u                               /* a frame waits this long at most for room (app.h may change it;
+                                                       * 0: never waits). Only while a viewer is connected (mirror_blit
+                                                       * and mirror_fill run only then), from the main loop: the audio
+                                                       * and the tick go on meanwhile, the main loop's MIDI in waits.
+                                                       * 150 ms: pfkellogg's h1 at ~88 KB/s, ~350 waits a second, none
+                                                       * timed out (fm1-base#93) */
 #endif
 static int mr_test(int on);
 
@@ -175,7 +190,10 @@ static struct {
     uint16_t cache[64], cur;
     uint32_t pos;                                     /* the frame being coded: its length in mr_msg */
     /* counters (tests, the host's report) */
-    uint32_t bytes, frames, rects, rows, drops, skipped, redraws, inputs, px;
+    uint32_t bytes, frames, rects, rows, drops, skipped, redraws, inputs, px, waits, timeouts;
+#ifdef APP_MIRROR_ROW
+    uint32_t row_at;                                  /* the row source's next row to look at (mirror_step) */
+#endif
 } mr;
 static struct {                                      /* the host's hands (cmd 0x54) */
     uint16_t btn;                                     /* held: bit B_* */
@@ -292,11 +310,17 @@ static int mr_send(uint32_t w)
     if (mr_busy())
         return 0;
 #if MR_PUMP_MS                                        /* (0: no pump, a frame finding the ring full is dropped at once) */
-    {
-        uint32_t t0;
-        for (t0 = plat_ms(); mr_free() < w && plat_ms() - t0 < MR_PUMP_MS;)
-            mr_pump();                                /* (no room: the ring sent at the host's pace a moment, before
-                                                       * the frame is dropped) */
+    if (mr_free() < w) {                              /* no room: the ring sent at the host's pace until there is, the
+                                                       * app drawing at the link's pace while a viewer watches, so
+                                                       * every frame arrives whole (an app without APP_REDRAW never
+                                                       * sends a dropped part again); dropped after MR_PUMP_MS */
+        uint32_t t0 = plat_ticks24();                 /* (the free-running timer, not plat_ms: it counts with the
+                                                       * interrupts off too, the crash screen's lcd_fill) */
+        mr.waits++;
+        while (mr_free() < w && !mr_busy() && plat_ticks24() - t0 < MR_PUMP_MS * 1000u * PLAT_TICKS_PER_US)
+            mr_pump();
+        if (mr_free() < w)
+            mr.timeouts++;
     }
 #endif
     if (mr_free() < w)
@@ -616,12 +640,31 @@ static void mirror_step(void)
     any = 0;                                          /* rows dirty: the UI draws again once the ring has room */
     for (i = 0; i < sizeof mr.dirty / 4u; i++)
         any |= mr.dirty[i];
+#ifdef APP_MIRROR_ROW
+    if (!mr_events && any) {                          /* dirty rows straight from the app's picture while the ring has
+                                                       * room for one more (never waited for), round the screen from
+                                                       * where the last pass stopped */
+        uint32_t k, n = 0;
+        for (k = 0; k < MR_H && n < MR_ROWS_STEP && mr_free() >= sizeof mr_wire; k++) {
+            uint32_t y = (mr.row_at + k) % MR_H;
+            if (mr_bit(mr.dirty, y)) {
+                mirror_blit(0, y, MR_W, 1, app_mirror_row(y));
+                if (mr_bit(mr.dirty, y))
+                    break;                            /* (not sent: this row first, the next pass) */
+                n++;
+            }
+        }
+        mr.row_at = (mr.row_at + k) % MR_H;
+    }
+    mr.ask_redraw = 0;                                /* (a refresh: every row dirty already, mr_all_dirty) */
+#else
     if (!mr_events && (any || mr.ask_redraw) && now - mr.redraw_t >= MR_REDRAW_MS && mr_free() >= MR_REDRAW_ROOM) {
         mr.ask_redraw = 0;
         mr.redraw_t = now;
         mr.redraws++;
         mr_redraw();
     }
+#endif
     if (mr_events) {                                  /* the state's next chunk, the MIDI, the signature */
         uint32_t w;
 #ifdef APP_MIRROR_STATE

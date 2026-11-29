@@ -6,6 +6,7 @@
  * 10 kHz), audio (ALNK0), USB; then the main loop: UI at ~60 frames/s, input polled in between. */
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
 extern uint32_t _pool_start[], _pool_end[], _rt_start[], _rt_end[], _rt_load[];
+extern uint32_t _spare_start[], _spare_end[];
 extern uint8_t _app_xip_end[];
 #include "boot_lzma.h"
 
@@ -15,6 +16,11 @@ extern uint8_t _app_xip_end[];
 #define FS 44100u
 #define REND_FRAMES HALF_FRAMES             /* app_render's frames per call */
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
+#if FM1B_USB_ROUTE
+static int32_t uac_in[2u * REND_FRAMES] __attribute__((section(".pool")));   /* the computer's audio for the app
+                                                                               * (plat_usb_audio_route); in the pool,
+                                                                               * not the RAM apps count on */
+#endif
 
 #define DBG_MAGIC 0x44424731u                       /* "DBG1": read with `fm1t memr` */
 struct fm1b_dbg {
@@ -27,6 +33,10 @@ struct fm1b_dbg {
 #endif
 } fm1b_dbg __attribute__((section(".noinit")));
 static uint8_t safe_mode;                           /* two failed boots: no audio, USB on (safe_main) */
+#if FM1B_CPU_396 || defined(APP_CPU_396)
+static uint8_t cpu_396;                             /* the start raised the CPU to 396 MHz (plat_cpu_396) */
+int plat_cpu_396(void) { return cpu_396; }
+#endif
 int8_t clock_fix;                                   /* fm1_clock_stock() at the start: 0 stock already, 1 set, -1 failed */
 static uint8_t power_boot[4];                       /* ANA_CON0, CON5, CON7, WLDO12_AUTO as the start found them */
 static int8_t power_fix;                            /* fm1_power_stock(): 1 the DC-DC turned on, 0 it was on */
@@ -44,12 +54,7 @@ static int bta_frame(const uint8_t *p, uint32_t n);
 #if FM1B_BLE_OWN && FM1B_BLE_CENTRAL
 static int dev_frame(const uint8_t *p, uint32_t n);   /* bt_own_central.c */
 #endif
-#include "uac_mix.h"                                /* the USB recording, the computer's audio, in that order */
-#if PLAT_SMK37
-#define FM1B_FLASH_JEDEC_OK(id) FL_JEDEC_OK(id)        /* the board's accepted parts (bsp boards/smk37/fm1_flash.h) */
-#endif
 #include "update_begin.h"                          /* the app's stop before an update, PLAT_UPDATE_BEGIN_MS at most */
-#include "fm1_flash_ok.h"                          /* the flash parts the storage may use (FM1B_FLASH_JEDEC_OK) */
 #if FM1B_BT_AUDIO
 static volatile uint8_t bta_streamed;               /* the last render went to Bluetooth (plat_bta_streams) */
 int plat_bta_streams(void) { return bta_streamed; }
@@ -60,6 +65,11 @@ void plat_bta_job(void) {}
 void plat_bta_job_keep(int on) { (void)on; }
 uint32_t plat_bta_job_inline(void) { return 0; }
 #endif
+#include "uac_mix.h"                                /* the USB recording, the computer's audio, in that order */
+#if PLAT_SMK37
+#define FM1B_FLASH_JEDEC_OK(id) FL_JEDEC_OK(id)        /* the board's accepted parts (bsp boards/smk37/fm1_flash.h) */
+#endif
+#include "fm1_flash_ok.h"                          /* the flash parts the storage may use (FM1B_FLASH_JEDEC_OK) */
 static void render_block(int32_t *o)                /* ALNK0: one half, measured */
 {
     uint32_t t0 = fm1_ticks(), us, budget = HALF_FRAMES * 1000000u / FS;
@@ -79,6 +89,11 @@ static void render_block(int32_t *o)                /* ALNK0: one half, measured
         const int full = 0;
 #endif
         for (k = 0; k < HALF_FRAMES; k += REND_FRAMES) {
+#if FM1B_USB_ROUTE
+            const int route = uac_route != 0;       /* (read once: app_render may change it, for the next) */
+#else
+            const int route = 0;
+#endif
             if (radio_quiet) {                        /* the radio calibrating: no flash reads (radio.c) */
 #ifdef APP_QUIET
                 app_quiet(o + 2u * k, REND_FRAMES);
@@ -88,11 +103,20 @@ static void render_block(int32_t *o)                /* ALNK0: one half, measured
                     o[2u * k + i] = 0;
 #endif
             } else {
+#if FM1B_USB_ROUTE
+                if (route) {                        /* the computer's audio the app's input, at full level */
+                    uac_route_in(uac_in, REND_FRAMES);
+                    uac_in_now = uac_in;
+                }
+#endif
                 app_render(o + 2u * k, REND_FRAMES, full ? 4096u : gain);
+#if FM1B_USB_ROUTE
+                uac_in_now = 0;
+#endif
             }
             if (radio_quiet)
                 continue;
-            uac_mix(o + 2u * k, REND_FRAMES, gain, master_pos, full, usb_play_q12);   /* the USB
+            uac_mix(o + 2u * k, REND_FRAMES, gain, master_pos, full, usb_play_q12, route);   /* the USB
                                                      * recording, then the computer's audio, then MASTER if full */
 #if FM1B_BT_AUDIO
 #ifdef APP_BT_FRAMES
@@ -145,22 +169,17 @@ void fm1_alnk0_irq(void)                            /* via isr_alnk0 (hal/fm1_is
         uint32_t half = fm1_audio_free_half();
 #if FM1B_AUDIO_ASIDE && FM1B_AUDIO_AHEAD
         uint32_t ok;
-        static uint8_t behind;                      /* (renders in a row that ran past their half) */
         fm1_audio_ack_half();
         ok = audio_commit(half);                    /* the block rendered last time */
         render_block(aside);                        /* the next: one running past its half leaves the next half
                                                      * pending, served as soon as this returns (a block's worth of
-                                                     * latency for a render up to two halves long) */
-        if (fm1_audio_pending() & FM1_AUDIO_HALF) {
-            if (++behind >= 2u) {                   /* (two in a row: that half dropped, as without the lookahead,
-                                                     * so the main loop gets its time; without this it starved) */
-                fm1_audio_ack_half();
-                behind = 0;
-                fm1b_dbg.late++;
-                audio_xruns++;
-            }
-        } else
-            behind = 0;
+                                                     * latency: a run of late renders plays whole while its lateness
+                                                     * stays under a block, the main loop waiting meanwhile) */
+        if (!ok && (fm1_audio_pending() & FM1_AUDIO_HALF))
+            fm1_audio_ack_half();                   /* (a half missed anyway: the next dropped too, so the main loop
+                                                     * gets its time. Lateness never passes a block, so the main loop
+                                                     * waits at most while the load stays just under 100 %: 0.6 s at
+                                                     * 99 %, the watchdog's ~8 s far off) */
         if (!ok) {
 #elif FM1B_AUDIO_ASIDE
         uint32_t ok;
@@ -1162,7 +1181,10 @@ static void usb_cmd(uint32_t d)
         if (begun)
             app_ui_init();                          /* the screen again (restored: everything reloaded) */
         app_say(rc == RS_E_PLAYING ? "STOP FIRST" : "RESTORE FROM USB",
-                !rc ? "RESTORED" : rc == RS_E_PLAYING ? "then restore" : rc == RS_E_NO ? "NOTHING CHANGED" : "NOT RESTORED");
+                !rc                                    ? "RESTORED"
+                : rc == RS_E_PLAYING                   ? "then restore"
+                : rc == RS_E_NO || rc == RS_E_TIMEOUT ? "NOTHING CHANGED"
+                                                       : "NOT RESTORED");
         return;
     }
 #endif
@@ -1279,8 +1301,20 @@ static int update_ready(void)
 #endif
 }
 
+/* an app's SysEx stream left open when an update or UBOOT starts: ended, else the ring stays held (sx_busy) and the update's
+ * own requests never leave (the FM-1 silent until a cold boot). The card's open read is ended by the update's
+ * sd_bus_release and, before UBOOT, by lcd_fill (lcd_sync: sd_bus_lend) */
+static void update_sysex_end(void)
+{
+#ifdef APP_SYSEX
+    if (sxs.on)
+        (void)plat_sysex_end();
+#endif
+}
+
 static void enter_uboot(const char *why)
 {
+    update_sysex_end();
     {
         uint32_t f = irq_save();
         fm1_clock_restore();                        /* (the chip's update mode at the stock clock) */
@@ -1425,7 +1459,14 @@ static void fm1_main(void)
                                                      * VDDIO 3.2 V, WiFi's regulator automatic (fm1_sys.h) */
         fm1_clock_read(clock_boot);
         clock_fix = (int8_t)fm1_clock_stock();      /* the stock 360 MHz, whichever bootloader started us (fm1_clock.h) */
-        flash_ok = FM1B_FLASH_JEDEC_OK(FL_FAR(fl_jedec_ram)());   /* a known 1 MiB part, else RAM only */
+        {
+            uint32_t id = FL_FAR(fl_jedec_ram)();
+            flash_ok = FM1B_FLASH_JEDEC_OK(id);     /* a known 1 MiB part, else RAM only */
+#if FM1B_LCD_PANEL && LCD_BAUD_NEWER != LCD_BAUD
+            if (id == 0xB36014u)                    /* the UC25HQ80: a newer FM-1, its panel at LCD_BAUD_NEWER */
+                lcd_baud_run = LCD_BAUD_NEWER;      /* (lcd.c, fm1.toml lcd_slow_newer; lcd_init below) */
+#endif
+        }
 #if FM1B_WIFI || FM1B_BLE || defined(FELUCCA_USB_SERIAL_FN)
         if (flash_ok)
             FL_FAR(fl_uid_ram)(flash_uid);
@@ -1468,11 +1509,18 @@ static void fm1_main(void)
 #endif
     if (safe_mode)
         safe_main();                                /* never returns */
+#if FM1B_CPU_396 || defined(APP_CPU_396)
+    /* fm1.toml cpu_clock = 396, or the app's saved choice (APP_CPU_396: app_cpu_396, read here from its store): PLL1
+     * 24 / 12 * 297 = 594 MHz, the system clock 2/3 of it (JieLi's top, not for mass production); after safe mode's
+     * choice, so two hung starts start at 360. The app's choice also waits out a start that failed (a crash or a hang
+     * in the first 30 s: bootguard): the next start is at 360, the one after a start that ran at 396 again. The resets
+     * put the stock clock back first (felucca-bsp fm1_sys.h) */
 #if FM1B_CPU_396
-    {                                               /* fm1.toml cpu_clock = 396: PLL1 24 / 12 * 297 = 594 MHz, the
-                                                     * system clock 2/3 of it (JieLi's top, not for mass production);
-                                                     * after safe mode's choice, so two hung starts start at 360. The
-                                                     * resets put the stock clock back first (felucca-bsp fm1_sys.h) */
+    cpu_396 = 1;
+#else
+    cpu_396 = (uint8_t)(flash_ok && bootguard.failed == 0u && app_cpu_396());
+#endif
+    if (cpu_396) {
         uint32_t f = irq_save();
         fm1_clock_pll1(297u);
         irq_restore(f);
@@ -1510,6 +1558,9 @@ static void fm1_main(void)
     cpu2_booting = 0;
 #endif
     audio_init();
+#if FM1B_USB_NET
+    usb_net_boot();                                 /* the network adapter's MAC, before a computer reads it */
+#endif
     usb_start();
 #if FM1B_TRS
     uart_midi_init();                               /* before TIMER5: it read-modify-writes port H too */
@@ -1648,6 +1699,7 @@ static void fm1_main(void)
         if (usb.ota_req && update_ready()) {        /* (the app stopped cleanly first, or its time is up) */
             usb.ota_req = 0;
             app_panic();                            /* silence: the update rewrites the flash */
+            update_sysex_end();
             {
                 uint32_t f = irq_save();
                 fm1_clock_restore();                /* (the update loader at the stock clock) */
@@ -1660,8 +1712,8 @@ static void fm1_main(void)
 #endif
             if (flash_ok)
                 ota_session();                      /* returns only if nothing was committed */
-#if FM1B_CPU_396
-            {                                       /* (nothing installed: back to cpu_clock's) */
+#if FM1B_CPU_396 || defined(APP_CPU_396)
+            if (cpu_396) {                          /* (nothing installed: back to the start's clock) */
                 uint32_t f = irq_save();
                 fm1_clock_pll1(297u);
                 irq_restore(f);
@@ -1738,6 +1790,8 @@ void fm1_cstart(void)
     p3 |= (bootguard.failed >= 2u) << 8;            /* two failed boots: safe mode (kept past the .bss clear) */
     fm1_irq_init();
     for (d = _bss_start; d < _bss_end; d++)
+        *d = 0;
+    for (d = _spare_start; d < _spare_end; d++)     /* (NOINIT's spare room: zeroed as .bss, the records kept) */
         *d = 0;
     uint32_t *pool_dirty_end = _pool_end;           /* (where the boot decoder's tables may have left the RAM dirty) */
     if (_rt_load[0] == BOOT_LZMA_MAGIC) {

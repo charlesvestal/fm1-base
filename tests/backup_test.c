@@ -39,12 +39,15 @@ enum { OBJ_PROJ, OBJ_PANEL, OBJ_SONGS, OBJ_PAT0, OBJ_KEYS = OBJ_PAT0 + 16, OBJ_N
 #define APP_STORE_POOL_OBJ0 OBJ_SONGS
 #define APP_STORE_POOL_OBJN 18u             /* (the songs, 16 slots and KEYS) */
 #endif
+#ifdef BACKUP_TEST_NOROOM                /* the pool with no room to stage a restore (backup.c rs_late) */
+#define RS_POOL_ROOM 2u
+#endif
 #define APP_BACKUP_MAGIC 0x42545354u     /* "TSTB" */
 #define APP_BACKUP_VERSION 3u
 
 static uint8_t nor[0x100000];
 static int fails, cut_at = -1, ops, fetch_left = -1, flip_at = -1, playing, play_after = -1, answer = 1;
-static int reloads, flushes, holding, asks, begins, fetches;
+static int reloads, flushes, holding, asks, begins, fetches, gone_at_ask;
 static jmp_buf cut;
 static uint32_t notes[8], nnotes;
 
@@ -71,6 +74,9 @@ static int st_erase(uint32_t off)
     memset(nor + off, 0xFF, 4096);
     return 0;
 }
+#ifdef BACKUP_TEST_APPBUF
+extern uint8_t app_io_buf[];
+#endif
 static int st_prog(uint32_t off, const void *src, uint32_t n)
 {
     const uint8_t *s = src;
@@ -78,6 +84,13 @@ static int st_prog(uint32_t off, const void *src, uint32_t n)
         printf("program outside the objects: %#x+%u\n", off, n);
         exit(1);
     }
+#ifdef BACKUP_TEST_APPBUF
+    if (s >= app_io_buf && s < app_io_buf + 3840u) {            /* (LOOM-8's lies in the cache's RAM: the flash driver
+                                                                 * refuses it as a source, 2026-11-29) */
+        printf("programmed straight from the app's buffer: %#x+%u\n", off, n);
+        exit(1);
+    }
+#endif
     if (cut_at >= 0 && ops == cut_at) {           /* torn: half of it written */
         for (uint32_t i = 0; i < n / 2; i++)
             nor[off + i] &= s[i];
@@ -151,7 +164,13 @@ static int rs_note(uint32_t addr)
 static int rs_playing(void) { return playing; }
 static void rs_begin(void) { begins++; }
 static void rs_show(uint32_t pct) { (void)pct; }
-static int rs_ask(void) { asks++; return answer; }
+static int rs_ask(void)
+{
+    asks++;
+    if (gone_at_ask)
+        fetch_left = 0;                           /* the host gone once SEL is pressed */
+    return answer;
+}
 static void rs_reload(void) { reloads++; }
 static int rs_rec_erase(void) { return st_erase(RS_REC); }
 static int rs_rec_prog(uint32_t off, const void *src, uint32_t n) { return st_prog(RS_REC + off, src, n); }
@@ -465,6 +484,20 @@ int main(int argc, char **argv)
                                                                          notes[0] == RS_ASK_ADDR &&
                                                                          notes[1] == (RS_FAIL_ADDR | RS_E_NO));
     check("... nothing changed, nothing reloaded", same(&now, &set_b) && reloads == 0);
+    answer = RS_ASK_PLAYING;                      /* the app started playing at the question (MIDI start) */
+    asks = reloads = 0;
+    rc = restore();
+    snap(&now);
+    check("playing at the question: RS_E_PLAYING (not \"no\"), the host told", rc == RS_E_PLAYING && asks == 1 &&
+                                                                          notes[1] == (RS_FAIL_ADDR | RS_E_PLAYING));
+    check("... nothing changed, nothing reloaded", same(&now, &set_b) && reloads == 0);
+    answer = RS_ASK_TIMEOUT;                      /* nobody answered in 60 s */
+    asks = reloads = 0;
+    rc = restore();
+    snap(&now);
+    check("no answer in a minute: RS_E_TIMEOUT (not \"no\"), the host told", rc == RS_E_TIMEOUT && asks == 1 &&
+                                                                         notes[1] == (RS_FAIL_ADDR | RS_E_TIMEOUT));
+    check("... nothing changed, nothing reloaded", same(&now, &set_b) && reloads == 0);
 
     /* ---- SEL: restored */
     answer = 1;
@@ -493,6 +526,26 @@ int main(int argc, char **argv)
         check("... saving after it works (the next seq)", st_load(OBJ_PAT0 + 3, now.d[0], 64) == 50 &&
                                                          !memcmp(now.d[0], b, 50));
     }
+
+    /* ---- the host gone right after SEL (a tester's Windows and Android, 2026-11-28: the page saw the FM-1 go at 95 %) */
+    save(OBJ_PROJ, 140, 4);
+    save(OBJ_SONGS, 3000, 5);
+    save(OBJ_PAT0 + 1, 2000, 6);
+    save(OBJ_PAT0 + 4, 100, 7);
+    save(OBJ_PAT0 + 15, 3840, 8);
+    snap(&set_b);
+    gone_at_ask = 1;
+    rc = restore();
+    gone_at_ask = 0;
+    fetch_left = -1;
+    snap(&now);
+#if defined APP_STORE_POOL && defined BACKUP_TEST_NOROOM
+    check("pool without room to stage (rs_late): the host gone after SEL: RS_E_FETCH, then restoring again finishes it",
+          rc == RS_E_FETCH && restore() == 0 && (snap(&now), same(&now, &set_a)));
+#else
+    check("the host gone right after SEL: restored all the same, from the staged copies (nothing fetched after SEL)",
+          rc == 0 && same(&now, &set_a));
+#endif
 
     /* ---- a power cut at every flash write: old or new after the boot, whole */
     {
@@ -533,6 +586,10 @@ int main(int argc, char **argv)
                 n_new++;
             else
                 n_old++;
+#ifndef BACKUP_TEST_NOROOM
+            if (!same(&now, &set_a) && !same(&now, &set_b))
+                mixed++;                          /* (staged: never a mix) */
+#endif
             answer = 1;                               /* restored again: the backup whole */
             ops = 0;
             if (restore() != 0)
@@ -555,8 +612,12 @@ int main(int argc, char **argv)
         cut_at = -1;
         printf("  %d flash writes a restore: cut before the record %d (old), after %d (new, finished at boot)\n", total,
                n_old, n_new);
-#ifdef APP_STORE_POOL
-        check("pool: a cut at each write: every object whole; restoring again gives the backup", !mixed && n_old);
+#if defined APP_STORE_POOL && defined BACKUP_TEST_NOROOM
+        check("pool without room (rs_late): a cut at each write: every object whole; restoring again gives the backup",
+              !mixed && n_old);
+#elif defined APP_STORE_POOL
+        check("pool: a cut at each write: the old set or the new, whole (finished at boot); restoring again gives it",
+              !mixed && n_old && n_new);
 #else
         check("a power cut at each write: the old set or the new, whole, never a mix", !mixed && n_old && n_new);
 #endif

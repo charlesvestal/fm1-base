@@ -16,6 +16,13 @@
 #else
 #define PLAT_POOL __attribute__((section(".pool")))
 #endif
+/* PLAT_SPARE: a buffer in NOINIT's room past the reset-kept records (about 13.8 KB: 15.7 KB less the crash and update
+ * records), outside the SRAM budget; zeroed at boot as .bss. The linker refuses what does not fit */
+#ifdef PLAT_HOST
+#define PLAT_SPARE
+#else
+#define PLAT_SPARE __attribute__((section(".spare")))
+#endif
 
 /* PLAT_RAM_CODE: a function that runs from RAM (section .app_ram, copied at boot with .ram_text, at the start of
  * the RAMTEXT region they share: 32 KiB, 24 KiB with WiFi; with fm1.toml ram_layout = "packed", device/app_packed.ld,
@@ -164,6 +171,13 @@ enum { USBH_MSG_NONE, USBH_MSG_ON, USBH_MSG_OFF, USBH_MSG_MIDI, USBH_MSG_NOMIDI,
 void plat_usb_host(int on);
 int plat_usb_host_state(void);
 int plat_usb_host_msg(void);
+/* raw input from the hosted device (main loop): plat_usb_host_raw(1) and its USB-MIDI event packets (cable << 4 | CIN, then
+ * the three bytes, as on the wire: every cable, SysEx too) come to plat_usb_host_rx instead of the MIDI input, for an
+ * app that speaks to the device itself (a Launchpad in Programmer mode); 0 gives them back to the MIDI input. Packets
+ * waiting are dropped at each change. TO_USB still sends what the app writes, any cable and SysEx, unchanged.
+ * plat_usb_host_rx: 1 and the oldest packet, 0 when none. Without FM1B_USB_HOST: nothing comes */
+void plat_usb_host_raw(int on);
+int plat_usb_host_rx(uint32_t *pkt);
 int plat_usb_lost(void);
 /* the connected device's product string, as it names itself ("Launchkey Mini MK3 MIDI"): ASCII, other characters as
  * '?', at most 31; "" while nothing is connected, and for a device without one. Built for an app with
@@ -722,6 +736,31 @@ void plat_console_present(int on);        /* the console presented (the default)
                                            * before USB starts; later, the FM-1 leaves the bus and comes back as the
                                            * other device */
 
+/* the USB network (fm1.toml usb_net = true: FM1B_USB_NET; felucca-bsp's CDC-NCM function, device/wifi_own.c): the
+ * computer sees an Ethernet adapter. The FM-1's own IP layer and Link run on it (an address 169.254.x.y, as MODE JANK's)
+ * while the Wi-Fi is OFF or in MODE JANK; in MODE JANK the computer is also on the group's air, one more unit (the
+ * computer's own Link: Live and the FM-1s of the group in one session). In the other Wi-Fi modes the adapter carries
+ * nothing. It uses the console's endpoints, and those of the audio output's feedback (usb_audio_out_feedback): in a
+ * build with either, it is presented only when asked (plat_usb_net_present), and they are not then. Main loop only */
+#ifndef FM1B_USB_NET
+#define FM1B_USB_NET 0
+#endif
+enum { USB_NET_NONE = 0, USB_NET_OFF = 1, USB_NET_WAIT = 2, USB_NET_UP = 3 };
+#if FM1B_USB_NET
+int plat_usb_net(void);                   /* NONE: not built; OFF: built, not presented; WAIT: presented, the computer's
+                                           * link not up yet; UP: the computer's adapter is on */
+int plat_usb_net_shared(void);            /* 1: presenting it takes another function's place (a choice for a setting) */
+void plat_usb_net_present(int on);        /* the adapter presented or not (the default: presented unless shared), as
+                                           * plat_console_present: in app_init before USB starts; later the FM-1 leaves
+                                           * the bus and comes back as the other device */
+uint32_t plat_usb_net_addr(void);         /* the FM-1's address on the cable (host order; 0: none) */
+#else
+static inline int plat_usb_net(void) { return USB_NET_NONE; }
+static inline int plat_usb_net_shared(void) { return 0; }
+static inline void plat_usb_net_present(int on) { (void)on; }
+static inline uint32_t plat_usb_net_addr(void) { return 0; }
+#endif
+
 /* the app's own commands in the update's SysEx framing (F0 pack7(00 59 cmd len24 body ~sum) F7: felucca-bsp ota.c),
  * an app with APP_USB_CMD: app_usb_cmd(d, n) gets each frame whose cmd the platform does not take (d: the decoded
  * frame, cmd d[2], the body from d + 6). The platform's cmds are not the app's: 0x11 and 0x30 (the update), 0x41..0x44
@@ -736,6 +775,43 @@ void plat_host_patience(uint32_t try_ms, uint32_t total_ms);   /* each try's wai
 /* USB audio full (FM1B_UAC): 1, the USB audio input at full level (the app's render at gain 4096), MASTER for the
  * speaker and headphones only; 0, both at MASTER (the default) */
 void plat_usb_audio_full(int on);
+/* USB audio output as the app's input (an app with #define APP_USB_ROUTE in app.h; usb_audio_out): on, the computer's
+ * audio is the app's to use (a synth's external input: through its filter and amplifier) and no longer plays after it;
+ * off (the default), it plays at MASTER and plat_usb_play_gain after the app's render. Read once a render: a change
+ * takes the next. The level is the app's: the input comes as sent, plat_usb_play_gain not applied. The USB recording
+ * (usb_audio_in) takes the app's render, so routed it holds the computer's audio as the app played it (a synth's
+ * external input recorded through it). Without APP_USB_ROUTE neither call exists (and no block is kept) */
+void plat_usb_audio_route(int on);
+/* during app_render, the route on: the computer's audio for this render's frames, stereo interleaved, 24-bit as
+ * app_render's lr at full level (+-8388607; silence while nothing plays); 0 with the route off, outside app_render,
+ * or without usb_audio_out. The simulator: its script's usb_play FILE */
+const int32_t *plat_usb_audio_in(void);
+/* USB audio, an app's own channels (fm1.toml usb_audio_in_channels; app.h
+ * APP_USB_CAPTURE, below). plat_usb_audio_rec: 1, the computer takes the USB audio input this render
+ * (read at the render's start: an app makes its stems only then); 0 without FM1B_UAC (the simulator: while its script's
+ * usb_rec records, and its usb_play plays the computer's audio) */
+int plat_usb_audio_rec(void);
+/* USB audio's counters since the start (an app with APP_USB_STATS: its own page of them; felucca-bsp's uac / uo): the
+ * input (the computer records: packets sent, ring run dry, ring full, an IN token that found nothing, the computer
+ * stopped reading) and the output (it plays: packets and frames in, ring run dry, ring full), the last feedback sent
+ * (usb_audio_out_feedback: 10.14 frames a ms, 0 none) and the alt settings the computer chose (0: no stream). The
+ * simulator: its usb_play's frames, the rest 0 */
+typedef struct {
+    uint32_t in_packets, in_underruns, in_overruns, in_missed, in_stalls;
+    uint32_t out_packets, out_frames, out_underruns, out_overruns, out_feedback;
+    uint8_t in_alt, out_alt;
+} plat_usb_audio_stats_t;
+void plat_usb_audio_stats(plat_usb_audio_stats_t *s);
+/* USB audio's rings in the app's memory (fm1.toml usb_audio_mem = "app": FM1B_UAC_MEM 1): the input's and the output's
+ * rings (felucca-bsp chip/usb.c) are a block the app lends while the computer streams (plat_usb_audio_stats: an alt set),
+ * not static RAM; until it is lent the computer records silence and what it plays is dropped. Without it (FM1B_UAC_MEM
+ * 0, and the simulator) they are static: bytes 0, the block ignored.
+ *   plat_usb_audio_mem_bytes()  the block's size (a multiple of 4), 0: static rings
+ *   plat_usb_audio_mem(p)       the main loop, the interrupts off: p lent (zeroed, 4-aligned), or 0 taken back; the app
+ *                               frees it only after its next two audio blocks (a render under way finishes on it). Both
+ *                               streams prime again from silence */
+uint32_t plat_usb_audio_mem_bytes(void);
+void plat_usb_audio_mem(void *p);
 /* the computer's audio (FM1B_UAC_OUT, usb_audio_out: the computer plays through the FM-1): the level it is mixed in
  * at, 0 muted .. 4096 as sent (the default; above is 4096), times MASTER. Muted, the FM-1 still takes the stream, so
  * the computer sees no change and turning it up again starts in step. The USB recording (usb_audio_in) is taken
@@ -748,9 +824,13 @@ void plat_usb_play_gain(uint32_t q12);
  * p[PLAT_USB_CH - 1], the next frame's PLAT_USB_CH_STRIDE on, for *run frames (where the ring wraps: ask again from
  * there). They start at 0 each block; the app adds into them, on either core (one writer a sample at a time), and the
  * platform sends them with the master's frames once app_render returns. NULL (*run 0) when no computer records (the
- * app then skips the work), and always with 2 channels; the host: a block's buffer, always taken */
+ * app then skips the work), always with 2 channels and with usb_audio_in_channels (the app fills every channel:
+ * APP_USB_CAPTURE); the host: a block's buffer, always taken */
 #ifndef FM1B_UAC_CH
 #define FM1B_UAC_CH 2
+#endif
+#ifndef FM1B_UAC_CAPTURE
+#define FM1B_UAC_CAPTURE 0
 #endif
 #define PLAT_USB_CH (FM1B_UAC_CH - 2)
 #define PLAT_USB_CH_STRIDE FM1B_UAC_CH
@@ -853,6 +933,8 @@ uint32_t plat_cpu_khz(void);           /* the CPU's clock, kHz: 360000 when its 
                                         * turns the render's microseconds into instructions (a CPU guard's cost model);
                                         * built for an app with APP_CPU_KHZ (below) */
 uint32_t plat_xruns(void);
+int plat_cpu_396(void);                /* 1: this start raised the CPU to 396 MHz (APP_CPU_396 or fm1.toml cpu_clock = 396:
+                                        * built with either) */
 
 /* a free-running count of PLAT_TICKS_PER_US ticks a microsecond, for timing spans shorter than plat_ms can: a part of
  * the render, say. Device: TIMER4, from the 24 MHz crystal (one register read); host: its monotonic clock, at the same
@@ -1051,6 +1133,10 @@ int app_stats_quiet(void);
  *   APP_BATTERY_RAW (no function) plat_battery_raw and plat_battery_charging are built (the battery's reading, for
  *                   an app's own volts; whether 5 V is on the supply and the chip's charger runs)
  *   APP_CPU_KHZ     (no function) plat_cpu_khz is built (the CPU's clock)
+ *   APP_CPU_396     int app_cpu_396(void)        at the start, once, before the platform's set-up (the store readable:
+ *                   plat_store_head): 1 = run the CPU at 396 MHz instead of the stock 360 (the app's saved setting; fm1.toml
+ *                   cpu_clock = 396 does it at build time). Not after a start that failed (bootguard: a crash or a hang
+ *                   in the first 30 s), nor in safe mode: those start at 360. plat_cpu_396 says what the start did
  *   APP_DIM_LEVELS  (no function) plat_dim_ns is built (the dim lights at any of many brightnesses)
  *   APP_QUIET       void app_quiet(int32_t *lr, uint32_t n)   the render while the flash must not be read (the
  *                   radio's first second, FM1B_BLE): keep time without sound (default: silence)
@@ -1066,14 +1152,23 @@ int app_stats_quiet(void);
  *   APP_USB_CMD     void app_usb_cmd(const uint8_t *d, uint32_t n)   a frame in the update's framing (above). Main loop
  *   APP_USB_HOST_NAME (no function) plat_usb_host_name is built (the USB host reads the device's product string)
  *   APP_REDRAW      void app_redraw(void)        draw the whole screen again at the next frame (the mirror lost a part)
+ *   APP_MIRROR_ROW  const uint16_t *app_mirror_row(uint32_t y)   row y of what the screen shows, 240 pixels as lcd_blit
+ *                   takes them (the panel's byte order), valid until the next call: the mirror sends a part it lost
+ *                   from it, no redraw (an app that keeps a framebuffer; used instead of APP_REDRAW). Main loop
  *   APP_MIRROR_TEST int app_mirror_test(int on)  the mirror's remote asks for a test session (on 1, off 0): 1 done
  *   APP_CSTART      void app_cstart(void)         first thing at a start, before the RAM is cleared and with nothing
  *                   set up (registers only, no RAM): an app's own second core that a reset left running, held
  *                   (fm1-base's own, cpu2 = true, needs none of these)
+ *   APP_USB_CAPTURE const int32_t *app_usb_capture(const int32_t *lr, uint32_t n)   the USB audio input's frames
+ *                   (FM1B_UAC): n frames of FM1B_UAC_CH samples side by side, 24-bit as the render's, kept by the
+ *                   app until the call returns (lr: the block as the output has it, the master, MASTER not yet
+ *                   applied with plat_usb_audio_full); 0 = silence. Audio interrupt, after each render, only while
+ *                   the computer records (plat_usb_audio_rec). Without it the input is the master (2 channels)
  *   APP_BT_FRAMES   const int32_t *app_bt_frames(const int32_t *lr, uint32_t n)   the frames Bluetooth audio takes from
  *                   the render just made (lr, n frames, 24-bit; 0 = silence): for an app whose own output differs from
  *                   what Bluetooth should get. Audio interrupt, after each render (Bluetooth audio built). Without it
  *                   Bluetooth takes the output
+ *   APP_USB_STATS   (no function) plat_usb_audio_stats is built (the app shows USB audio's counters)
  *   APP_FAULT       void app_fault(const fm1_crash_t *c)   a crash, before the crash screen (c: the record): an app's
  *                   own second core given up; or the crash is on that core (c->sp on its stacks): it stops there
  *   APP_LOG         void app_log(void (*line)(const char *t))   the development readout over USB-MIDI (F0 7D 4C 47 F7,
@@ -1090,8 +1185,10 @@ int app_stats_quiet(void);
  *                   Without it: nothing waited for
  *
  * Screen mirroring (fm1.toml mirror = true: FM1B_MIRROR 1, device/mirror.c): the screen and the panel live on a
- * computer (base/web/mirror/, tools/fm1_mirror.py), and the panel played from it. Nothing for the app to call; an app
- * with APP_REDRAW gets back what a slow link dropped.
+ * computer (base/web/mirror/, tools/fm1_mirror.py), and the panel played from it. Nothing for the app to call. While
+ * a viewer is connected, a frame that finds the link busy waits for it (up to 150 ms; app.h MR_PUMP_MS, 0: never), so
+ * the app draws at the link's pace and frames are seldom dropped; an app with APP_REDRAW or APP_MIRROR_ROW gets back
+ * what was dropped all the same.
  *
  * Backup and restore over USB (fm1.toml backup = true: FM1B_BACKUP 1, device/backup.c; tools/fm1_backup.py): the
  * app's saved objects, all or nothing. The app's app.h:

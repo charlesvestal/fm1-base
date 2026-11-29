@@ -115,8 +115,8 @@ class FakeFM1:
             return
         yield (B.ASK_ADDR, 8)
         self.asked += 1
-        if not self.answer:
-            yield (B.FAIL_ADDR | B.DECLINED, 8)
+        if self.answer is not True:                # False: HOME; else the FM-1's code (B.TIMEOUT: nobody answered)
+            yield (B.FAIL_ADDR | (self.answer or B.DECLINED), 8)
             return
         self.image = bytes(got)
         yield (B.OK_ADDR, 8)
@@ -236,6 +236,10 @@ def main(img_path):
     dev = FakeFM1(other, answer=False)
     ok(run(["restore", path, "--yes"], dev) == 1 and dev.image == other and dev.asked == 1,
        "HOME on the FM-1: exit 1, nothing changed")
+    dev = FakeFM1(other, answer=B.TIMEOUT)
+    out = io.StringIO()
+    ok(run(["restore", path, "--yes"], dev, out=out) == 1 and dev.image == other and "within a minute" in out.getvalue(),
+       "no answer on the FM-1 in a minute: exit 1, said so (not \"HOME\"), nothing changed")
     bad = bytearray(img)
     bad[len(bad) // 2] ^= 1
     open(path + ".bad", "wb").write(bad)
