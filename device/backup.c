@@ -429,10 +429,10 @@ static int rs_heads(void)
     return rc;
 }
 
-#ifdef APP_STORE_POOL
-#define RS_POOL_N APP_STORE_POOL_N
-#else
-#define RS_POOL_N 0u
+#ifdef APP_STORE_POOL                                /* a pooled object's copy in a record: past the pool, not RS_DROP */
+#define RS_COPY_BAD(c) ((c) != RS_DROP && (c) >= APP_STORE_POOL_N)
+#else                                                 /* (no pool: c >= 0 would fail -Wtype-limits) */
+#define RS_COPY_BAD(c) ((c) != RS_DROP)
 #endif
 /* boot: a commit cut short (a power loss after its record was written) finished: 1; 0 none; -1 failed */
 static int rs_boot(void)
@@ -451,7 +451,7 @@ static int rs_boot(void)
     }
     for (i = 0; i < BU_NOBJ; i++)                     /* (a record of objects storage.c does not have: ignored) */
         if (rs_rec.e[i].obj != bu_obj(i) || rs_rec.e[i].len > ST_PAYLOAD_MAX ||
-            (st_pooled(rs_rec.e[i].obj) ? rs_rec.e[i].copy != RS_DROP && rs_rec.e[i].copy >= RS_POOL_N
+            (st_pooled(rs_rec.e[i].obj) ? RS_COPY_BAD(rs_rec.e[i].copy)
                                         : rs_rec.e[i].copy > 1u)) {
             rs_rec_erase();
             return 0;
