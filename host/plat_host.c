@@ -245,6 +245,9 @@ uint32_t plat_buttons(void);
 uint32_t plat_keys(void);
 #if FM1B_MIRROR
 #define MRQ 4096u                               /* (felucca-bsp usb.c's mirror ring) */
+#undef MR_PUMP_MS
+#define MR_PUMP_MS 0u                           /* (no wait for room: the simulated link drains between frames, not
+                                                 * during one; plat_ms stands still in a frame) */
 #include "mirror.c"
 #else
 static uint32_t mirror_in_buttons(void) { return 0; }

@@ -261,6 +261,11 @@ run host-build "$PY" tools/build.py template --host
 # (web/mirror) on a session's stream against the device's screen, and tools/fm1_mirror.py making a PNG of it
 run mirror sh -c "mkdir -p $OUT/mirror && $CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 \
     -Itemplate/build/gen -o $OUT/mirror_test tests/mirror_test.c && $OUT/mirror_test --out $OUT/mirror"
+# the wait for room before a frame is dropped (MR_PUMP_MS, fm1-base#93), and the row source (APP_MIRROR_ROW)
+run mirror-pace sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 -DMR_PUMP_MS=150u \
+    -Itemplate/build/gen -o $OUT/mirror_pace_test tests/mirror_test.c && $OUT/mirror_pace_test"
+run mirror-row sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 -DAPP_MIRROR_ROW \
+    -Itemplate/build/gen -o $OUT/mirror_row_test tests/mirror_test.c && $OUT/mirror_row_test"
 if command -v node >/dev/null 2>&1; then
     run mirror-viewer node tests/mirror_test.mjs $OUT/mirror
     # the page finding the FM-1 (web/fm1ports.js): by name, the pick, a HELLO answer on another port; never other gear

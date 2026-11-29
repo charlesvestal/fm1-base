@@ -1079,6 +1079,9 @@ int app_stats_quiet(void);
  *   APP_USB_CMD     void app_usb_cmd(const uint8_t *d, uint32_t n)   a frame in the update's framing (above). Main loop
  *   APP_USB_HOST_NAME (no function) plat_usb_host_name is built (the USB host reads the device's product string)
  *   APP_REDRAW      void app_redraw(void)        draw the whole screen again at the next frame (the mirror lost a part)
+ *   APP_MIRROR_ROW  const uint16_t *app_mirror_row(uint32_t y)   row y of what the screen shows, 240 pixels as lcd_blit
+ *                   takes them (the panel's byte order), valid until the next call: the mirror sends a part it lost
+ *                   from it, no redraw (an app that keeps a framebuffer; used instead of APP_REDRAW). Main loop
  *   APP_MIRROR_TEST int app_mirror_test(int on)  the mirror's remote asks for a test session (on 1, off 0): 1 done
  *   APP_CSTART      void app_cstart(void)         first thing at a start, before the RAM is cleared and with nothing
  *                   set up (registers only, no RAM): an app's own second core that a reset left running, held
@@ -1109,8 +1112,10 @@ int app_stats_quiet(void);
  *                   Without it: nothing waited for
  *
  * Screen mirroring (fm1.toml mirror = true: FM1B_MIRROR 1, device/mirror.c): the screen and the panel live on a
- * computer (base/web/mirror/, tools/fm1_mirror.py), and the panel played from it. Nothing for the app to call; an app
- * with APP_REDRAW gets back what a slow link dropped.
+ * computer (base/web/mirror/, tools/fm1_mirror.py), and the panel played from it. Nothing for the app to call. While
+ * a viewer is connected, a frame that finds the link busy waits for it (up to 150 ms; app.h MR_PUMP_MS, 0: never), so
+ * the app draws at the link's pace and frames are seldom dropped; an app with APP_REDRAW or APP_MIRROR_ROW gets back
+ * what was dropped all the same.
  *
  * Backup and restore over USB (fm1.toml backup = true: FM1B_BACKUP 1, device/backup.c; tools/fm1_backup.py): the
  * app's saved objects, all or nothing. The app's app.h:
