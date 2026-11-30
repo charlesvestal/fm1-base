@@ -173,13 +173,38 @@ void touch_poll(void)
     }
     touch_update();
 }
+/* the top row's presses wait for the probe: a key the scan sees down is held back until the probe has read it pressed
+ * PR_READS times (its rise is its velocity: read too early, the note went out at the fallback, 100), or PR_WAIT ms
+ * have passed (then as before). The probe reads the row every third frame, ~3.3 ms: ~10 ms at most */
+#define PR_READS 3u
+#define PR_WAIT 15u
+static uint32_t pr_seen, pr_out;         /* (keys the scan sees down; those let through) */
+static uint32_t pr_t[NKEYS];
 uint32_t touch_keys(void)
 {
-    uint32_t k = plat_keys(), mask = 0, i;
+    uint32_t k = plat_keys(), mask = 0, i, now = plat_ms();
     if (!touch_live)
         return k;
-    for (i = 0; i < NKEYS; i++)
-        mask |= (uint32_t)sense_is_analog(i) << i;
+    for (i = 0; i < NKEYS; i++) {
+        uint32_t b = 1u << i;
+        if (sense_is_analog(i)) {
+            mask |= b;
+            continue;
+        }
+        if (!(k & b)) {
+            pr_seen &= ~b;
+            pr_out &= ~b;
+            continue;
+        }
+        if (!(pr_seen & b)) {
+            pr_seen |= b;
+            pr_t[i] = now;
+        }
+        if (!(pr_out & b) && ((i < SN_NKEYS && sn_probe[i].down && sn_probe[i].n >= PR_READS) || now - pr_t[i] >= PR_WAIT))
+            pr_out |= b;
+        if (!(pr_out & b))
+            mask |= b;                   /* (not yet: as up this frame) */
+    }
     return (k & ~mask) | touch_held | plat_remote_keys();   /* (remote keys: as pressed, no reading) */
 }
 uint8_t touch_vel(uint32_t key)
