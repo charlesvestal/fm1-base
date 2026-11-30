@@ -89,6 +89,39 @@ int touch_take(touch_ev_t *e)
 static float p_base[NKEYS], p_s[NKEYS];
 static uint32_t p_t0[NKEYS], p_t;
 static uint8_t p_on[NKEYS], p_val[NKEYS];
+/* the top row's pressure: its keys have no converter, only the probe through the LED line (sense.c), whose rise above
+ * the open reading grows as the key is pressed harder, up to where the weak driver saturates (t_hi). Counted from
+ * where the key rests after landing (its lowest rise in the first P_SETTLE ms, then creeping after it, and down at
+ * once when the key is eased), over what is left up to t_hi; PP_DEAD counts are noise. Smoothed as the others. A
+ * key that lands at the top of the probe's range has no room left: no pressure */
+#define PP_DEAD 2.0f                     /* probe counts */
+static void touch_probe_pressure(uint32_t i, uint32_t now, float sens)
+{
+    const sense_probe_t *pr = i < SN_NKEYS ? &sn_probe[i] : 0;
+    float rel, top, x;
+    if (!pr || !pr->down || pr->n < 2u) {
+        p_on[i] = 0;
+        p_s[i] = 0.0f;
+        p_val[i] = 0;
+        return;
+    }
+    rel = (float)(pr->v > pr->base ? pr->v - pr->base : 0u);
+    top = (float)(sn_cfg.t_hi > sn_cfg.t_lo ? sn_cfg.t_hi : sn_cfg.t_lo + 1u);
+    if (!p_on[i]) {
+        p_on[i] = 1;
+        p_base[i] = rel;
+        p_t0[i] = now;
+    }
+    if (rel < p_base[i])
+        p_base[i] = rel;                                       /* eased off: that is the rest now */
+    else
+        p_base[i] += (rel - p_base[i]) * (now - p_t0[i] < P_SETTLE ? 0.25f : 0.0008f);
+    x = top - p_base[i] > PP_DEAD ? (rel - p_base[i] - PP_DEAD) / ((top - p_base[i] - PP_DEAD) * (0.4f + 0.6f * (1.0f - (sens - 0.5f) / 0.9f)))
+                                  : 0.0f;
+    x = fm_clampf(x, 0.0f, 1.0f);
+    p_s[i] += (x - p_s[i]) * 0.17f;
+    p_val[i] = (uint8_t)(p_s[i] * 127.0f + 0.5f);
+}
 void touch_update(void)
 {
     uint32_t i, now = plat_ms();
@@ -98,7 +131,11 @@ void touch_update(void)
     p_t = now;
     for (i = 0; i < NKEYS; i++) {
         float d, lean, x;
-        if (!sense_is_analog(i) || sn_key[i].st != SN_DOWN || !sn_key[i].dn) {
+        if (!sense_is_analog(i)) {       /* the top row (keys 20..26): no converter, the probe's rise is its pressure */
+            touch_probe_pressure(i, now, sens);
+            continue;
+        }
+        if (sn_key[i].st != SN_DOWN || !sn_key[i].dn) {
             p_on[i] = 0;
             p_s[i] = 0.0f;
             p_val[i] = 0;
@@ -191,8 +228,19 @@ void app_host_tick(void)                 /* every 2 ms: each sensed key's sample
     if (now & 1u)
         return;
     for (k = 0; k < NKEYS; k++) {
-        if (!sense_is_analog(k))
+        if (!sense_is_analog(k)) {       /* the top row: the probe, held at its landing rise, then up by the pressure */
+            if (h_vel[k] && k < SN_NKEYS) {
+                float rel = (float)h_land[k], top = (float)(sn_cfg.t_hi > sn_cfg.t_lo ? sn_cfg.t_hi : sn_cfg.t_lo + 1u);
+                float sens = 0.5f + (float)touch_s * 0.09f;
+                if (!h_t0[k])
+                    h_t0[k] = now;
+                if (now - h_t0[k] > P_SETTLE + 20u && p_on[k] && h_press[k] > 0.0f && top - p_base[k] > PP_DEAD)
+                    rel = p_base[k] + PP_DEAD + h_press[k] * (top - p_base[k] - PP_DEAD)
+                                                * (0.4f + 0.6f * (1.0f - (sens - 0.5f) / 0.9f));
+                sense_probe(k, 100u + (uint32_t)(rel + 0.5f), 1);
+            }
             continue;
+        }
         if (!h_vel[k]) {
             if (sn_key[k].st != SN_OPEN)
                 sense_sample(k, 1023u, now * 24000u, 0);
@@ -230,9 +278,14 @@ void app_host_key(uint32_t k, uint32_t vel, uint32_t press)
         uint32_t lo = sn_cfg.t_lo, hi = sn_cfg.t_hi > lo ? sn_cfg.t_hi : lo + 1u, i;
         float c = (float)(sn_cfg.t_curve ? sn_cfg.t_curve : sn_cfg.d_curve ? sn_cfg.d_curve : 1u) * 0.01f;
         float x = fm_powf(((float)h_vel[k] - 1.0f) / 126.0f, 1.0f / c);
-        for (i = 0; i < 8u; i++)
-            sense_probe(k, 100u, 0);
-        sense_probe(k, 100u + lo + (uint32_t)((float)(hi - lo) * x + 0.5f), 1);
+        if (!sn_probe[k].down) {         /* (a new press: the open readings before it, its landing; a pressure
+                                          * change while held keeps the landing) */
+            for (i = 0; i < 8u; i++)
+                sense_probe(k, 100u, 0);
+            h_land[k] = (uint16_t)(lo + (uint32_t)((float)(hi - lo) * x + 0.5f));
+            h_t0[k] = 0;
+            sense_probe(k, 100u + h_land[k], 1);
+        }
     } else {
         sense_probe(k, 100u, 0);
     }
