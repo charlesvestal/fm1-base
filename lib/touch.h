@@ -19,6 +19,16 @@
 
 #define APP_KEY_SENSE                   /* the scan's readings come here (device/unity.c, host/plat_host.c) */
 void app_key_sample(uint32_t key, uint32_t v, uint32_t ticks, int driven);
+void app_key_sample_lit(uint32_t key, uint32_t v, uint32_t ticks, int driven, uint32_t nlit);   /* nlit: the LEDs lit
+                                         * in its column while it was read (their pull taken off) */
+/* KEY READ: 1 COMPENSATE (a held key's column stays lit while it is read; the LEDs' pull on the reading, learned from
+ * a dark reading now and then, is taken off), 0 BLANK (its column dark whenever it is read, as before). The first
+ * moments of a press (its velocity) and its release are read dark either way */
+void touch_key_read(int compensate);
+int touch_key_read_mode(void);
+typedef struct { uint8_t key, nlit, driven, dark; uint16_t raw, corr; int16_t off; } touch_kl_t;
+void touch_kl_view(touch_kl_t *o);     /* the newest held key's last reading: raw, its column's LEDs lit, corrected */
+uint32_t touch_kl_dark_pm(uint32_t key);   /* a held key's readings read dark, per mille, since asked (then cleared) */
 int app_key_drive(uint32_t key);
 void app_key_probe(uint32_t key, uint32_t v, uint32_t pressed);
 int app_key_led_ok(uint32_t key);

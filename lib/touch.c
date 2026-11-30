@@ -158,11 +158,114 @@ uint8_t touch_vel(uint32_t key)
 }
 uint8_t touch_vel_contact(uint32_t key) { return touch_live ? sense_probe_velocity(key) : 0; }
 
+/* ---- a held key's column lit while it is read (KEY READ: COMPENSATE). A lit LED in a column pulls its keys' readings
+ * up (the column's low level rises with the LEDs' current). Read dark, as BLANK does always, the column's lights lose
+ * the frames that read a held key (a third of them, the HOME or SAVE light dimmed while key 17 or 15 is held). With
+ * COMPENSATE the column stays lit and the pull is taken off the reading: learned for each kind of reading (pulled up,
+ * driven) and each count of LEDs lit (1..4), from a dark reading every KL_EVERY (the reference) against the lit ones
+ * near it, so it follows the FM-1's own LEDs and keys, no constant to get wrong. The press's first moments (until the
+ * key is down: its velocity) and its lifting (its release) stay dark, so neither changes; a count not seen yet is
+ * estimated from the others (an LED's pull each), and with none learned a held key is read dark every other time */
+#define KL_EVERY 8u                      /* a dark reading in every 8 of a held key's (its lights ~97 % on) */
+static uint8_t kl_comp = 1;
+static int32_t kl_off[2][5];             /* the pull learned: [pulled, driven][LEDs lit], in the reading's counts x16 */
+static int32_t kl_estq[2][5];            /* the pull taken off for n LEDs lit (x16): learned, or estimated (kl_fill) */
+static uint8_t kl_known[2][5], kl_any[2];
+static uint16_t kl_ref[NKEYS][2];
+static uint32_t kl_ref_t[NKEYS][2];
+static uint8_t kl_n[NKEYS][2];          /* (each kind of reading counted apart: they come in turns) */
+static uint32_t kl_reads[NKEYS], kl_darks[NKEYS];
+static volatile touch_kl_t kl_view;
+void touch_key_read(int compensate) { kl_comp = (uint8_t)(compensate != 0); }
+int touch_key_read_mode(void) { return kl_comp; }
+/* the scan's interrupt runs above the audio's, so all of this is in whole numbers, a table read per reading (no
+ * floats, no loop): a count's estimate is filled in only when a learned one changes */
+static void kl_fill(uint32_t ty)         /* the estimates: a learned count's own, else each LED's of the learned ones */
+{
+    int32_t per = 0, m = 0;
+    uint32_t j;
+    for (j = 1; j < 5u; j++)
+        if (kl_known[ty][j]) {
+            per += kl_off[ty][j] / (int32_t)j;
+            m++;
+        }
+    for (j = 1; j < 5u; j++)
+        kl_estq[ty][j] = kl_known[ty][j] ? kl_off[ty][j] : m ? per / m * (int32_t)j : 0;
+    kl_any[ty] = m != 0;
+}
+void touch_kl_view(touch_kl_t *o) { *o = kl_view; }
+#ifdef PLAT_HOST
+static uint32_t h_cost[NKEYS], h_reads[NKEYS];   /* (the host: readings read dark while its column had LEDs to light) */
+#endif
+uint32_t touch_kl_dark_pm(uint32_t key)   /* a held key's readings read dark, per mille (the host: only those that cost
+                                          * its column's lights, the model's LEDs lit then) */
+{
+    uint32_t r;
+    if (key >= NKEYS)
+        return 0;
+#ifdef PLAT_HOST
+    r = h_reads[key] ? h_cost[key] * 1000u / h_reads[key] : 0u;
+    h_reads[key] = h_cost[key] = 0;
+#else
+    r = kl_reads[key] ? kl_darks[key] * 1000u / kl_reads[key] : 0u;
+#endif
+    kl_reads[key] = kl_darks[key] = 0;
+    return r;
+}
+
 /* ---- the scan's readings, by key (from its interrupt) */
-void app_key_sample(uint32_t key, uint32_t v, uint32_t ticks, int driven) { sense_sample(key, v, ticks, driven); }
+void app_key_sample_lit(uint32_t key, uint32_t v, uint32_t ticks, int driven, uint32_t nlit)
+{
+    uint32_t ty = driven ? 1u : 0u, raw = v;
+    if (key < NKEYS && kl_comp && sn_key[key].st == SN_DOWN) {
+        if (!nlit) {                     /* a dark reading: the reference */
+            kl_ref[key][ty] = (uint16_t)v;
+            kl_ref_t[key][ty] = ticks | 1u;
+        } else {
+            uint32_t n = nlit < 5u ? nlit : 4u;
+            if (kl_ref_t[key][ty] && ticks - kl_ref_t[key][ty] < 40u * sn_cfg.ticks_per_ms) {
+                int32_t d = ((int32_t)v - (int32_t)kl_ref[key][ty]) * 16;
+                kl_off[ty][n] += (d - kl_off[ty][n]) * (kl_known[ty][n] < 8u ? 5 : 1) / 16;   /* (0.3, then 0.06) */
+                if (kl_known[ty][n] < 255u)
+                    kl_known[ty][n]++;
+                kl_fill(ty);
+            }
+            {
+                int32_t c = ((int32_t)v * 16 - kl_estq[ty][n] + 8) >> 4;
+                v = c < 0 ? 0u : c > 1023 ? 1023u : (uint32_t)c;
+            }
+        }
+    }
+    if (key < NKEYS && sn_key[key].st == SN_DOWN) {   /* (the held key's reading, as SETTINGS SYSTEM 4 shows it) */
+        kl_view.key = (uint8_t)key, kl_view.nlit = (uint8_t)nlit, kl_view.driven = (uint8_t)ty;
+        kl_view.dark = (uint8_t)!nlit, kl_view.raw = (uint16_t)raw, kl_view.corr = (uint16_t)v;
+        kl_view.off = (int16_t)(nlit && kl_comp ? kl_estq[ty][nlit < 5u ? nlit : 4u] / 16 : 0);
+    }
+    sense_sample(key, v, ticks, driven);
+}
+void app_key_sample(uint32_t key, uint32_t v, uint32_t ticks, int driven) { app_key_sample_lit(key, v, ticks, driven, 0); }
 int app_key_drive(uint32_t key) { return sense_want_drive(key); }
 void app_key_probe(uint32_t key, uint32_t v, uint32_t pressed) { sense_probe(key, v, pressed); }
-int app_key_led_ok(uint32_t key) { return key >= NKEYS || sn_key[key].st == SN_OPEN; }   /* open: its column may light */
+int app_key_led_ok(uint32_t key)         /* 1: its column may light while it is read */
+{
+    const sense_key_t *k;
+    int ok;
+    if (key >= NKEYS)
+        return 1;
+    k = &sn_key[key];
+    if (k->st == SN_OPEN)
+        return 1;
+    if (!kl_comp || k->st != SN_DOWN)    /* (BLANK; or landing, lifting: dark, the velocity and the release as ever) */
+        ok = 0;
+    else
+    {
+        uint32_t ty = k->dnext ? 1u : 0u;
+        ok = (++kl_n[key][ty] & (kl_any[ty] ? KL_EVERY - 1u : 1u)) != 0u;   /* (KL_EVERY a power of 2) */
+    }
+    kl_reads[key]++;
+    kl_darks[key] += !ok;
+    return ok;
+}
 
 #ifdef PLAT_HOST
 /* ---- the host simulator: what the sensing would read from the FM-1 (CTL-1's and MONK-1's emulators): a
@@ -185,6 +288,32 @@ static uint16_t touch_land_for(uint32_t k, uint32_t v)   /* sense_velocity_d, in
     return (uint16_t)(SN_DBASE + (uint32_t)(r0 * fm_powf(r1 / r0, t) + 0.5f));
 }
 
+/* the host's LEDs' pull (KEY READ): a lit LED in a key's column lifts its reading by these counts (the model's: the
+ * FM-1's own is learned, touch.c above), the column a key's or a button's (fm1_input.h FM1_KEYMAP, the panel's buttons) */
+#define H_LIFT_PULLED 40u
+#define H_LIFT_DRIVEN 22u
+static const uint8_t H_KCOL[27] = {3, 2, 5, 4, 7, 6, 8, 9, 10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4, 6, 5};
+static const uint8_t H_BCOL[NB] = {6, 4, 2, 0, 9, 8, 7, 5, 3, 1, 10, 7, 0, 1};   /* (plat.h B_FX .. B_OCTUP) */
+static uint32_t h_lit_in(uint32_t k)     /* the LEDs lit in key k's column now */
+{
+    uint32_t i, n = 0, c = H_KCOL[k % 27u];
+    for (i = 0; i < NB; i++)
+        n += (lit_btn >> i & 1u) && H_BCOL[i] == c;
+    for (i = 0; i < 27u; i++)
+        n += (lit_keys >> i & 1u) && H_KCOL[i] == c;
+    return n > 4u ? 4u : n;
+}
+static void h_sample(uint32_t k, uint32_t v, uint32_t t, int driven)   /* as the scan reads it: lit or dark */
+{
+    int ok = app_key_led_ok(k);
+    uint32_t n = ok ? h_lit_in(k) : 0u;
+    if (sn_key[k].st != SN_OPEN) {       /* (a held key's reading: read dark while its column had lights to show?) */
+        h_reads[k]++;
+        h_cost[k] += !ok && h_lit_in(k);
+    }
+    v += n * (driven ? H_LIFT_DRIVEN : H_LIFT_PULLED);
+    app_key_sample_lit(k, v > 1023u ? 1023u : v, t, driven, n);
+}
 void app_host_tick(void)                 /* every 2 ms: each sensed key's samples */
 {
     uint32_t k, now = plat_ms();
@@ -195,14 +324,14 @@ void app_host_tick(void)                 /* every 2 ms: each sensed key's sample
             continue;
         if (!h_vel[k]) {
             if (sn_key[k].st != SN_OPEN)
-                sense_sample(k, 1023u, now * 24000u, 0);
+                h_sample(k, 1023u, now * 24000u, 0);
             continue;
         }
         if (sn_key[k].st == SN_OPEN) {
             h_land[k] = touch_land_for(k, h_vel[k]);
             h_t0[k] = 0;
         }
-        sense_sample(k, TOUCH_PULL_DOWN, now * 24000u, 0);
+        h_sample(k, TOUCH_PULL_DOWN, now * 24000u, 0);
         if (sense_want_drive(k)) {
             uint32_t d = h_land[k];
             if (sn_key[k].st == SN_DOWN && !h_t0[k])
@@ -212,7 +341,7 @@ void app_host_tick(void)                 /* every 2 ms: each sensed key's sample
                 float r = p_base[k] / fm_exp2f(lean);
                 d = SN_DBASE + (uint32_t)(r > 2.0f ? r : 2.0f);
             }
-            sense_sample(k, d, now * 24000u, 1);
+            h_sample(k, d, now * 24000u, 1);
         }
     }
 }
