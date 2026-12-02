@@ -120,8 +120,11 @@ static void own_store_load(void)
             wn_reset(&wn_st);
     }
 #endif
-    if (!FM1B_WIFI_JANK && wn_st.mode == WN_MODE_JANK_AUTO)   /* (a record from a build with wifi_jank, wn_load's one JANK mode: */
-        wn_st.mode = WN_MODE_AUTO;                          /* AUTO here, MODE JANK not built) */
+    if (!FM1B_WIFI_JANK && wn_jank_on(&wn_st)) {            /* (a record from a build with wifi_jank: JANK is not built here; */
+        wn_set_jank(&wn_st, 0);                             /* a record that was JANK alone reads as WI-FI AUTO, as before) */
+        if (wn_st.mode == WN_MODE_OFF)
+            wn_st.mode = WN_MODE_AUTO;
+    }
 }
 static void own_store_changed(void)
 {
@@ -488,12 +491,16 @@ static void own_ip_attach(void)                   /* the app's ports and the gro
 }
 static uint32_t own_group;                        /* the multicast group the app joined (plat_net_join) */
 static void jn_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now);
+static void jn_beside_poll(void);
+static int jn_beside_rx(const uint8_t *f, uint32_t len, int8_t rssi);
 static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /* one 802.11 frame the AP sent */
 {
     uint32_t tx_len = 0, hl;
     uint8_t *txf = own_frame();
     int r;
     wl.n_rx++;
+    if (FM1B_WIFI_JANK && jn_beside_rx(f, len, rssi))
+        return;                                   /* (a frame of JANK's group, heard beside the router link) */
     if (len >= 24u && !memcmp(f + 10, wl.sta.bssid, 6)) {   /* the AP: still there; told us to go? */
         wl.t_heard = own_ms();
         oq_signal(0, rssi);
@@ -543,6 +550,8 @@ static void wl_poll(void)                         /* once a main-loop pass */
 #if FM1B_LINK
     own_link_poll(now);
 #endif
+    if (FM1B_WIFI_JANK)
+        jn_beside_poll();
 }
 static void wl_attach(const struct wifi_sta *s)  /* the join ended connected: keep the station for the service */
 {
@@ -621,10 +630,15 @@ static struct wn_scan wc_tab;                     /* the APs heard */
 static struct {
     uint8_t up, fail;                     /* running; the radio cannot start */
     uint8_t grp;
+    uint8_t beside;                       /* up beside the joined station (WI-FI ON too): the router's channel, the station's keys and filter, no IP of its own */
+    uint8_t unlock_n;                     /* UNLOCK frames still to send (the lock ended while the station is joined) */
+    uint16_t ctr;                         /* the LOCK frames' counter */
+    uint32_t t_lock;                      /* ms of the last LOCK / UNLOCK sent */
+    uint32_t t_seen;                      /* ms a LOCK of our group was last heard (another unit locked on this channel) */
     struct jn_net n;
 } jnk;
 static uint32_t own_jank_group(void) { return wn_st.ap.grp >= 1u && wn_st.ap.grp <= WN_GROUPS ? wn_st.ap.grp : 1u; }
-static int own_jank(void) { return FM1B_WIFI_JANK && wn_st.mode == WN_MODE_JANK_AUTO; }   /* (wifi_jank only: plat.h FM1B_WIFI_JANK) */
+static int own_jank(void) { return FM1B_WIFI_JANK && wn_jank_on(&wn_st); }   /* (JANK's switch; WI-FI's may be ON too: then the group is beside the station) */   /* (wifi_jank only: plat.h FM1B_WIFI_JANK) */
 static void jn_new_addr(void)             /* the address is someone else's too: another one, Link told */
 {
     uint8_t b[2];
@@ -682,15 +696,81 @@ static void jn_stop(void)
     wl.jn = 0;
     jnk.up = 0;
 }
+/* JANK beside WI-FI (docs/netsplit.md, stage 2; measured on hardware 2026-12-02: the station filter hears the group's frames, the keys stay,
+ * WCID 8 beside WCID 1, the router link holds). The group is on the router's channel; the one IP layer is the station's (Link runs on the
+ * router leg: the jank unit relays between the legs), so the group has no IP here: its frames are counted as peers (jn_heard) and this unit
+ * sends the LOCK frame (wifi_jank.h) every 500 ms: "locked on this channel, for this group", which is also how the others hear it. */
+static void jn_lock_send(uint32_t flags)
+{
+    uint8_t *f = own_frame();
+    (void)jn_lock_build(f, jnk.n.mac, jnk.n.bssid, flags, jnk.n.ch, jnk.grp, jnk.ctr++);
+    wt_prepare(JN_LOCK_LEN, JN_WCID, 0u);          /* (WCID 8: never keyed; a group frame, no ACK) */
+    if (fm1_wifi_tx(wifi_txb) == 0)
+        wl.n_tx++;
+    else
+        wl.n_tx_err++;
+}
+static int jn_beside_rx(const uint8_t *f, uint32_t len, int8_t rssi)
+{
+    struct jn_lock lk;
+    if (!jnk.beside || len < 24u || (f[1] & 3u) || memcmp(f + 16, jnk.n.bssid, 6))
+        return 0;                                 /* (the router's, or another group's) */
+    (void)jn_heard(&jnk.n, f, len, rssi, own_ms());
+    if (jn_lock_parse(f, len, jnk.n.bssid, &lk) && (lk.flags & JN_LOCK_LOCKED) && lk.ch == jnk.n.ch)
+        jnk.t_seen = own_ms();                    /* (another unit locked on our channel: the group's session is here) */
+    return 1;
+}
+static void jn_beside_poll(void)
+{
+    uint32_t now = own_ms();
+    if (jnk.up && jnk.beside && now - jnk.t_lock >= JN_LOCK_MS) {
+        jnk.t_lock = now;
+        jn_lock_send(JN_LOCK_LOCKED | JN_LOCK_ROUTER);
+    } else if (jnk.unlock_n && wl.joined && wl.on && now - jnk.t_lock >= JN_UNLOCK_MS) {
+        jnk.t_lock = now;
+        jnk.unlock_n--;
+        jn_lock_send(JN_LOCK_ROUTER);             /* (LOCKED 0: the unit leaves the channel's lock) */
+    } else if (jnk.unlock_n && !(wl.joined && wl.on)) {
+        jnk.unlock_n = 0;                         /* (the router link is gone: nothing can be sent on that channel) */
+    }
+}
+static void jn_beside_start(void)
+{
+    jnk.grp = (uint8_t)own_jank_group();
+    jn_init(&jnk.n, wl.sta.mac, jnk.grp);
+    jnk.n.ch = wc.ch;                             /* (the group's channel is the router's, whatever it is) */
+    jnk.up = jnk.beside = 1;
+    jnk.unlock_n = 0;
+    jnk.t_lock = own_ms() - JN_LOCK_MS;           /* (the first LOCK at once) */
+    jnk.t_seen = 0;
+}
+static void jn_beside_stop(void)
+{
+    jnk.up = jnk.beside = 0;
+    jnk.unlock_n = wl.joined && wl.on ? (uint8_t)JN_UNLOCK_N : 0u;
+    jnk.t_lock = own_ms();
+}
 static void jn_poll(void)                 /* after the manager and the access point: either has left the radio by then */
 {
     uint32_t now = own_ms();
     jnk.fail = 0;
-    if (!own_jank()) {
-        if (JNK_UP)
-            jn_stop();
+    if (!own_jank() || wn_ap_mode(&wn_st)) {
+        if (jnk.up)
+            jnk.beside ? jn_beside_stop() : jn_stop();
         return;
     }
+    if (wn_wifi_on(&wn_st)) {                 /* WI-FI ON as well: beside the station, while it is joined; no scan or sweep of ours leaves its channel */
+        int joined = wl.joined && wl.on && !wl.jn && wl.ip.ip && wc.ch >= 1u && wc.ch <= 13u;
+        if (jnk.up && !jnk.beside)
+            jn_stop();                        /* (it was the group's own service: down first, the manager takes the radio) */
+        else if (jnk.up && (!joined || jnk.grp != own_jank_group() || jnk.n.ch != wc.ch))
+            jn_beside_stop();
+        else if (!jnk.up && joined)
+            jn_beside_start();
+        return;
+    }
+    if (jnk.up && jnk.beside)
+        jn_beside_stop();
     if (jnk.up && jnk.grp != own_jank_group())
         jn_stop();                        /* (another group: another channel, the next pass) */
     if (!jnk.up && now >= WC_RADIO_MS) {
@@ -737,7 +817,7 @@ static void un_poll(void)
 {
     const uint8_t *p;
     uint32_t n;
-    int cable = usb_ncm_ready(), mode_ok = wn_st.mode == WN_MODE_OFF || own_jank();
+    int cable = usb_ncm_ready(), mode_ok = wn_st.mode == WN_MODE_OFF;   /* (WI-FI off: JANK alone or neither) */
     if (!cable || !mode_ok) {                     /* nothing to carry: the computer's frames read and dropped */
         if (un.usb) {
             wl_stop();
@@ -774,7 +854,7 @@ static void un_poll(void)
 }
 #endif
 static int wc_auto(void) { return wn_st.mode == WN_MODE_AUTO; }   /* (saved networks joined by themselves) */
-static int wc_mode_off(void) { uint8_t m = wn_st.mode; return m == WN_MODE_OFF || m == WN_MODE_AP || m == WN_MODE_AP_MAN || m == WN_MODE_JANK_AUTO; }
+static int wc_mode_off(void) { uint8_t m = wn_st.mode; return m == WN_MODE_OFF || m == WN_MODE_AP || m == WN_MODE_AP_MAN; }   /* (JANK alone is WI-FI OFF: the manager rests) */
 static void wc_to(uint32_t st) { wc.st = (uint8_t)st; wc.t0 = own_ms(); }
 static void wc_fail(uint32_t why) { wc.fail = (uint8_t)why; wc.fails++; wc_to(WC_FAIL); wc.t_retry = own_ms(); }
 static void wc_send(uint32_t len) { own_tx(len, 1u, 1u); }
@@ -1137,17 +1217,33 @@ void plat_wifi_on(int on)                        /* (JieLi's API: on = AUTO unle
     else if (!on && wn_st.mode != WN_MODE_OFF)
         plat_wifi_mode(WIFI_MODE_OFF);
 }
-void plat_wifi_mode(int mode)
+void plat_wifi_mode(int mode)                   /* the one-mode API: JANK (any of its numbers) is JANK alone; another mode turns JANK OFF */
 {
+    uint8_t m, j;
     own_store_load();
     if (mode < WIFI_MODE_OFF || (mode > (FM1B_WIFI_AP ? WIFI_MODE_AP_MAN : WIFI_MODE_MAN) &&
-                                 !(FM1B_WIFI_JANK && (mode == WIFI_MODE_JANK || mode == WIFI_MODE_JANK_AUTO))) ||
-        wn_st.mode == (uint8_t)mode)
+                                 !(FM1B_WIFI_JANK && (mode == WIFI_MODE_JANK || mode == WIFI_MODE_JANK_HOST || mode == WIFI_MODE_JANK_AUTO))))
         return;                                   /* (JANK: wifi_jank only, plat.h FM1B_WIFI_JANK) */
-    wn_st.mode = (uint8_t)(mode == WIFI_MODE_JANK ? WIFI_MODE_JANK_AUTO : mode);   /* (one JANK mode) */
+    j = mode >= WIFI_MODE_JANK;
+    m = j ? (uint8_t)WN_MODE_OFF : (uint8_t)mode;
+    if (wn_st.mode == m && wn_jank_on(&wn_st) == j)
+        return;
+    wn_st.mode = m;
+    wn_set_jank(&wn_st, j);
     own_store_changed();
 }
-int plat_wifi_get_mode(void) { own_store_load(); return wn_st.mode; }
+int plat_wifi_set_jank(int on)                   /* JANK's switch alone (WI-FI's stays): 0, or -1 refused (WI-FI is the own network, or no JANK here) */
+{
+    own_store_load();
+    if (on && !FM1B_WIFI_JANK)
+        return -1;
+    if (wn_set_jank(&wn_st, on) < 0)
+        return -1;
+    own_store_changed();
+    return 0;
+}
+int plat_wifi_jank_on(void) { own_store_load(); return own_jank(); }
+int plat_wifi_get_mode(void) { own_store_load(); return own_jank() && !wn_wifi_on(&wn_st) ? (int)WN_MODE_JANK_AUTO : wn_st.mode; }   /* (JANK alone reads as the old JANK mode) */
 int plat_wifi_group(void) { own_store_load(); return (int)own_jank_group(); }
 void plat_wifi_set_group(int g)
 {
@@ -1164,6 +1260,14 @@ int plat_wifi_jank(void)
         return -2;
     return JNK_UP ? (int)jn_count(&jnk.n, own_ms()) : -1;
 }
+int plat_wifi_jank_why(void)                      /* JANK's reason: 0 on the air or OFF, 1 waits (WI-FI is ON and not joined: scanning, joining, lost), 2 not allowed (own network) */
+{
+    if (!own_jank())
+        return wn_ap_mode(&wn_st) ? 2 : 0;
+    return wn_wifi_on(&wn_st) && !JNK_UP && !jnk.fail ? 1 : 0;
+}
+int plat_wifi_jank_ch(void) { return JNK_UP ? jnk.n.ch : 0; }
+int plat_wifi_jank_locked(void) { return JNK_UP && jnk.beside ? 1 + (own_ms() - jnk.t_seen < 3000u && jnk.t_seen) : 0; }   /* 0 not beside, 1 beside (our lock), 2 another unit's LOCK heard on this channel too */
 int plat_wifi_jank_stat(int i, uint32_t v[4])
 {
     const struct jn_peer *q;
@@ -1181,7 +1285,7 @@ int plat_wifi_fail(void) { return wc.fail; }
 uint32_t plat_wifi_fails(void) { return wc.fails; }
 int plat_wifi_state(void)
 {
-    if (own_jank())
+    if (own_jank() && !wn_wifi_on(&wn_st))
         return JNK_UP ? WIFI_ON : WIFI_STARTING;
     switch (wc.st) {
     case WC_OFF: return WIFI_OFF;
@@ -1204,7 +1308,7 @@ const char *plat_wifi_ssid(void)
 {
     static char s[WN_SSID_MAX + 1];
     uint32_t n = wc.st >= WC_PMK && wc.st != WC_FAIL ? wc.ap.ssid_len : 0u;
-    if (JNK_UP) {
+    if (JNK_UP && !jnk.beside) {
         n = jnk.n.name_len;
         memcpy(s, jnk.n.name, n);
     } else

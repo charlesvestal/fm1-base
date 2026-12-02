@@ -46,4 +46,23 @@ uint32_t jn_addr(const uint8_t b[2]);                     /* 169.254.x.y (host o
 uint32_t jn_heard(struct jn_net *n, const uint8_t *f, uint32_t len, int8_t rssi, uint32_t now_ms);
 uint32_t jn_sender_ip(const uint8_t *f, uint32_t len);    /* the IPv4 sender of a data frame, host order (0: none) */
 uint32_t jn_count(const struct jn_net *n, uint32_t now_ms);        /* units heard lately */
+
+/* The LOCK frame (docs/netsplit.md in jank, "LOCK frame (draft)"): a group frame (addr1 ff:ff:ff:ff:ff:ff, addr3 the group's BSSID, LLC/SNAP,
+ * EtherType 88 B5) saying "this unit is locked on channel C, for group G": 24 + 8 + 12 = 44 bytes on the air. Payload: 'J' 'L' 'K', version 1,
+ * flags (bit 0 LOCKED: 1 on this channel until further notice, 0 UNLOCK; bit 1 ROUTER: the channel is a router's), channel, group, 0, counter
+ * (big-endian, +1 for each LOCK the unit sends). Sent every 500 ms while LOCKED, 3 times 100 ms apart with LOCKED 0 when the lock ends. It is a
+ * group frame of no IP type: a unit that does not know it only counts the sender as a peer. */
+#define JN_LOCK_LEN 44u
+#define JN_LOCK_MS 500u
+#define JN_UNLOCK_MS 100u
+#define JN_UNLOCK_N 3u
+#define JN_LOCK_LOCKED 1u
+#define JN_LOCK_ROUTER 2u
+struct jn_lock {
+    uint8_t flags, ch, group;
+    uint16_t counter;
+};
+uint32_t jn_lock_build(uint8_t f[JN_LOCK_LEN], const uint8_t mac[6], const uint8_t bssid[6], uint32_t flags, uint32_t ch, uint32_t group,
+                       uint32_t counter);                                       /* the frame, JN_LOCK_LEN bytes */
+int jn_lock_parse(const uint8_t *f, uint32_t len, const uint8_t bssid[6], struct jn_lock *out);   /* 1: a LOCK frame of that group's BSSID */
 #endif

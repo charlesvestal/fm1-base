@@ -505,6 +505,11 @@ int plat_wifi_ap_channel(void);        /* the channel in use (AUTO: the one chos
                                         * plat_wifi_ap_start runs) */
 int plat_wifi_ap_channel_auto(void);   /* 1: CHANNEL is AUTO */
 int plat_wifi_ap_name(char *name);     /* the network's name (33 bytes, may be 0): its length */
+int plat_wifi_set_jank(int on);          /* JANK's switch alone (WI-FI's stays; both may be ON, beside each other on the router's channel): 0, or -1 refused (WI-FI is the own network, or no JANK in this build) */
+int plat_wifi_jank_on(void);            /* JANK's switch */
+int plat_wifi_jank_why(void);           /* JANK's reason: 0 on the air or OFF, 1 waits (WI-FI is ON and not joined), 2 not allowed (WI-FI is the own network) */
+int plat_wifi_jank_ch(void);            /* the channel the group is on (0: not up); beside the router: the router's */
+int plat_wifi_jank_locked(void);        /* 0 alone, 1 beside the router (this unit sends the LOCK frame), 2 and another unit's LOCK of the group was heard on this channel lately */
 int plat_wifi_jank(void);               /* MODE JANK: the FM-1s heard lately (0: none yet), -1 not running (starting, another mode), -2 the radio cannot start */
 int plat_wifi_jank_stat(int i, uint32_t v[4]);   /* MODE JANK running, 1 and v: i 0: the channel, frames sent, failed to send, kept; i 1..: the unit heard (its number, its frames, its signal as -dBm, ms since); 0: no such */
 int plat_wifi_ap_has_key(void);        /* a typed password's key is kept */

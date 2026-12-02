@@ -658,6 +658,65 @@ int main(void)
         run_until_up();
         check(!jnk.up && !wl.jn && wa.st == WA_UP && wa.ssid_len == 8u && memcmp(wa.ssid, "FM1-4455", 8) == 0, "back to AP: the air off, its own name");
     }
+    /* 13c. JANK beside the joined station (both switches ON): the router's channel, the station's service untouched, the LOCK frame, no IP of the group's */
+    {
+        uint8_t other[6] = {2, 0x11, 0x22, 0x33, 0x66, 0x88}, fr[64];
+        struct jn_lock lk;
+        uint32_t m0, i;
+        plat_wifi_mode(WIFI_MODE_OFF);
+        tick(300);
+        wn_st.mode = WN_MODE_AUTO;
+        check(wn_set_jank(&wn_st, 1) == 0 && wn_wifi_on(&wn_st) && wn_jank_on(&wn_st), "both switches ON: WI-FI ROUTER and JANK");
+        check(plat_wifi_jank_why() == 1 && plat_wifi_jank() == -1, "JANK waits while WI-FI is not joined");
+        wl.joined = wl.on = 1, wl.jn = 0;              /* (a station joined: the manager's part is not under test here) */
+        wl.ip.ip = 0xC0A80010u;
+        memset(wl.sta.mac, 0x44, 6);
+        wc.ch = 6;
+        jn_poll();
+        check(jnk.up && jnk.beside && !wl.jn && jnk.n.ch == 6 && plat_wifi_jank_ch() == 6 && plat_wifi_jank_why() == 0, "joined on channel 6: the group is on 6, beside the station");
+        check(wl.joined && wl.ip.ip == 0xC0A80010u && plat_wifi_state() != WIFI_ON, "the station's service and address are as they were");
+        m0 = ntx;
+        ms += JN_LOCK_MS;
+        jn_beside_poll();
+        check(ntx == m0 + 1u && txlog[m0 % TXMAX].wcid == JN_WCID && !txlog[m0 % TXMAX].ack, "one LOCK frame, at the never-keyed WCID, no ACK");
+        check(jn_lock_parse(txlog[m0 % TXMAX].f, txlog[m0 % TXMAX].len, jnk.n.bssid, &lk) && txlog[m0 % TXMAX].len == 44u &&
+                  lk.flags == (JN_LOCK_LOCKED | JN_LOCK_ROUTER) && lk.ch == 6u && lk.group == 1u, "... LOCKED + ROUTER, channel 6, group 1, 44 bytes");
+        check(!memcmp(txlog[m0 % TXMAX].f + 4, "\xff\xff\xff\xff\xff\xff", 6) && !memcmp(txlog[m0 % TXMAX].f + 10, wl.sta.mac, 6), "... to everyone, from the station's own address");
+        m0 = ntx;
+        ms += JN_LOCK_MS - 1u;
+        jn_beside_poll();
+        check(ntx == m0, "not again before 500 ms");
+        (void)jn_lock_build(fr, other, jnk.n.bssid, JN_LOCK_LOCKED, 6u, 1u, 7u);
+        check(jn_beside_rx(fr, JN_LOCK_LEN, -50) == 1 && plat_wifi_jank() == 1 && plat_wifi_jank_locked() == 2, "another unit's LOCK on this channel: counted as a peer, the lock seen");
+        (void)jn_lock_build(fr, other, jnk.n.bssid, JN_LOCK_LOCKED, 11u, 1u, 8u);
+        check(jn_beside_rx(fr, JN_LOCK_LEN, -50) == 1, "a LOCK on another channel is a group frame too (counted), not a lock here");
+        fr[16] ^= 1u;
+        check(jn_beside_rx(fr, JN_LOCK_LEN, -50) == 0, "a frame of another BSSID: the station's, not the group's");
+        wc.ch = 11;
+        jn_poll();
+        check(!jnk.up && jnk.unlock_n == JN_UNLOCK_N, "the router moved the station: the group leaves the channel, UNLOCKs to send");
+        m0 = ntx;
+        for (i = 0; i < JN_UNLOCK_N + 2u; i++) {
+            ms += JN_UNLOCK_MS;
+            jn_beside_poll();
+        }
+        check(ntx == m0 + JN_UNLOCK_N && jn_lock_parse(txlog[m0 % TXMAX].f, 44u, jnk.n.bssid, &lk) && !(lk.flags & JN_LOCK_LOCKED) && (lk.flags & JN_LOCK_ROUTER),
+              "3 UNLOCK frames 100 ms apart, LOCKED 0");
+        jn_poll();
+        check(jnk.up && jnk.beside && jnk.n.ch == 11, "back up on the new channel");
+        wl.joined = 0;
+        jn_poll();
+        check(!jnk.up && plat_wifi_jank_why() == 1 && jnk.unlock_n == 0, "the station dropped: JANK waits, nothing is sent on a channel we cannot use");
+        wl.joined = 1;
+        wn_set_mode(&wn_st, WN_MODE_AP);
+        check(!wn_jank_on(&wn_st) && wn_set_jank(&wn_st, 1) == -1 && plat_wifi_set_jank(1) == -1, "own network: JANK turned OFF, and refused");
+        check(plat_wifi_jank_why() == 2, "... with its reason");
+        wl.joined = wl.on = 0;
+        wl.ip.ip = 0;
+        plat_wifi_mode(WIFI_MODE_AP);                 /* (as the block before left it) */
+        tick(300);
+        run_until_up();
+    }
 #else
     plat_wifi_mode(WIFI_MODE_JANK);
     check(plat_wifi_get_mode() != WIFI_MODE_JANK_AUTO && plat_wifi_get_mode() != WIFI_MODE_JANK, "without wifi_jank: MODE JANK refused");

@@ -39,7 +39,7 @@ static struct {
     uint8_t x187[WT_187_LEN];
 } wt;
 
-static uint32_t wt_mask(void) { return wt_mask_from(wn_st.rsv, FM1B_WIFI_TUNE); }
+static uint32_t wt_mask(void) { return wt_mask_from((uint8_t)(wn_st.rsv & ~WN_RSV_JANK), FM1B_WIFI_TUNE); }
 static int wt_assoc(void)                /* the station is associated (keys, DHCP or up): (b), (c) apply */
 {
 #if FM1B_WIFI_AP
@@ -190,9 +190,9 @@ uint32_t plat_wifi_tune_get(void) { own_store_load(); return wt_mask(); }
 void plat_wifi_tune_set(uint32_t mask)
 {
     own_store_load();
-    if (wt_mask_keep(mask) == wn_st.rsv)
+    if (wt_mask_keep(mask) == (wn_st.rsv & ~WN_RSV_JANK))
         return;
-    wn_st.rsv = wt_mask_keep(mask);
+    wn_st.rsv = (uint8_t)(wt_mask_keep(mask) | (wn_st.rsv & WN_RSV_JANK));   /* (the JANK switch's bit stays) */
     own_store_changed();
     wt_cal_apply();                      /* ((b), (c), (f) at the next pass) */
 }
