@@ -905,7 +905,7 @@ static void un_poll(void)
 static int lg_air(void) { return FM1B_WIFI_JANK && jnk.up && jnk.beside; }   /* (the group's air is up beside the station) */
 static void lg_send(uint32_t len)                 /* the leg's frame at own_frame(): the cable's copy queued, the group's air */
 {
-    uint32_t w = UN_AIR;
+    uint32_t w = 1u;                              /* (the air only: wifi_usbnet.h's UN_AIR; the cable is built with usb_net) */
 #if FM1B_USB_NET
     if (un.up) {
         uint32_t n, cap;
@@ -915,7 +915,7 @@ static void lg_send(uint32_t len)                 /* the leg's frame at own_fram
             un_put(n);
     }
 #endif
-    if ((w & UN_AIR) && lg_air())
+    if ((w & 1u) && lg_air())
         jn_air(len);
 }
 static void lg_rx(const uint8_t *f, uint32_t len)  /* a frame of the group's, heard beside the station (jn_beside_rx): the cable's copy, the leg's IP layer */
