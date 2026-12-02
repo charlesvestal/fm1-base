@@ -324,6 +324,8 @@ static int air_cmd(const char *cmd, const char *a, const char *b, const char *c)
             plat_wifi_scan();
         } else if (!strcmp(a, "group")) {
             plat_wifi_set_group(atoi(b));
+        } else if (!strcmp(a, "jank")) {            /* wifi jank on|off: JANK's switch alone (WI-FI as it is; both may be ON) */
+            printf("  wifi jank %s: %d\n", b, plat_wifi_set_jank(!strcmp(b, "on")));
         }
 #if FM1B_WIFI_AP
         else
@@ -382,6 +384,14 @@ static int air_expect(const char *what, int *got)
         *got = (int)wn_count(&wn_st);
     else if (!strcmp(what, "wifi_jank"))         /* plat_wifi_jank: the FM-1s heard, -1 not on the air */
         *got = plat_wifi_jank();
+    else if (!strcmp(what, "jank_on"))            /* JANK's switch */
+        *got = plat_wifi_jank_on();
+    else if (!strcmp(what, "jank_why"))           /* 0 up or off, 1 waits for WI-FI, 2 refused (own network) */
+        *got = plat_wifi_jank_why();
+    else if (!strcmp(what, "jank_ch"))            /* the channel the group is on (beside the router: the router's) */
+        *got = plat_wifi_jank_ch();
+    else if (!strcmp(what, "jank_locked"))        /* 1 beside the router, sending the LOCK frame */
+        *got = plat_wifi_jank_locked();
     else if (!strcmp(what, "wifi_ch"))            /* the channel the radio is on */
         *got = (int)fm1_fake_ch;
     else if (!strcmp(what, "wifi_mode"))

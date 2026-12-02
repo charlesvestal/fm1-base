@@ -738,7 +738,7 @@ static void jn_beside_start(void)
 {
     jnk.grp = (uint8_t)own_jank_group();
     jn_init(&jnk.n, wl.sta.mac, jnk.grp);
-    jnk.n.ch = wc.ch;                             /* (the group's channel is the router's, whatever it is) */
+    jnk.n.ch = wc.ap.ch;                             /* (the group's channel is the router's, whatever it is) */
     jnk.up = jnk.beside = 1;
     jnk.unlock_n = 0;
     jnk.t_lock = own_ms() - JN_LOCK_MS;           /* (the first LOCK at once) */
@@ -760,10 +760,10 @@ static void jn_poll(void)                 /* after the manager and the access po
         return;
     }
     if (wn_wifi_on(&wn_st)) {                 /* WI-FI ON as well: beside the station, while it is joined; no scan or sweep of ours leaves its channel */
-        int joined = wl.joined && wl.on && !wl.jn && wl.ip.ip && wc.ch >= 1u && wc.ch <= 13u;
+        int joined = wl.joined && wl.on && !wl.jn && wl.ip.ip && wc.ap.ch >= 1u && wc.ap.ch <= 13u;
         if (jnk.up && !jnk.beside)
             jn_stop();                        /* (it was the group's own service: down first, the manager takes the radio) */
-        else if (jnk.up && (!joined || jnk.grp != own_jank_group() || jnk.n.ch != wc.ch))
+        else if (jnk.up && (!joined || jnk.grp != own_jank_group() || jnk.n.ch != wc.ap.ch))
             jn_beside_stop();
         else if (!jnk.up && joined)
             jn_beside_start();

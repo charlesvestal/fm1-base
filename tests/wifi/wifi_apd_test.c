@@ -671,7 +671,7 @@ int main(void)
         wl.joined = wl.on = 1, wl.jn = 0;              /* (a station joined: the manager's part is not under test here) */
         wl.ip.ip = 0xC0A80010u;
         memset(wl.sta.mac, 0x44, 6);
-        wc.ch = 6;
+        wc.ap.ch = 6;
         jn_poll();
         check(jnk.up && jnk.beside && !wl.jn && jnk.n.ch == 6 && plat_wifi_jank_ch() == 6 && plat_wifi_jank_why() == 0, "joined on channel 6: the group is on 6, beside the station");
         check(wl.joined && wl.ip.ip == 0xC0A80010u && plat_wifi_state() != WIFI_ON, "the station's service and address are as they were");
@@ -692,7 +692,7 @@ int main(void)
         check(jn_beside_rx(fr, JN_LOCK_LEN, -50) == 1, "a LOCK on another channel is a group frame too (counted), not a lock here");
         fr[16] ^= 1u;
         check(jn_beside_rx(fr, JN_LOCK_LEN, -50) == 0, "a frame of another BSSID: the station's, not the group's");
-        wc.ch = 11;
+        wc.ap.ch = 11;
         jn_poll();
         check(!jnk.up && jnk.unlock_n == JN_UNLOCK_N, "the router moved the station: the group leaves the channel, UNLOCKs to send");
         m0 = ntx;
