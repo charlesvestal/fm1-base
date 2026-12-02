@@ -1499,6 +1499,17 @@ int plat_usb_net(void)
 int plat_usb_net_shared(void) { return UN_SHARED; }
 void plat_usb_net_present(int on) { usb_ncm_switch((uint32_t)(on != 0)); }
 uint32_t plat_usb_net_addr(void) { return un.up && wl.on ? wl.ip.ip : 0u; }
+int plat_usb_net_on(void) { own_store_load(); return wn_usbnet_on(&wn_st); }   /* (the switch: the Wi-Fi record's rsv bit, with the other two) */
+void plat_usb_net_set(int on)
+{
+    own_store_load();
+    on = on != 0;
+    if (wn_usbnet_on(&wn_st) != on) {
+        wn_set_usbnet(&wn_st, on);
+        own_store_changed();                          /* (saved with the Wi-Fi settings) */
+    }
+    usb_ncm_switch((uint32_t)on);                     /* (OFF: no adapter on the computer; the cable's service stops at the next pass: un_poll) */
+}
 #endif
 
 #if FM1B_LINK

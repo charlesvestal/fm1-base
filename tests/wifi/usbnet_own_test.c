@@ -227,6 +227,42 @@ int main(void)
     check(air_n == a0, "the cable's service starting: nothing to the radio");
     plat_usb_net_present(0);
     check(plat_usb_net() == USB_NET_OFF, "not presented: OFF");
+    /* the usbnet switch (the Wi-Fi record's WN_RSV_USBNET bit, kept with WI-FI and JANK; the adapter presented only when an app applies it) */
+    {
+        uint8_t raw[WN_STORE_SIZE];
+        struct wn_store back;
+        uint8_t m0, r0;
+        plat_usb_net_present(1);
+        check(!plat_usb_net_on(), "a fresh record: the usbnet switch is OFF");
+        plat_wifi_mode(WIFI_MODE_OFF);
+        plat_wifi_set_jank(1);
+        m0 = wn_st.mode;
+        un_fake.ready = 1;
+        run(5);
+        check(un.up && plat_usb_net() == USB_NET_UP, "switch kept OFF but presented by the app: the cable runs (presenting is the app's)");
+        plat_usb_net_set(0);
+        run(5);
+        check(!plat_usb_net_on() && plat_usb_net() == USB_NET_OFF, "usbnet OFF: no adapter is presented to the computer");
+        check(!un.up && !un.usb && !plat_usb_net_addr(), ".. and the cable's service is down, no address");
+        check(wn_st.mode == m0 && wn_jank_on(&wn_st), ".. WI-FI and JANK as they were");
+        un_fake.tx_n = 0;
+        wl_send(42);
+        check(!un_fake.tx_n && !plat_usb_net_addr(), ".. nothing is queued for the computer");
+        plat_usb_net_set(1);
+        un_fake.ready = 1;
+        run(5);
+        check(plat_usb_net_on() && plat_usb_net() == USB_NET_UP && un.up && plat_usb_net_addr(), "usbnet ON: the adapter and the service are back");
+        check(wn_st.mode == m0 && wn_jank_on(&wn_st), ".. WI-FI and JANK still as they were (three independent switches)");
+        r0 = wn_st.rsv;
+        wn_save(&wn_st, raw);
+        check(wn_load(&back, raw) && wn_usbnet_on(&back) && wn_jank_on(&back) && back.rsv == r0, "the switch is kept in the record, with JANK's");
+        plat_usb_net_set(0);
+        wn_save(&wn_st, raw);
+        check(wn_load(&back, raw) && !wn_usbnet_on(&back) && wn_jank_on(&back), "OFF is kept too, JANK's bit untouched");
+        plat_usb_net_set(1);
+        plat_wifi_set_jank(0);
+        check(plat_usb_net_on() && !wn_jank_on(&wn_st), "JANK OFF leaves the usbnet switch ON");
+    }
     printf("usbnet_own: %d of %d checks failed\n", fails, checks);
     return fails;
 }

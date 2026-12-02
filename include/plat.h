@@ -704,11 +704,17 @@ void plat_usb_net_present(int on);        /* the adapter presented or not (the d
                                            * plat_console_present: in app_init before USB starts; later the FM-1 leaves
                                            * the bus and comes back as the other device */
 uint32_t plat_usb_net_addr(void);         /* the FM-1's address on the cable (host order; 0: none) */
+int plat_usb_net_on(void);                /* the usbnet switch as the app's Wi-Fi record keeps it (WN_RSV_USBNET; a record without it: 0). It does NOT present the
+                                           * adapter by itself: an app that has the switch applies it (plat_usb_net_set, or plat_usb_net_present at boot) */
+void plat_usb_net_set(int on);            /* the switch kept with the Wi-Fi settings (saved with them) and the adapter presented or not now: the computer sees an
+                                           * adapter or none (MIDI and the rest unchanged; the FM-1 drops off the bus for about a second) */
 #else
 static inline int plat_usb_net(void) { return USB_NET_NONE; }
 static inline int plat_usb_net_shared(void) { return 0; }
 static inline void plat_usb_net_present(int on) { (void)on; }
 static inline uint32_t plat_usb_net_addr(void) { return 0; }
+static inline int plat_usb_net_on(void) { return 0; }
+static inline void plat_usb_net_set(int on) { (void)on; }
 #endif
 
 /* the app's own commands in the update's SysEx framing (F0 pack7(00 59 cmd len24 body ~sum) F7: felucca-bsp ota.c),
