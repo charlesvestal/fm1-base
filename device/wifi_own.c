@@ -326,6 +326,25 @@ static struct {
     uint8_t jn;                                   /* MODE JANK: the service is on the group's air (jn_*) */
 } wl;
 #define WL_JN (FM1B_WIFI_JANK && wl.jn)            /* (0 without wifi_jank: MODE JANK's code is not built in) */
+/* The legs (docs/netsplit.md, decision 1; the User, 2026-12-02): with the Wi-Fi ON as a station and the router leg up, JANK's group (beside the
+ * station) and the USB cable are the second leg: a second IP layer (lg.ip) at a link-local address of its own, the group's air and the cable
+ * bridged by the hub (un_*), and Link's one node has an address on each leg (link_own.c): the leg's own as the node's, the router's patched
+ * into the endpoint of what goes to the router. No relay between the legs: a change made on one is broadcast on all by the node's own rules.
+ * Without the router leg (Wi-Fi OFF, MODE JANK alone) wl.ip serves the group and the cable as before. */
+#if FM1B_LINK && (FM1B_USB_NET || FM1B_WIFI_JANK)
+#define OWN_LEGS 1
+static struct {
+    uint8_t on;
+    struct wifi_ip ip;
+} lg;
+#define LG_ON (lg.on)
+#define LG_IP lg.ip.ip
+static void lg_send(uint32_t len);               /* the leg's frame at own_frame(): the cable's copy queued, the group's air */
+#else
+#define OWN_LEGS 0
+#define LG_ON 0
+#define LG_IP 0u
+#endif
 #define JNK_UP (FM1B_WIFI_JANK && jnk.up)
 static struct {
     uint16_t port;
@@ -347,7 +366,8 @@ static uint32_t wa_udp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const ui
 /* ---- the USB network (fm1.toml usb_net; wifi/wifi_usbnet.h, felucca-bsp's FELUCCA_NCM): the IP layer's frames go to the
  * cable too, the cable's to the IP layer and to MODE JANK's air. The service (wl) runs on the cable alone (un.usb) while
  * the Wi-Fi is OFF, or in MODE JANK before its air is up; with the air, the cable joins it (un_poll). Frames for the
- * computer wait in un.q: the adapter sends one block at a time (about 0.5 ms a 64-byte packet) */
+ * computer wait in un.q: the adapter sends one block at a time (about 0.5 ms a 64-byte packet). With the Wi-Fi ON as a station and joined,
+ * the cable is the second leg (lg, above): a link-local IP layer beside the router's, the group's air (JANK) the same leg */
 #include "wifi_usbnet.c"
 #include "usb_ncm.h"                              /* (felucca-bsp's: the blocks' reader) */
 #define UN_Q 1536u                                /* frames waiting for the cable: each its length (2 bytes), then it */
@@ -438,7 +458,7 @@ static void jn_air(uint32_t len)                  /* MODE JANK: wifi_txb's frame
 static void wl_send(uint32_t len)                 /* what wifi_txb's frame holds, out */
 {
 #if FM1B_USB_NET
-    if (!un_local(len))
+    if (!LG_ON && !un_local(len))                 /* (with the legs wl.ip is the router's alone: nothing of it goes to the cable) */
         return;
 #endif
 #if FM1B_WIFI_AP
@@ -470,7 +490,7 @@ static void own_on_addr(void *ctx, uint32_t ip)
 {
     (void)ctx;
 #if FM1B_LINK
-    own_link_addr(ip);
+    own_link_addr(LG_ON && ip ? LG_IP : ip);   /* (with the legs the node's address is the second leg's) */
 #else
     (void)ip;
 #endif
@@ -493,6 +513,9 @@ static uint32_t own_group;                        /* the multicast group the app
 static void jn_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now);
 static void jn_beside_poll(void);
 static int jn_beside_rx(const uint8_t *f, uint32_t len, int8_t rssi);
+#if OWN_LEGS
+static void lg_rx(const uint8_t *f, uint32_t len);
+#endif
 static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /* one 802.11 frame the AP sent */
 {
     uint32_t tx_len = 0, hl;
@@ -547,6 +570,13 @@ static void wl_poll(void)                         /* once a main-loop pass */
     tx_len = wifi_ip_poll(&wl.ip, now, own_frame());
     if (tx_len)
         wl_send(tx_len);
+#if OWN_LEGS
+    if (LG_ON) {
+        tx_len = wifi_ip_poll(&lg.ip, now, own_frame());
+        if (tx_len)
+            lg_send(tx_len);
+    }
+#endif
 #if FM1B_LINK
     own_link_poll(now);
 #endif
@@ -718,6 +748,10 @@ static int jn_beside_rx(const uint8_t *f, uint32_t len, int8_t rssi)
     (void)jn_heard(&jnk.n, f, len, rssi, own_ms());
     if (jn_lock_parse(f, len, jnk.n.bssid, &lk) && (lk.flags & JN_LOCK_LOCKED) && lk.ch == jnk.n.ch)
         jnk.t_seen = own_ms();                    /* (another unit locked on our channel: the group's session is here) */
+#if OWN_LEGS
+    if (LG_ON)
+        lg_rx(f, len);                            /* (the second leg: the group's IP traffic, and the computer's share of it) */
+#endif
     return 1;
 }
 static void jn_beside_poll(void)
@@ -797,9 +831,16 @@ static void un_start_usb(void)                    /* the service on the cable al
 static void un_datagram(void *ctx, const uint8_t *eth, uint32_t len)   /* one frame the computer sent */
 {
     uint32_t n, tl = 0, ip;
+#if OWN_LEGS
+    struct wifi_ip *li = LG_ON ? &lg.ip : &wl.ip;  /* (the IP layer of the cable's side: the second leg's when the router leg is up) */
+    int air = WL_JN || (LG_ON && JNK_UP && jnk.beside);
+#else
+    struct wifi_ip *li = &wl.ip;
+    int air = WL_JN;
+#endif
     (void)ctx;
-    if (!un.usb && WL_JN) {                       /* the air's share first: own_frame() is then free for the IP layer */
-        n = un_usb_to_air(&un.hub, eth, len, &wl.ip.tx_seq, own_frame(), OWN_FRAME_MAX);
+    if (!un.usb && air) {                         /* the air's share first: own_frame() is then free for the IP layer */
+        n = un_usb_to_air(&un.hub, eth, len, &li->tx_seq, own_frame(), OWN_FRAME_MAX);
         if (n)
             jn_air(n);
     }
@@ -807,17 +848,24 @@ static void un_datagram(void *ctx, const uint8_t *eth, uint32_t len)   /* one fr
     if (!n)
         return;
     ip = un_eth_src_ip(eth, len);
-    if (ip && ip != wl.ip.ip)
-        wifi_ip_arp_learn(&wl.ip, ip, un.hub.mac);   /* (the computer: where the IP layer's replies go) */
-    if (wifi_ip_early_filter(&wl.ip, un.f, n) && wifi_ip_rx_frame(&wl.ip, un.f, n, own_us(), own_frame(), &tl) == 1 && tl)
+    if (ip && ip != li->ip)
+        wifi_ip_arp_learn(li, ip, un.hub.mac);   /* (the computer: where the IP layer's replies go) */
+    if (wifi_ip_early_filter(li, un.f, n) && wifi_ip_rx_frame(li, un.f, n, own_us(), own_frame(), &tl) == 1 && tl) {
+#if OWN_LEGS
+        if (LG_ON) {
+            lg_send(tl);
+            return;
+        }
+#endif
         wl_send(tl);
+    }
 }
 /* once a pass, after the air's (jn_poll): the cable's service started or stopped, the computer's frames taken in */
 static void un_poll(void)
 {
     const uint8_t *p;
     uint32_t n;
-    int cable = usb_ncm_ready(), mode_ok = wn_st.mode == WN_MODE_OFF;   /* (WI-FI off: JANK alone or neither) */
+    int cable = usb_ncm_ready(), mode_ok = wn_st.mode == WN_MODE_OFF || LG_ON;   /* (WI-FI off: JANK alone or neither; a station with the router leg up: the cable is the second leg) */
     if (!cable || !mode_ok) {                     /* nothing to carry: the computer's frames read and dropped */
         if (un.usb) {
             wl_stop();
@@ -838,9 +886,9 @@ static void un_poll(void)
     }
     if (!wl.on)
         un_start_usb();
-    if (WL_JN)
+    if (WL_JN || (LG_ON && JNK_UP))
         memcpy(un.hub.bssid, jnk.n.bssid, 6);     /* (the group the air is on) */
-    un.up = (uint8_t)(wl.on && (un.usb || WL_JN));
+    un.up = (uint8_t)(wl.on && (un.usb || WL_JN || LG_ON));
     if (!un.up)
         return;
     n = usb_ncm_rx(&p);
@@ -851,6 +899,93 @@ static void un_poll(void)
         usb_ncm_rx_done();
     }
     un_drain();
+}
+#endif
+#if OWN_LEGS
+static int lg_air(void) { return FM1B_WIFI_JANK && jnk.up && jnk.beside; }   /* (the group's air is up beside the station) */
+static void lg_send(uint32_t len)                 /* the leg's frame at own_frame(): the cable's copy queued, the group's air */
+{
+    uint32_t w = UN_AIR;
+#if FM1B_USB_NET
+    if (un.up) {
+        uint32_t n, cap;
+        uint8_t *e = un_room(&cap);
+        w = un_from_local(&un.hub, own_frame(), len, e, cap, &n);
+        if (w & UN_USB)
+            un_put(n);
+    }
+#endif
+    if ((w & UN_AIR) && lg_air())
+        jn_air(len);
+}
+static void lg_rx(const uint8_t *f, uint32_t len)  /* a frame of the group's, heard beside the station (jn_beside_rx): the cable's copy, the leg's IP layer */
+{
+    uint32_t tx_len = 0, ip;
+#if FM1B_USB_NET
+    if (un.up) {
+        uint32_t cap;
+        uint8_t *e = un_room(&cap);
+        un_put(un_air_to_usb(&un.hub, f, len, lg.ip.ip, e, cap));
+    }
+#endif
+    ip = jn_sender_ip(f, len);
+    if (ip && ip == lg.ip.ip) {                   /* (the address is someone else's too: another one, Link told) */
+        uint8_t b[2];
+        own_rand(b, 2);
+        lg.ip.ip = jn_addr(b);
+        own_link_addr(lg.ip.ip);
+        return;
+    }
+    if (ip)
+        wifi_ip_arp_learn(&lg.ip, ip, f + 10);
+    if (!wifi_ip_early_filter(&lg.ip, f, len))
+        return;
+    if (wifi_ip_rx_frame(&lg.ip, f, len, own_us(), own_frame(), &tx_len) == 1 && tx_len)
+        lg_send(tx_len);
+}
+static int lg_wanted(void)                        /* the router leg is up, and the group's air or the computer's cable has something to carry */
+{
+    int router = wl.on && wl.joined && !wl.jn && wl.ip.ip && (wl.ip.ip >> 16) != 0xA9FEu;
+    int cable = 0;
+#if FM1B_WIFI_AP
+    router = router && !wl.ap;
+#endif
+#if FM1B_USB_NET
+    cable = usb_ncm_ready();
+#endif
+    return router && (lg_air() || cable);
+}
+static void lg_start(void)
+{
+    uint8_t mac[6];
+    struct jn_net g;
+    uint32_t i;
+    own_mac(mac);
+    jn_init(&g, mac, own_jank_group());           /* (the group's BSSID: the leg's frames' addr3) */
+    wifi_ip_ibss_init(&lg.ip, mac, g.bssid, jn_addr(mac + 4), own_rand);   /* (the address MODE JANK would take) */
+    lg.ip.send = lg_send;
+    lg.ip.protect = 0;                            /* (open: no keys) */
+    lg.ip.udp_rx = own_udp_rx;
+    lg.ip.on_addr = own_on_addr;
+    for (i = 0; i < OWN_SOCKS; i++)
+        if (own_sock[i].port)
+            (void)wifi_ip_bind(&lg.ip, own_sock[i].port);
+    wifi_ip_join(&lg.ip, own_group);
+    lg.on = 1;
+    own_link_addr(lg.ip.ip);                      /* (Link's node: the leg's address, the router's patched in where it goes) */
+}
+static void lg_stop(void)
+{
+    lg.on = 0;
+    own_link_addr(wl.on ? wl.ip.ip : 0u);         /* (back to the router's address, or none) */
+}
+static void lg_poll(void)                         /* once a pass, after the group's (jn_poll), before the cable's (un_poll) */
+{
+    int want = lg_wanted();
+    if (want && !lg.on)
+        lg_start();
+    else if (!want && lg.on)
+        lg_stop();
 }
 #endif
 static int wc_auto(void) { return wn_st.mode == WN_MODE_AUTO; }   /* (saved networks joined by themselves) */
@@ -1196,6 +1331,9 @@ static void wifi_poll(void)
     wa_poll();
 #endif
     jn_poll();
+#if OWN_LEGS
+    lg_poll();
+#endif
 #if FM1B_USB_NET
     un_poll();
 #endif
@@ -1458,6 +1596,10 @@ int plat_net_udp_open(uint16_t port, void (*rx)(void *ctx, uint32_t src_ip, uint
     own_sock[k].ctx = ctx;
     if (wl.on)
         (void)wifi_ip_bind(&wl.ip, port);
+#if OWN_LEGS
+    if (LG_ON)
+        (void)wifi_ip_bind(&lg.ip, port);
+#endif
     return 0;
 }
 void plat_net_udp_close(uint16_t port)
@@ -1467,23 +1609,36 @@ void plat_net_udp_close(uint16_t port)
         if (own_sock[i].port == port)
             memset(&own_sock[i], 0, sizeof own_sock[i]);
     wifi_ip_unbind(&wl.ip, port);
+#if OWN_LEGS
+    wifi_ip_unbind(&lg.ip, port);
+#endif
+}
+static int own_udp_on(struct wifi_ip *w, void (*snd)(uint32_t), uint16_t src_port, uint32_t ip, uint16_t port, const void *p, uint32_t n)
+{
+    uint32_t len;
+    if (!w->ip || !p || n > OWN_UDP_MAX)
+        return -1;
+    len = wifi_ip_send_udp(w, src_port, ip, port, (const uint8_t *)p, n, own_frame());
+    if (!len)
+        return -1;
+    snd(len);
+    return 0;
 }
 int plat_net_udp_send(uint16_t src_port, uint32_t ip, uint16_t port, const void *p, uint32_t n)
 {
-    uint32_t len;
-    if (!wl.on || !wl.ip.ip || !p || n > OWN_UDP_MAX)
+    if (!wl.on)
         return -1;
-    len = wifi_ip_send_udp(&wl.ip, src_port, ip, port, (const uint8_t *)p, n, own_frame());
-    if (!len)
-        return -1;
-    wl_send(len);
-    return 0;
+    return own_udp_on(&wl.ip, wl_send, src_port, ip, port, p, n);
 }
 void plat_net_join(uint32_t group)
 {
     own_group = group;
     if (wl.on)
         wifi_ip_join(&wl.ip, group);
+#if OWN_LEGS
+    if (LG_ON)
+        wifi_ip_join(&lg.ip, group);
+#endif
 }
 int64_t plat_wifi_us(void) { return own_us(); }
 
@@ -1498,7 +1653,7 @@ int plat_usb_net(void)
 }
 int plat_usb_net_shared(void) { return UN_SHARED; }
 void plat_usb_net_present(int on) { usb_ncm_switch((uint32_t)(on != 0)); }
-uint32_t plat_usb_net_addr(void) { return un.up && wl.on ? wl.ip.ip : 0u; }
+uint32_t plat_usb_net_addr(void) { return un.up && wl.on ? (LG_ON ? LG_IP : wl.ip.ip) : 0u; }   /* (with the router leg up, the cable's is the second leg's) */
 int plat_usb_net_on(void) { own_store_load(); return wn_usbnet_on(&wn_st); }   /* (the switch: the Wi-Fi record's rsv bit, with the other two) */
 void plat_usb_net_set(int on)
 {
