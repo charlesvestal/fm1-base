@@ -651,7 +651,7 @@ int main(void)
         tick(30);
         check(jnk.up && fm1_fake_ch == 11u && !strcmp(plat_wifi_ssid(), "fm1-jam-3"), "group 3: channel 11, fm1-jam-3");
         wn_save(&wn_st, raw);
-        check(raw[2] == WN_MODE_JANK_AUTO, "JANK: stored as 7");
+        check(raw[2] == WN_MODE_OFF && (raw[3] & WN_RSV_JANK), "JANK: stored as the switch (WI-FI OFF, the JANK bit)");
         plat_wifi_set_group(1);
         plat_wifi_mode(WIFI_MODE_AP);
         tick(300);
