@@ -181,6 +181,12 @@ run backup-pool sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -
 run backup-appbuf sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 -DBACKUP_TEST_POOL -DBACKUP_TEST_APPBUF \
     -o $OUT/backup_appbuf_test tests/backup_test.c && $OUT/backup_appbuf_test"   # the app's buffer lent (APP_BACKUP_BUF)
 run backup-tool "$PY" tests/backup_tool_test.py $OUT/backup.bin
+# the resource region (device/res.c) on a simulated flash: the build's file written, another refused with nothing
+# erased; with APP_RES_ACCEPT (an app whose region is per-install data) the app's payload instead, whatever its length
+run res sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 -o $OUT/res_test tests/res_test.c && \
+    $OUT/res_test"
+run res-accept sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 -DRES_TEST_ACCEPT \
+    -o $OUT/res_accept_test tests/res_test.c && $OUT/res_accept_test"
 # fm1.toml lcd_panel: device/lcd.c's init table walked with and without the panel's setup, and the build's flag
 run lcd-panel "$PY" tests/lcd_panel_test.py
 if command -v node >/dev/null 2>&1; then

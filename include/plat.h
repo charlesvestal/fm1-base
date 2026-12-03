@@ -652,7 +652,9 @@ uint32_t plat_usb_session(void);       /* 0: no computer has set the FM-1 up; el
 /* the resource region (fm1.toml resources = FILE, FM1B_RES; app.h APP_RES_BASE, APP_RES_SECTORS: device/res.c):
  * the file's bytes read in place, *len their count; 0 (and *len 0) while the FM-1 does not hold this build's (not
  * yet written after an update, torn, another build's): the app does without. The host writes it
- * (tools/fm1_resources.py; the installer after an update); a sound reading it is stopped first (app_panic) */
+ * (tools/fm1_resources.py; the installer after an update); a sound reading it is stopped first (app_panic). An app
+ * whose region is per-install data (the payload named by data of its own, not the build's file) defines
+ * APP_RES_ACCEPT(len, crc) in app.h: the payload it takes, in place of the build's (res.c) */
 const uint8_t *plat_res(uint32_t *len);
 
 /* the USB serial console (fm1.toml usb_console = true: FM1B_CDC 1): a CDC-ACM function beside USB MIDI, for the app's

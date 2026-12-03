@@ -9,7 +9,9 @@ under MPL-2.0 with permission). tools/fm1_install.py runs it after an update whe
 
 The file is build/NAME-res.bin (tools/build.py): the region as the FM-1 holds it, a 32-byte header (magic RES1, the
 payload's length and CRC-32, the header's CRC-32) then the payload. The FM-1 takes only its own build's (the length
-and CRC-32 its build knows), answers at once when it holds them already, and is stopped first (STOP FIRST). Then it
+and CRC-32 its build knows; or, for an app whose region is per-install data, app.h APP_RES_ACCEPT, the payload the app
+names: JV's, the part 1 of the set its package installed), answers at once when it holds them already, and is stopped
+first (STOP FIRST). Then it
 erases the region, pulls the payload (read requests, as a restore: tools/fm1_backup.py), checks it as written and
 commits it.
 
