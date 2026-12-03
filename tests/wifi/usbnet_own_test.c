@@ -480,10 +480,30 @@ int main(void)
     run(1);
     check(air_n == a0 + 1 && un_fake.tx_n && !memcmp(un_fake.tx + 6, un.hub.mac_l, 6), ".. on the air and the cable");
     un_fake.tx_n = 0;
-    /* a station: the cable carries nothing */
+    /* a station, nothing joined: the cable runs all the same, a leg of its own (the User, 2026-12-03: USB ETH whatever the Wi-Fi does) */
     plat_wifi_mode(WIFI_MODE_AUTO);
     run(5);
-    check(!un.up && !un.usb && !plat_usb_net_addr(), "MODE AUTO: nothing on the cable");
+    check(LG_ON && un.up && !un.usb && !wl.on && plat_usb_net_addr() == LG_IP && (LG_IP >> 16) == 0xA9FEu,
+          "MODE AUTO, nothing joined: the cable is up on its own leg, a link-local address");
+    check(!plat_wifi_addr(), ".. the Wi-Fi has no address of its own yet");
+    un_fake.tx_n = 0;
+    n = e_arp(e, LG_IP);
+    computer_sends(e, n);
+    run(1);
+    check(un_fake.tx_n == 42 && un_fake.tx[21] == 2, ".. the computer finds it (ARP answered on the cable)");
+    un_fake.tx_n = 0;
+    n = e_ip(e, un.hub.mac_l, un.hub.mac, COMP_IP, LG_IP, 1, icmp, sizeof icmp);
+    computer_sends(e, n);
+    run(1);
+    check(un_fake.tx_n == 34 + sizeof icmp && un_fake.tx[34] == 0, ".. and pings it: answered");
+    un_fake.tx_n = 0;
+#if FM1B_WIFI_AP
+    plat_wifi_mode(WIFI_MODE_AP);
+    run(50);
+    check(LG_ON && un.up && plat_usb_net_addr() == LG_IP, "MODE AP: the cable still up on its own leg");
+    plat_wifi_mode(WIFI_MODE_AUTO);
+    run(5);
+#endif
     plat_wifi_mode(WIFI_MODE_OFF);
     run(5);
     check(un.up && un.usb && plat_usb_net_addr() == ip, "OFF again: the cable's service back, the same address");

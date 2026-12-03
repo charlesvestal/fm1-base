@@ -490,7 +490,7 @@ static void own_on_addr(void *ctx, uint32_t ip)
 {
     (void)ctx;
 #if FM1B_LINK
-    own_link_addr(LG_ON && ip ? LG_IP : ip);   /* (with the legs the node's address is the second leg's) */
+    own_link_addr(LG_ON ? LG_IP : ip);         /* (with the legs the node's address is the second leg's, the router's joined or not) */
 #else
     (void)ip;
 #endif
@@ -553,8 +553,18 @@ static void wl_poll(void)                         /* once a main-loop pass */
 {
     uint32_t tx_len;
     int64_t now;
-    if (!wl.on)
+    if (!wl.on) {
+#if OWN_LEGS
+        if (LG_ON) {                              /* the cable's leg alone (WI-FI ON, nothing joined yet): its IP layer and Link */
+            now = own_us();
+            tx_len = wifi_ip_poll(&lg.ip, now, own_frame());
+            if (tx_len)
+                lg_send(tx_len);
+            own_link_poll(now);
+        }
+#endif
         return;
+    }
 #if FM1B_USB_NET
     if (un.usb)
         ;                                         /* (the cable's alone: no radio to read; un_poll reads the cable) */
@@ -865,7 +875,7 @@ static void un_poll(void)
 {
     const uint8_t *p;
     uint32_t n;
-    int cable = usb_ncm_ready(), mode_ok = wn_st.mode == WN_MODE_OFF || LG_ON;   /* (WI-FI off: JANK alone or neither; a station with the router leg up: the cable is the second leg) */
+    int cable = usb_ncm_ready(), mode_ok = wn_st.mode == WN_MODE_OFF || LG_ON;   /* (WI-FI off: JANK alone or neither; WI-FI ON: the cable is the second leg, lg_wanted) */
     if (!cable || !mode_ok) {                     /* nothing to carry: the computer's frames read and dropped */
         if (un.usb) {
             wl_stop();
@@ -877,6 +887,12 @@ static void un_poll(void)
             usb_ncm_rx_done();
         return;
     }
+#if OWN_LEGS
+    if (LG_ON && un.usb) {                        /* WI-FI turned ON: the cable's own service on wl.ip gives way to the leg (wl.ip is the station's or the AP's) */
+        wl_stop();
+        un.usb = 0;
+    }
+#endif
     if (!un.up) {
         uint8_t mac[6];
         struct jn_net g;
@@ -884,11 +900,11 @@ static void un_poll(void)
         jn_init(&g, mac, own_jank_group());       /* (the group's BSSID: the air's frames' addr3) */
         un_init(&un.hub, mac, g.bssid);
     }
-    if (!wl.on)
+    if (!wl.on && !LG_ON)
         un_start_usb();
     if (WL_JN || (LG_ON && JNK_UP))
         memcpy(un.hub.bssid, jnk.n.bssid, 6);     /* (the group the air is on) */
-    un.up = (uint8_t)(wl.on && (un.usb || WL_JN || LG_ON));
+    un.up = (uint8_t)(LG_ON || (wl.on && (un.usb || WL_JN)));
     if (!un.up)
         return;
     n = usb_ncm_rx(&p);
@@ -943,17 +959,18 @@ static void lg_rx(const uint8_t *f, uint32_t len)  /* a frame of the group's, he
     if (wifi_ip_rx_frame(&lg.ip, f, len, own_us(), own_frame(), &tx_len) == 1 && tx_len)
         lg_send(tx_len);
 }
-static int lg_wanted(void)                        /* the router leg is up, and the group's air or the computer's cable has something to carry */
+static int lg_wanted(void)                        /* the router leg is up with the group's air beside it; or the computer's cable while WI-FI holds wl.ip
+                                                   * (a station, joined or not, or the access point): USB ETH runs whatever the Wi-Fi does (the User, 2026-12-03) */
 {
     int router = wl.on && wl.joined && !wl.jn && wl.ip.ip && (wl.ip.ip >> 16) != 0xA9FEu;
-    int cable = 0;
+    int cable = 0, wifi = wn_st.mode != WN_MODE_OFF && !wl.jn;
 #if FM1B_WIFI_AP
     router = router && !wl.ap;
 #endif
 #if FM1B_USB_NET
     cable = usb_ncm_ready();
 #endif
-    return router && (lg_air() || cable);
+    return (router && lg_air()) || (cable && wifi);
 }
 static void lg_start(void)
 {
@@ -1653,7 +1670,7 @@ int plat_usb_net(void)
 }
 int plat_usb_net_shared(void) { return UN_SHARED; }
 void plat_usb_net_present(int on) { usb_ncm_switch((uint32_t)(on != 0)); }
-uint32_t plat_usb_net_addr(void) { return un.up && wl.on ? (LG_ON ? LG_IP : wl.ip.ip) : 0u; }   /* (with the router leg up, the cable's is the second leg's) */
+uint32_t plat_usb_net_addr(void) { return !un.up ? 0u : LG_ON ? LG_IP : wl.on ? wl.ip.ip : 0u; }   /* (with WI-FI ON the cable's is the second leg's) */
 int plat_usb_net_on(void) { own_store_load(); return wn_usbnet_on(&wn_st); }   /* (the switch: the Wi-Fi record's rsv bit, with the other two) */
 void plat_usb_net_set(int on)
 {
