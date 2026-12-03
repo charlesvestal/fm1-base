@@ -46,10 +46,14 @@ int wn_load(struct wn_store *s, const uint8_t raw[WN_STORE_SIZE])
     memcpy(&t, raw, sizeof t);
     if (t.mark != WN_MARK || t.ver < 1u || t.ver > WN_VER)
         return 0;
-    s->rsv = t.rsv & 0x80u ? t.rsv : 0u;               /* (the spare byte: the Wi-Fi tuning's switches, wifi_tune.h WT_KEPT) */
-    s->mode = t.mode <= WN_MODE_MAN || ((t.mode == WN_MODE_AP || t.mode == WN_MODE_AP_MAN || t.mode == WN_MODE_JANK || t.mode == WN_MODE_JANK_HOST || t.mode == WN_MODE_JANK_AUTO) && t.ver >= 2u) ? t.mode : WN_MODE_OFF;
-    if (s->mode == WN_MODE_JANK || s->mode == WN_MODE_JANK_HOST)
-        s->mode = WN_MODE_JANK_AUTO;                     /* (one JANK mode now: the two it came from, JOIN and HOST, are what it does by itself) */
+    s->rsv = t.rsv & 0x80u ? t.rsv & 0x9Fu : 0u;               /* (the spare byte: the Wi-Fi tuning's switches, wifi_tune.h WT_KEPT) */
+    s->mode = t.mode <= WN_MODE_MAN || ((t.mode == WN_MODE_AP || t.mode == WN_MODE_AP_MAN) && t.ver >= 2u) ? t.mode : WN_MODE_OFF;
+    if ((t.rsv & WN_RSV_JANK) || (t.ver >= 2u && (t.mode == WN_MODE_JANK || t.mode == WN_MODE_JANK_HOST || t.mode == WN_MODE_JANK_AUTO)))
+        s->rsv |= WN_RSV_JANK;                          /* (JANK on: the switch's bit, or a record from before whose mode was JANK: WI-FI off) */
+    if (s->mode == WN_MODE_AP || s->mode == WN_MODE_AP_MAN)
+        s->rsv &= (uint8_t)~WN_RSV_JANK;                /* (own network excludes JANK) */
+    if (t.rsv & WN_RSV_USBNET)
+        s->rsv |= WN_RSV_USBNET;                        /* (USB ETH on: its own bit; a record from before has none: OFF) */
     for (i = 0; i < WN_SLOTS; i++)
         if (wn_entry_ok(&t.n[i]))
             s->n[j++] = t.n[i];                         /* (damaged ones dropped, the rest closed up in order) */
@@ -69,6 +73,54 @@ int wn_load(struct wn_store *s, const uint8_t raw[WN_STORE_SIZE])
 void wn_save(const struct wn_store *s, uint8_t raw[WN_STORE_SIZE])
 {
     memcpy(raw, s, sizeof *s);
+}
+
+int wn_jank_on(const struct wn_store *s)
+{
+    return (s->rsv & WN_RSV_JANK) != 0u;
+}
+
+int wn_usbnet_on(const struct wn_store *s)
+{
+    return (s->rsv & WN_RSV_USBNET) != 0u;
+}
+
+void wn_set_usbnet(struct wn_store *s, int on)
+{
+    s->rsv = on ? (uint8_t)(s->rsv | WN_RSV_USBNET) : (uint8_t)(s->rsv & ~WN_RSV_USBNET);
+}
+
+int wn_wifi_on(const struct wn_store *s)
+{
+    return s->mode != WN_MODE_OFF;
+}
+
+int wn_ap_mode(const struct wn_store *s)
+{
+    return s->mode == WN_MODE_AP || s->mode == WN_MODE_AP_MAN;
+}
+
+void wn_set_mode(struct wn_store *s, uint8_t mode)
+{
+    s->mode = mode;
+    if (wn_ap_mode(s))
+        s->rsv &= (uint8_t)~WN_RSV_JANK;
+}
+
+void wn_set_wifi(struct wn_store *s, int on)
+{
+    if (on && !wn_wifi_on(s))
+        s->mode = WN_MODE_AUTO;
+    else if (!on)
+        s->mode = WN_MODE_OFF;
+}
+
+int wn_set_jank(struct wn_store *s, int on)
+{
+    if (on && wn_ap_mode(s))
+        return -1;
+    s->rsv = on ? (uint8_t)(s->rsv | WN_RSV_JANK) : (uint8_t)(s->rsv & ~WN_RSV_JANK);
+    return 0;
 }
 
 uint32_t wn_count(const struct wn_store *s)

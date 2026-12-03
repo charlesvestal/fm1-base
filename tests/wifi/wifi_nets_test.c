@@ -250,11 +250,11 @@ static void t_ap(void)
     wn_save(&s, raw);
     ok(wn_load(&r, raw) && r.mode == WN_MODE_AP_MAN, "MODE AP MAN round trip");
     raw[2] = 5;
-    ok(wn_load(&r, raw) && r.mode == WN_MODE_JANK_AUTO, "an old MODE JANK JOIN (5) reads as JANK");
+    ok(wn_load(&r, raw) && wn_jank_on(&r) && !wn_wifi_on(&r), "an old MODE JANK JOIN (5) reads as JANK");
     raw[2] = 6;
-    ok(wn_load(&r, raw) && r.mode == WN_MODE_JANK_AUTO, "an old MODE JANK HOST (6) reads as JANK");
+    ok(wn_load(&r, raw) && wn_jank_on(&r) && !wn_wifi_on(&r), "an old MODE JANK HOST (6) reads as JANK");
     raw[2] = 7;
-    ok(wn_load(&r, raw) && r.mode == WN_MODE_JANK_AUTO, "MODE JANK AUTO (7) is kept");
+    ok(wn_load(&r, raw) && wn_jank_on(&r) && !wn_wifi_on(&r), "MODE JANK AUTO (7) reads as JANK on, WI-FI off");
     raw[2] = 8;
     ok(wn_load(&r, raw) && r.mode == WN_MODE_OFF, "a mode above JANK AUTO reads as OFF");
     wn_reset(&s);
@@ -273,12 +273,124 @@ static void t_ap(void)
     ok(!wn_load(&r, old), "a version from the future is refused");
 }
 
+static void t_netsplit(void)                          /* WI-FI and JANK as two switches, both may be ON (docs/netsplit.md) */
+{
+    struct wn_store s, r;
+    uint8_t raw[WN_STORE_SIZE];
+    uint32_t m;
+    wn_reset(&s);
+    ok(!wn_wifi_on(&s) && !wn_jank_on(&s), "a fresh store: both OFF");
+    ok(wn_set_jank(&s, 1) == 0 && wn_jank_on(&s) && !wn_wifi_on(&s), "JANK ON");
+    wn_set_wifi(&s, 1);
+    ok(wn_wifi_on(&s) && wn_jank_on(&s) && s.mode == WN_MODE_AUTO, "WI-FI ON beside JANK: ROUTER, both ON");
+    wn_set_wifi(&s, 0);
+    ok(!wn_wifi_on(&s) && wn_jank_on(&s), "WI-FI OFF: JANK stays");
+    wn_set_wifi(&s, 1);
+    wn_set_mode(&s, WN_MODE_MAN);
+    ok(wn_wifi_on(&s) && wn_jank_on(&s) && s.mode == WN_MODE_MAN, "SETUP (MAN) beside JANK: allowed");
+    wn_set_mode(&s, WN_MODE_AP);
+    ok(wn_wifi_on(&s) && !wn_jank_on(&s) && wn_ap_mode(&s), "own network turns JANK OFF");
+    ok(wn_set_jank(&s, 1) == -1 && !wn_jank_on(&s), "... and refuses it");
+    wn_set_mode(&s, WN_MODE_AP_MAN);
+    ok(wn_set_jank(&s, 1) == -1, "own network (manual) refuses JANK too");
+    wn_set_mode(&s, WN_MODE_AUTO);
+    ok(wn_set_jank(&s, 1) == 0 && wn_wifi_on(&s) && wn_jank_on(&s), "back to ROUTER: JANK may be ON");
+    wn_set_jank(&s, 0);
+    ok(wn_wifi_on(&s) && !wn_jank_on(&s), "JANK OFF: WI-FI stays");
+    /* the record: two switches, as they are in memory */
+    wn_reset(&s);
+    s.mode = WN_MODE_AUTO;
+    wn_set_jank(&s, 1);
+    wn_save(&s, raw);
+    ok(raw[2] == WN_MODE_AUTO && (raw[3] & WN_RSV_JANK), "saved: WI-FI's mode and JANK's bit, both");
+    ok(wn_load(&r, raw) && r.mode == WN_MODE_AUTO && wn_jank_on(&r) && wn_wifi_on(&r), "both ON round trip");
+    wn_reset(&s);
+    wn_set_jank(&s, 1);
+    wn_save(&s, raw);
+    ok(raw[2] == WN_MODE_OFF && (raw[3] & WN_RSV_JANK) && wn_load(&r, raw) && wn_jank_on(&r) && !wn_wifi_on(&r), "JANK alone round trip");
+    wn_reset(&s);
+    s.mode = WN_MODE_AP;
+    wn_save(&s, raw);
+    ok(!(raw[3] & WN_RSV_JANK) && wn_load(&r, raw) && r.mode == WN_MODE_AP && !wn_jank_on(&r), "WI-FI in MODE AP round trip");
+    raw[3] |= WN_RSV_JANK;
+    ok(wn_load(&r, raw) && r.mode == WN_MODE_AP && !wn_jank_on(&r), "a record with AP and the JANK bit: WI-FI only");
+    ok(raw[1] == WN_VER, "the version is not bumped: a build from before still reads the record (WI-FI mode, or OFF)");
+    /* records from before: their mode says it */
+    for (m = 0; m <= 7u; m++) {
+        wn_reset(&s);
+        s.mode = (uint8_t)m;
+        memcpy(raw, &s, sizeof s);                        /* (a record as the builds before wrote it: no switch bit) */
+        raw[3] = 0;
+        ok(wn_load(&r, raw), "an old record loads");
+        if (m == WN_MODE_JANK || m == WN_MODE_JANK_HOST || m == WN_MODE_JANK_AUTO)
+            ok(wn_jank_on(&r) && !wn_wifi_on(&r) && r.mode == WN_MODE_OFF, "an old JANK mode = JANK on, WI-FI off");
+        else if (m == WN_MODE_OFF)
+            ok(!wn_jank_on(&r) && !wn_wifi_on(&r), "an old OFF = both off");
+        else
+            ok(wn_wifi_on(&r) && !wn_jank_on(&r) && r.mode == m, "an old WI-FI mode = WI-FI on in that mode, JANK off");
+    }
+    /* the saved networks and the group travel with the switches */
+    wn_reset(&s);
+    ok(wn_put(&s, (const uint8_t *)"home", 4, (const uint8_t[32]){7}) == 0, "a network saved");
+    s.ap.grp = 4u;
+    s.mode = WN_MODE_AUTO;
+    wn_set_jank(&s, 1);
+    wn_save(&s, raw);
+    ok(wn_load(&r, raw) && wn_count(&r) == 1u && r.ap.grp == 4u && wn_jank_on(&r) && wn_wifi_on(&r), "network and group kept beside both switches");
+}
+
+static void t_usbnet(void)                            /* USB ETH, the third switch: its own rsv bit, independent of the other two */
+{
+    struct wn_store s, r;
+    uint8_t raw[WN_STORE_SIZE];
+    uint32_t m;
+    wn_reset(&s);
+    ok(!wn_usbnet_on(&s), "a fresh store: USB ETH OFF");
+    wn_set_usbnet(&s, 1);
+    ok(wn_usbnet_on(&s) && !wn_wifi_on(&s) && !wn_jank_on(&s), "USB ETH ON alone: WI-FI and JANK stay OFF");
+    wn_save(&s, raw);
+    ok((raw[3] & WN_RSV_USBNET) && !(raw[3] & WN_RSV_JANK) && wn_load(&r, raw) && wn_usbnet_on(&r) && !wn_jank_on(&r) && !wn_wifi_on(&r), "round trip: its bit only");
+    wn_set_jank(&s, 1);
+    wn_set_wifi(&s, 1);
+    ok(wn_usbnet_on(&s) && wn_jank_on(&s) && wn_wifi_on(&s), "all three ON together");
+    wn_save(&s, raw);
+    ok(wn_load(&r, raw) && wn_usbnet_on(&r) && wn_jank_on(&r) && wn_wifi_on(&r) && r.mode == WN_MODE_AUTO, "all three round trip");
+    wn_set_usbnet(&s, 0);
+    ok(!wn_usbnet_on(&s) && wn_jank_on(&s) && wn_wifi_on(&s), "USB ETH OFF leaves the other two");
+    wn_set_usbnet(&s, 1);
+    wn_set_jank(&s, 0);
+    wn_set_wifi(&s, 0);
+    ok(wn_usbnet_on(&s), "WI-FI and JANK OFF leave USB ETH ON");
+    wn_set_mode(&s, WN_MODE_AP);                      /* the own network turns JANK off; USB ETH is no part of that */
+    wn_set_jank(&s, 0);
+    ok(wn_usbnet_on(&s) && wn_ap_mode(&s), "the own network keeps USB ETH as it is");
+    wn_save(&s, raw);
+    ok(wn_load(&r, raw) && wn_usbnet_on(&r) && r.mode == WN_MODE_AP, "own network with USB ETH ON round trip");
+    /* an older record: no such bit, every mode (also an old JANK mode) reads USB ETH OFF; a store built before is read as it was */
+    for (m = 0; m <= 7u; m++) {
+        wn_reset(&s);
+        s.mode = (uint8_t)m;
+        wn_save(&s, raw);
+        raw[3] = 0;
+        ok(wn_load(&r, raw) && !wn_usbnet_on(&r), "an older record: USB ETH reads OFF");
+    }
+    wn_reset(&s);                                     /* the Wi-Fi tuning's bits (wifi_tune.h: 0x80 | 0..4) live in the same byte */
+    s.rsv = (uint8_t)(0x80u | 0x0Fu | WN_RSV_USBNET);
+    wn_save(&s, raw);
+    ok(wn_load(&r, raw) && r.rsv == (0x80u | 0x0Fu | WN_RSV_USBNET), "the tuning's bits and USB ETH's bit travel together");
+    s.rsv = (uint8_t)(0x80u | 0x0Fu | WN_RSV_JANK | WN_RSV_USBNET);
+    wn_save(&s, raw);
+    ok(wn_load(&r, raw) && r.rsv == s.rsv, "... and JANK's too");
+}
+
 int main(void)
 {
     t_store();
     t_ap();
     t_beacon();
     t_scan();
+    t_netsplit();
+    t_usbnet();
     printf("wifi_nets_test: %d checks, %d failed\n", checks, fails);
     return fails;
 }

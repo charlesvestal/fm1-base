@@ -26,6 +26,15 @@ static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 static int is_group(const uint8_t *m) { return m[0] & 1u; }
 static int same(const uint8_t *a, const uint8_t *b) { return !memcmp(a, b, 6); }
 
+/* jank's mark (jank core/jank_core.c jk_air_unmark, docs/air.md): a jank beside a router sends a unicast to a jank address
+ * (02:6a:6b.., its Link node's 06:6a:6b..) group-addressed, 03:6a:6b.. / 07:6a:6b.., since a unit joined to a router does not
+ * acknowledge it. Read back as the unicast it is: another unit's, never passed on to the computer as a multicast */
+void un_air_unmark(uint8_t dst[6])
+{
+    if ((dst[0] == 0x03u || dst[0] == 0x07u) && dst[1] == 0x6Au && dst[2] == 0x6Bu)
+        dst[0] &= (uint8_t)~0x01u;
+}
+
 void un_init(struct un_hub *h, const uint8_t mac[6], const uint8_t bssid[6])
 {
     memset(h, 0, sizeof *h);
@@ -139,6 +148,7 @@ uint32_t un_air_to_usb(struct un_hub *h, const uint8_t *a, uint32_t len, uint32_
 {
     uint32_t hdr = data_offset(a, len), type, n;
     const uint8_t *p;
+    uint8_t da[6];
     if (!hdr || !same(a + 16, h->bssid)) {
         h->st.drop_bad++;
         return 0;
@@ -151,9 +161,11 @@ uint32_t un_air_to_usb(struct un_hub *h, const uint8_t *a, uint32_t len, uint32_
         h->st.drop_filter++;
         return 0;
     }
-    if (!is_group(a + 4) && (!same(a + 4, h->mac) || for_local(a + hdr + 6u, p, len - hdr - UN_LLC, local_ip)))
+    memcpy(da, a + 4, 6);
+    un_air_unmark(da);
+    if (!is_group(da) && (!same(da, h->mac) || for_local(a + hdr + 6u, p, len - hdr - UN_LLC, local_ip)))
         return 0;                          /* another unit's, or the FM-1's own */
-    n = to_eth(a, len, hdr, a + 4, a + 10, eth, cap);
+    n = to_eth(a, len, hdr, da, a + 10, eth, cap);
     if (!n) {
         h->st.drop_big++;
         return 0;

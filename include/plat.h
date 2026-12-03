@@ -505,6 +505,11 @@ int plat_wifi_ap_channel(void);        /* the channel in use (AUTO: the one chos
                                         * plat_wifi_ap_start runs) */
 int plat_wifi_ap_channel_auto(void);   /* 1: CHANNEL is AUTO */
 int plat_wifi_ap_name(char *name);     /* the network's name (33 bytes, may be 0): its length */
+int plat_wifi_set_jank(int on);          /* JANK's switch alone (WI-FI's stays; both may be ON, beside each other on the router's channel): 0, or -1 refused (WI-FI is the own network, or no JANK in this build) */
+int plat_wifi_jank_on(void);            /* JANK's switch */
+int plat_wifi_jank_why(void);           /* JANK's reason: 0 on the air or OFF, 1 waits (WI-FI is ON and not joined), 2 not allowed (WI-FI is the own network) */
+int plat_wifi_jank_ch(void);            /* the channel the group is on (0: not up); beside the router: the router's */
+int plat_wifi_jank_locked(void);        /* 0 alone, 1 beside the router (this unit sends the LOCK frame), 2 and another unit's LOCK of the group was heard on this channel lately */
 int plat_wifi_jank(void);               /* MODE JANK: the FM-1s heard lately (0: none yet), -1 not running (starting, another mode), -2 the radio cannot start */
 int plat_wifi_jank_stat(int i, uint32_t v[4]);   /* MODE JANK running, 1 and v: i 0: the channel, frames sent, failed to send, kept; i 1..: the unit heard (its number, its frames, its signal as -dBm, ms since); 0: no such */
 int plat_wifi_ap_has_key(void);        /* a typed password's key is kept */
@@ -699,11 +704,17 @@ void plat_usb_net_present(int on);        /* the adapter presented or not (the d
                                            * plat_console_present: in app_init before USB starts; later the FM-1 leaves
                                            * the bus and comes back as the other device */
 uint32_t plat_usb_net_addr(void);         /* the FM-1's address on the cable (host order; 0: none) */
+int plat_usb_net_on(void);                /* the usbnet switch as the app's Wi-Fi record keeps it (WN_RSV_USBNET; a record without it: 0). It does NOT present the
+                                           * adapter by itself: an app that has the switch applies it (plat_usb_net_set, or plat_usb_net_present at boot) */
+void plat_usb_net_set(int on);            /* the switch kept with the Wi-Fi settings (saved with them) and the adapter presented or not now: the computer sees an
+                                           * adapter or none (MIDI and the rest unchanged; the FM-1 drops off the bus for about a second) */
 #else
 static inline int plat_usb_net(void) { return USB_NET_NONE; }
 static inline int plat_usb_net_shared(void) { return 0; }
 static inline void plat_usb_net_present(int on) { (void)on; }
 static inline uint32_t plat_usb_net_addr(void) { return 0; }
+static inline int plat_usb_net_on(void) { return 0; }
+static inline void plat_usb_net_set(int on) { (void)on; }
 #endif
 
 /* the app's own commands in the update's SysEx framing (F0 pack7(00 59 cmd len24 body ~sum) F7: felucca-bsp ota.c),
