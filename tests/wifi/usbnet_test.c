@@ -287,6 +287,28 @@ static void test_random(void)
     printf("usbnet: 300000 random frames into each: OK\n");
 }
 
+/* jank's mark (jank docs/air.md): a jank beside a router sends a unicast to a jank address group-addressed (03:6a:6b.. / 07:6a:6b..).
+   The FM-1 reads it back as that unit's unicast: not to the cable as a multicast. Real groups are never touched */
+static void test_jank_mark(void)
+{
+    static const uint8_t JANK_M[6] = {0x03, 0x6A, 0x6B, 0x8C, 0xEF, 0x00}, NODE_M[6] = {0x07, 0x6A, 0x6B, 0x8C, 0xEF, 0x00};
+    static const uint8_t V6[6] = {0x33, 0x33, 0x00, 0x00, 0x00, 0x01};
+    uint8_t m[6];
+    uint32_t n, a;
+    n = udp(eth, JANK_M, PEER, PEER_IP, 0xA9FE0101u, 20808, (const uint8_t *)"x", 1);
+    a = air_of(air, eth, n, 0, 0);
+    assert(!un_air_to_usb(&hub, air, a, LOCAL_IP, out, sizeof out));         /* another unit's: dropped, not passed as a group */
+    n = udp(eth, NODE_M, PEER, PEER_IP, 0xA9FE0101u, 20808, (const uint8_t *)"x", 1);
+    a = air_of(air, eth, n, 0, 0);
+    assert(!un_air_to_usb(&hub, air, a, LOCAL_IP, out, sizeof out));
+    memcpy(m, JANK_M, 6), un_air_unmark(m);
+    assert(m[0] == 0x02 && !memcmp(m + 1, JANK_M + 1, 5));
+    memcpy(m, BCAST, 6), un_air_unmark(m), assert(!memcmp(m, BCAST, 6));
+    memcpy(m, LINKG, 6), un_air_unmark(m), assert(!memcmp(m, LINKG, 6));
+    memcpy(m, V6, 6), un_air_unmark(m), assert(!memcmp(m, V6, 6));
+    printf("usbnet: jank's mark read back as another unit's unicast, real groups untouched: OK\n");
+}
+
 int main(void)
 {
     srand(1);
@@ -299,6 +321,7 @@ int main(void)
     test_computer();
     test_local();
     test_air();
+    test_jank_mark();
     test_random();
     return 0;
 }
