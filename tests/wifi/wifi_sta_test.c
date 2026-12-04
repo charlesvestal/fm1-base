@@ -1132,6 +1132,57 @@ static void t_ip_link_udp(void)
     }
 }
 
+/* no address after the Discovers (the router's answers lost: a rejoin while the radio is busy with JANK): the client rests,
+ * then asks again, for as long as the station stays joined. Before, it stopped for good and the FM-1 sat at "getting an
+ * ip" until WI-FI was switched off and on (the User, 2026-12-04) */
+static void t_ip_dhcp_never_gives_up(void)
+{
+    struct wifi_ip wip;
+    uint8_t sta_mac[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    uint8_t ap_bssid[6] = {0x00, 0x14, 0x6C, 0x7E, 0x40, 0x80};
+    uint8_t tx_buf[512];
+    int64_t t, failed_at = -1;
+    int discovers = 0, rounds = 0;
+
+    wifi_ip_init(&wip, sta_mac, ap_bssid, test_rand);
+    wifi_ip_dhcp_start(&wip, tx_buf);
+    wip.dhcp_t0 = 0;
+    for (t = 0; t <= 20000000 && failed_at < 0; t += 100000) {
+        if (wifi_ip_poll(&wip, t, tx_buf))
+            discovers++;
+        if (wip.dhcp_state == WIFI_IP_DHCP_FAILED)
+            failed_at = t;
+    }
+    checks++;
+    if (failed_at < 0 || discovers != 5) {
+        fails++;
+        printf("FAIL DHCP: no answer -> FAILED after the Discovers (failed_at=%lld, discovers=%d)\n", (long long)failed_at, discovers);
+        return;
+    }
+    checks++;
+    if (wifi_ip_poll(&wip, failed_at + WIFI_IP_DHCP_REST_US - 100000, tx_buf) != 0 || wip.dhcp_state != WIFI_IP_DHCP_FAILED) {
+        fails++;
+        printf("FAIL DHCP: asked again before its rest\n");
+    }
+    checks++;
+    if (wifi_ip_poll(&wip, failed_at + WIFI_IP_DHCP_REST_US, tx_buf) < 32u + 20u + 8u + 240u
+        || wip.dhcp_state != WIFI_IP_DHCP_DISCOVERING || wip.dhcp_retries != 0 || wip.ip != 0) {
+        fails++;
+        printf("FAIL DHCP: no new Discover after the rest (state=%d)\n", wip.dhcp_state);
+    }
+    for (t = failed_at + WIFI_IP_DHCP_REST_US; t <= failed_at + 600000000; t += 100000) {   /* ten minutes without a router */
+        enum wifi_ip_dhcp_state was = wip.dhcp_state;
+        wifi_ip_poll(&wip, t, tx_buf);
+        if (was == WIFI_IP_DHCP_FAILED && wip.dhcp_state == WIFI_IP_DHCP_DISCOVERING)
+            rounds++;
+    }
+    checks++;
+    if (rounds < 20) {
+        fails++;
+        printf("FAIL DHCP: %d new rounds in ten minutes (it stops asking)\n", rounds);
+    }
+}
+
 int main(void)
 {
     t_crypto();
@@ -1143,6 +1194,7 @@ int main(void)
     t_mac_address_and_regs();
     t_ip_early_filter();
     t_ip_arp_and_dhcp();
+    t_ip_dhcp_never_gives_up();
     t_ip_link_udp();
     printf("wifi_sta_test: %d checks, %d failed\n", checks, fails);
     return fails;
