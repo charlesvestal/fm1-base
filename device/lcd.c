@@ -45,6 +45,7 @@ static void lcd_spin(uint32_t n)
 
 #if FM1B_SD
 static void sd_bus_lend(void);     /* sd.c: a card transfer left open on SPI1 ended (an app's write: parked) */
+static void sd_wake(uint32_t lcd_baud);   /* sd.c: a card in SD mode put in SPI mode, before the panel's traffic */
 #endif
 
 static void lcd_sync(void)          /* finish the running transfer (before touching its buffer) */
@@ -184,6 +185,9 @@ static void lcd_init(void)
     uint32_t r, x;
     fm1_lcd_hw_init();
     lcd_spin(2000000u);
+#if FM1B_SD
+    sd_wake(4u);                   /* (4: fm1_lcd_hw_init's clock for the set-up) */
+#endif
     for (r = 0; r < sizeof LCD_SEQ; r += 2u + LCD_SEQ[r + 1u]) {
         if (LCD_SEQ[r] == 0x00u) {                       /* pseudo command: wait */
             lcd_spin(LCD_SEQ[r + 2u] * 25000u);          /* ~1 ms per unit (lcd_spin(3000000) ~ 120 ms) */

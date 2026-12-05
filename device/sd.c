@@ -316,6 +316,23 @@ static void sd_begin(void)
 
 static void sd_end(void) { fm1_sd_close(lcd_baud_run); }   /* (the panel's clock: lcd.c) */
 
+/* Before the panel's first command (lcd.c lcd_init). A card still in SD mode from power-on reads its CMD line, which
+ * is the panel's data line, whatever its CS says, so the panel's traffic reaches it as SD-mode commands; some cards
+ * are then left refusing ACMD41 (0x05) until they lose power (m-bootloader#44). CMD0 with the card selected puts it in
+ * SPI mode, where it hears only what it is selected for. A few ms; with no card, no harm. Then SPI1 at the panel's
+ * set-up clock again (lcd_baud). */
+static void sd_wake(uint32_t lcd_baud) __attribute__((unused));   /* (unused in the SD tests) */
+static void sd_wake(uint32_t lcd_baud)
+{
+    uint32_t i;
+    fm1_sd_open(SD_BAUD_SLOW);
+    for (i = 0; i < 10; i++)
+        fm1_sd_xfer(0xFFu);                /* >= 74 clocks, deselected */
+    for (i = 0; i < 4 && sd_cmd(0, 0) != SD_R1_IDLE; i++)
+        ;
+    fm1_sd_close(lcd_baud);
+}
+
 static int sd_init(void)                   /* the card from power-on (or any state) to ready, at 400 kHz */
 {
     uint8_t r = 0xFFu, o[16];
