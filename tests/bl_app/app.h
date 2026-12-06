@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Charles Vestal */
 /* The backlight test app (tests/run_tests.sh): plat_backlight as an app uses it. Held buttons set the level: FX 2,
- * SEL 4, ENV 8, LFO 12, EDIT 99 (over the top), GLO 0 (dark), SAVE 16. The screen is white, so the emulator's dimming
- * shows. No sound. */
+ * SEL 4, ENV 8, LFO 12, EDIT 99 (over the top), GLO 0 (under the bottom), SAVE 16; HOME blinks it (1 Hz, full and the
+ * lowest); ARP saves the panel table 30 times (an erase each, interrupts off) at the level set. The screen shows the
+ * level, PA2's pin state, text at several sizes, colour bars and a grey ramp (legibility). No sound. */
 #pragma once
 #include <stdint.h>
 #include "plat.h"

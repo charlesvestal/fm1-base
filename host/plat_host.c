@@ -292,7 +292,10 @@ int32_t plat_battery_raw(void) { return 620; }   /* (full: over the third bar's 
 int plat_battery_charging(void) { return 0; }   /* (the host and the emulator: on the cell) */
 #endif
 static uint32_t host_bl = PLAT_BACKLIGHT_FULL;   /* plat_backlight's level (expect backlight) */
-void plat_backlight(uint32_t level) { host_bl = level > PLAT_BACKLIGHT_FULL ? PLAT_BACKLIGHT_FULL : level; }
+void plat_backlight(uint32_t level)
+{
+    host_bl = level > PLAT_BACKLIGHT_FULL ? PLAT_BACKLIGHT_FULL : level < PLAT_BACKLIGHT_MIN ? PLAT_BACKLIGHT_MIN : level;
+}
 uint32_t plat_backlight_level(void) { return host_bl; }
 #ifdef APP_DIM_LEVELS
 static uint32_t dim_ns_app, dim_glow;   /* plat_dim_ns's pulse (0: the glow's); the glow plat_lights last got */

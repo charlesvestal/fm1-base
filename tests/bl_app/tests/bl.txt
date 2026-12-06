@@ -3,9 +3,10 @@
 wait 300
 # full until the app sets a level
 expect backlight 16
+# under the bottom: the lowest, 4 (a lower level latches the FM-1's backlight off)
 tap FX
 wait 100
-expect backlight 2
+expect backlight 4
 tap SEL
 wait 100
 expect backlight 4
@@ -21,7 +22,7 @@ wait 100
 expect backlight 16
 tap GLO
 wait 100
-expect backlight 0
+expect backlight 4
 tap SAVE
 wait 100
 expect backlight 16

@@ -7,3 +7,4 @@ usb_product = "BLTEST FM-1"
 o2 = []
 words = "words.tsv"
 licence = "MPL-2.0"
+vendored = ["pa2.h"]            # the PA2 read for the screen (a register read: the check leaves it)
