@@ -419,7 +419,8 @@ run stack-c1 sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 
     $OUT/stack_c1_test"
 run host-dbgstats sh -c "mkdir -p $OUT/dbgstats && $H/template_host tests/dbgstats.txt $OUT/dbgstats && \
     $PY tests/dbgstats_host_test.py $H/template_host $OUT/dbgstats"
-# the companion services (device/companion.c) in the host simulator, through tools/fm1_companion.py: tests/companion_app
+# the companion services (device/companion.c) in the host simulator, through tools/fm1_companion.py: tests/companion_app,
+# and tests/companion_hooks_app for the parameters' optional hooks (APP_PARAM_EPOCH ...)
 run companion "$PY" tests/companion_test.py $OUT/companion
 # the companion page's zip files (web/companion/zip.js: "Back up all" and its restore) under node, read by Python's zipfile too
 if command -v node >/dev/null 2>&1; then

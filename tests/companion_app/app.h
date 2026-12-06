@@ -54,7 +54,13 @@ int app_file_delete(uint32_t i);
 int app_file_busy(void);
 
 #define APP_PARAMS
+#ifdef CPTEST_HOOKS                                   /* (tests/companion_hooks_app: this app with the optional hooks) */
+#define APP_PARAM_MAX 48
+#define APP_PARAM_EPOCH 3                             /* WAVE picks an engine: CUTOFF and X06 .. X39 are its */
+uint32_t app_param_epoch(void);
+#else
 #define APP_PARAM_MAX 8
+#endif
 int app_param(uint32_t i, plat_param_t *p);
 const char *app_param_group(uint32_t g);
 int32_t app_param_get(uint32_t i);

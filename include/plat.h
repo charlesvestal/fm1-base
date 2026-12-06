@@ -1177,5 +1177,7 @@ int app_stats_quiet(void);
  * then, not once a file). plat_file_* (above) keeps a file in the data area for an app that has nowhere else.
  * Its parameters (APP_PARAMS; APP_PARAM_MAX the most, 64 by default): int app_param(i, plat_param_t *p) (parameter i: 0
  * = there, -1 past the last), const char *app_param_group(g) (0 past the last), int32_t app_param_get(i),
- * int32_t app_param_set(i, v) (v within min .. max; -> the value now). Main loop: a value the render reads is shared
+ * int32_t app_param_set(i, v) (v within min .. max; -> the value now). APP_PARAM_EPOCH n (optional): uint32_t
+ * app_param_epoch(void), a new number when the parameters from index n on changed meaning (another engine's): watching
+ * takes them anew, none sent as a change. Main loop: a value the render reads is shared
  * as the app's own UI shares it */

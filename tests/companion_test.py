@@ -22,6 +22,8 @@ INST = C.INST
 
 APP = ROOT / "tests" / "companion_app"
 HOST = APP / "build" / "host" / "cptest_host"
+HOOKS_APP = ROOT / "tests" / "companion_hooks_app"   # (the same app with the parameters' optional hooks)
+HOOKS_HOST = HOOKS_APP / "build" / "host" / "cphooks_host"
 fails = 0
 
 
@@ -31,8 +33,8 @@ def check(what, ok, got=""):
     fails += not ok
 
 
-def serve(out):
-    link = C.ServeLink([str(HOST), "--serve", str(out)])
+def serve(out, host=HOST):
+    link = C.ServeLink([str(host), "--serve", str(out)])
     link.run(300)
     return link, C.Client(link, tries=1)
 
@@ -279,6 +281,38 @@ def test_params(out):
     link.close()
 
 
+def app_cmd(link, *b):
+    """the app's own SysEx cmd b[0] with its bytes (tests/companion_hooks_app: 5 v WAVE, 6 i v parameter i)"""
+    link.send(bytes([0xF0, 0x7D, 0x43, 0x50, *b, 0xF7]))
+
+
+def test_param_epoch(out):
+    """APP_PARAM_EPOCH (tests/companion_hooks_app): WAVE picks an engine, which gives the parameters from CUTOFF on
+    other values (a new epoch). Watched, what changed the table comes as any change and none of the new table's values
+    does; a set from the computer that changed it sends nothing back; and the watch goes on after it"""
+    link, c = serve(out, HOOKS_HOST)
+    ps = c.params()
+    check("hooks app: 40 parameters, X06 .. X39 after the six", [p["id"] for p in ps][5:] == [40, *range(106, 140)],
+          [p["id"] for p in ps])
+    check("watch on", c.watch(True))
+    app_cmd(link, 5, 2)                               # (WAVE 2 from the panel: another engine)
+    link.run(200)
+    notes = c.poll()
+    check("WAVE from the panel: told, and none of the new engine's values", notes == [(20, 2)], notes)
+    check("the new engine's values, as get gives them", c.get([21, 106, 139]) == {21: 70, 106: 46, 139: 59})
+    check("set WAVE from the computer: another engine", c.set(20, 1) == 1 and c.get([21]) == {21: 60})
+    link.run(200)
+    notes = c.poll()
+    check("the computer's own set: nothing comes back, none of the new engine's either", notes == [], notes)
+    app_cmd(link, 6, 39, 5)                           # (X39 from the panel: the table's last)
+    app_cmd(link, 6, 3, 90)                           # (CUTOFF, the epoch's first)
+    link.run(200)
+    notes = c.poll()
+    check("after a new epoch the watch goes on: the panel's changes come", sorted(notes) == [(21, 90), (139, 5)],
+          notes)
+    link.close()
+
+
 def test_watch_script(out):
     """a watch as the device's ring sees it (a script: "usb stall", "usb unplug" / "plug"): changes held once the ring
     is full while the computer does not read, the last value sent once it does (never waiting), a new connection ends
@@ -329,11 +363,17 @@ def main():
     if r.returncode:
         print(r.stdout[-2000:], r.stderr[-2000:])
         return 1
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "build.py"), str(HOOKS_APP), "--host"], capture_output=True,
+                       text=True)
+    if r.returncode:
+        print(r.stdout[-2000:], r.stderr[-2000:])
+        return 1
     test_hello(out)
     test_files(out)
     test_store_files(out)
     test_tool(out)
     test_params(out)
+    test_param_epoch(out)
     test_watch_script(out)
     test_script(out)
     print("companion: " + ("all ok" if not fails else f"{fails} FAILED"))

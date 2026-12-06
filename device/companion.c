@@ -658,6 +658,22 @@ static uint32_t cp_nparams(void)
         i++;
     return i;
 }
+#ifdef APP_PARAM_EPOCH
+/* the app's table changed its meaning past its first APP_PARAM_EPOCH parameters (a new epoch): from there on, the
+ * values are taken as the computer has them (it asks info again), so none of the old table's goes out as the new one's */
+static uint32_t cq_epoch;
+static void cq_epoch_check(void)
+{
+    uint32_t e = app_param_epoch(), i, k;
+    if (e == cq_epoch)
+        return;
+    cq_epoch = e;
+    for (i = APP_PARAM_EPOCH, k = cp_nparams(); i < k && i < APP_PARAM_MAX; i++)
+        cq_val[i] = app_param_get(i);
+}
+#else
+static void cq_epoch_check(void) {}
+#endif
 static int cq_find(uint32_t id, plat_param_t *p)      /* the index of id; -1 none */
 {
     uint32_t i;
@@ -775,6 +791,7 @@ static void cq_set(const uint8_t *b, uint32_t n)     /* u16 id, i32 value -> u16
     v = app_param_set((uint32_t)i, v < p.min ? p.min : v > p.max ? p.max : v);
     if (i < APP_PARAM_MAX)
         cq_val[i] = v;                                /* (the computer's own: not sent back) */
+    cq_epoch_check();                                 /* (a set that changed the table: its own, nothing sent) */
     cq_head(CQ_SET, CP_OK);
     cp_u16(p.id);
     cp_u32((uint32_t)v);
@@ -786,6 +803,9 @@ static void cq_watch(const uint8_t *b, uint32_t n)   /* u8 1 on / 0 off -> u8 on
         if (!cq.on) {                                 /* (on again: the values the computer has are kept) */
             for (i = 0, k = cp_nparams(); i < k && i < APP_PARAM_MAX; i++)
                 cq_val[i] = app_param_get(i);
+#ifdef APP_PARAM_EPOCH
+            cq_epoch = app_param_epoch();
+#endif
             cq.t = plat_ms();
         }
         cq.on = 1;
@@ -835,6 +855,7 @@ static void comp_step(void)
         cq.on = 0;                                    /* (a new connection, or nobody asked for a while) */
         return;
     }
+    cq_epoch_check();                                 /* (every pass: a new table is seen before any look) */
     if (now - cq.t < CQ_EVERY_MS)
         return;
     cq.t = now;
