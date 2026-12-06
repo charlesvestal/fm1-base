@@ -1,0 +1,27 @@
+# The backlight test app in the host simulator (tests/run_tests.sh): tools/build.py tests/bl_app --host, then
+#   tests/bl_app/build/host/bltest_host tests/bl_app/tests/bl.txt tests/bl_app/build/host
+wait 300
+# full until the app sets a level
+expect backlight 16
+tap FX
+wait 100
+expect backlight 2
+tap SEL
+wait 100
+expect backlight 4
+tap ENV
+wait 100
+expect backlight 8
+tap LFO
+wait 100
+expect backlight 12
+# over the top: full
+tap EDIT
+wait 100
+expect backlight 16
+tap GLO
+wait 100
+expect backlight 0
+tap SAVE
+wait 100
+expect backlight 16

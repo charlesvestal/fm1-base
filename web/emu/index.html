@@ -611,6 +611,10 @@ async function switchOn() {
         else if (m.type === "frame") {
           if (m.fb) drawScreen(m.fb);
           drawLights(m.buttons, m.keys, m.dimButtons, m.dimKeys);
+          if (m.backlight !== undefined) {           // plat_backlight: the screen as dim as the FM-1's (0 .. 16)
+            const f = m.backlight >= 16 ? "" : `brightness(${(m.backlight / 16).toFixed(3)})`;
+            if (screenEl.style.filter !== f) screenEl.style.filter = f;
+          }
           if (m.dimOp !== undefined) document.documentElement.style.setProperty("--dimop", m.dimOp);   // APP_DIM_LEVELS
           if (m.said) onSaid(m.said);
           window.emuLast = m;

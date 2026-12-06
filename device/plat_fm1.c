@@ -5,6 +5,29 @@
 
 uint32_t plat_ms(void) { return fm1_ms; }
 
+/* The backlight's brightness (plat_backlight): PA2 switched by the 10 kHz TIMER5 tick (bl_tick, main_fm1.c), lit on
+ * `level` of every 16 ticks. The ticks are taken in bit-reversed order (0 8 4 12 2 10 ...), so the lit ticks are spread
+ * as evenly as can be: at level 8 the light flips every tick (5 kHz), at level 4 every other one. Full current while
+ * lit, so the colour does not shift. PA2 is written only when it changes (never at full), in the tick, so no other
+ * write of port A races with it; the panel's own init (fm1_lcd_hw_init) lights it, and bl_lit follows that. */
+static volatile uint8_t bl_level = PLAT_BACKLIGHT_FULL, bl_lit = 1;
+static uint8_t bl_ph;
+static const uint8_t bl_rev[16] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
+
+void plat_backlight(uint32_t level) { bl_level = (uint8_t)(level > PLAT_BACKLIGHT_FULL ? PLAT_BACKLIGHT_FULL : level); }
+uint32_t plat_backlight_level(void) { return bl_level; }
+
+static inline void bl_tick(void)                    /* TIMER5's ISR, every tick */
+{
+    uint32_t lv = bl_level, want;
+    bl_ph = (uint8_t)((bl_ph + 1u) & 15u);
+    want = bl_rev[bl_ph] < lv;
+    if (want != bl_lit) {
+        fm1_lcd_backlight(want);
+        bl_lit = (uint8_t)want;
+    }
+}
+
 /* remote control over USB-MIDI (main_fm1.c remote_frame, tools/fm1_remote.py): buttons and keys held, turns and
  * MASTER, added to the panel's own, so a program can drive the app as a player would */
 static struct {

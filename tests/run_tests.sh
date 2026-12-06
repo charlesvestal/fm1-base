@@ -349,6 +349,9 @@ run sysex-app sh -c "$PY tools/build.py tests/sysex_app --host && \
 # the dim lights at any brightness (APP_DIM_LEVELS, plat_dim_ns) in the host simulator: tests/dim_app
 run dim-app sh -c "$PY tools/build.py tests/dim_app --host && \
     tests/dim_app/build/host/dimtest_host tests/dim_app/tests/dim.txt tests/dim_app/build/host"
+# the backlight's level (plat_backlight) in the host simulator: tests/bl_app
+run bl-app sh -c "$PY tools/build.py tests/bl_app --host && \
+    tests/bl_app/build/host/bltest_host tests/bl_app/tests/bl.txt tests/bl_app/build/host"
 # the browser emulator (tools/build.py --web, emcc): the template's worklet and app.wasm under node (boot, screen, a
 # key, MIDI in and out); its optional parts' build (fm1.toml emu); then each part's own test, tests/emu_NAME_test.mjs,
 # which builds what it needs (the template is left built as it is: resample, the part on without asking)

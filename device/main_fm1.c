@@ -258,6 +258,7 @@ void fm1_timer5_irq(void)
 #endif
         t5_prev = now;
     }
+    bl_tick();                                      /* the backlight's brightness (plat_fm1.c plat_backlight) */
     fm1b_dbg.timer_irqs++;
     if (fm1b_dbg.in_audio)
         fm1b_dbg.nested++;
@@ -1224,6 +1225,7 @@ static void fm1_fault(const fm1_crash_t *c)
     app_fault(c);                                   /* the app's first (its second core: given up, or this is it) */
 #endif
     fm1_audio_stop();
+    fm1_lcd_backlight(1);                           /* full: the tick that dims it has stopped, perhaps with it dark */
     lcd_fill(0, 0, 240, 240, RGB(160, 0, 0));
     sys_box(0, 8, 240, SYS_S, APP_NAME " CRASH", C_WHITE, 1);
     hexs(b, c->vec);

@@ -291,6 +291,9 @@ int32_t plat_battery_raw(void) { return 620; }   /* (full: over the third bar's 
 #ifdef APP_BATTERY_RAW
 int plat_battery_charging(void) { return 0; }   /* (the host and the emulator: on the cell) */
 #endif
+static uint32_t host_bl = PLAT_BACKLIGHT_FULL;   /* plat_backlight's level (expect backlight) */
+void plat_backlight(uint32_t level) { host_bl = level > PLAT_BACKLIGHT_FULL ? PLAT_BACKLIGHT_FULL : level; }
+uint32_t plat_backlight_level(void) { return host_bl; }
 #ifdef APP_DIM_LEVELS
 static uint32_t dim_ns_app, dim_glow;   /* plat_dim_ns's pulse (0: the glow's); the glow plat_lights last got */
 void plat_dim_ns(uint32_t ns)           /* clamped as the FM-1's scan takes it: 500 .. 4,000 */
@@ -2833,6 +2836,8 @@ static int expect(const char *what, const char *val)
     else if (!strcmp(what, "battery_raw"))          /* plat_battery_raw: the battery's reading (the host's: full) */
         got = (int)plat_battery_raw();
 #endif
+    else if (!strcmp(what, "backlight"))            /* plat_backlight's level, 0 .. 16 */
+        got = (int)host_bl;
 #ifdef APP_DIM_LEVELS
     else if (!strcmp(what, "dim_ns"))               /* the dim pulse (plat_dim_ns, else the glow's), ns */
         got = (int)dim_pulse();
