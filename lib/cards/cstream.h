@@ -109,6 +109,9 @@ typedef struct {
     char name[12];
     char path[CS_PATH];                  /* from the card's root, 0-terminated */
 } cs_ent_t;
+/* (the render) a voice's stream of entry e started at frame a with no start in flash for it: noted, and the slice starts
+ * the notes hit are written first (cstore.c cse_tick) */
+void cse_miss(const cs_ent_t *e, uint32_t a);
 static inline const int16_t *cs_ent_head(const cs_ent_t *e) { return (const int16_t *)(const void *)((const uint8_t *)e + CS_ENT_HEAD); }
 /* a card sample's copies at half (0) and a quarter (1) of its rate in the flash cache (cstore.c; docs/card/MIPS.md):
  * each one's file on the card (src) and its start, head_n frames of ch int16 at byte off of the entry, so a note played

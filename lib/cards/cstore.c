@@ -44,6 +44,26 @@ static uint32_t cse_nsec;                        /* their sectors */
 static uint8_t cse_live[(CSE_MAXSEC + 7) / 8];   /* the sectors live entries hold */
 static const cs_ent_t *cse_slot[CS_NSLOT];
 static const cs_chunks_t *csc_slot[CS_NSLOT];   /* each number's slice starts (for its entry: hseq) */
+/* the hits with no start in flash (cse_miss, the render's): a ring the main loop drains into the hot list, the starts
+ * the notes of one slot hit (the last slot missed), written first and alone while samples play, a short entry the voices
+ * use at once; the whole set after it, the short one live until then (csc_hot: slots whose entry is such a one) */
+#define CSE_NMISS 16u
+static const cs_ent_t *volatile miss_e[CSE_NMISS];
+static volatile uint32_t miss_a[CSE_NMISS];
+static volatile uint32_t miss_w;
+static uint32_t miss_r;
+void cse_miss(const cs_ent_t *e, uint32_t a)
+{
+    const uint32_t i = miss_w % CSE_NMISS;
+    miss_a[i] = a;
+    miss_e[i] = e;
+    miss_w = miss_w + 1u;
+}
+static int16_t hot_j = -1;
+static uint8_t hot_n, hot_done;                  /* (the starts hit, and of them those in its hot entry) */
+static uint32_t hot_a[CSE_NMISS], hot_t;         /* (hot_t: when the last new one was hit) */
+static uint32_t csc_hot;                         /* (bit j: slot j's entry holds only the hot starts) */
+static uint8_t csc_job_hot, csc_keep;           /* (the job being written: a hot one; csc_write: the old entry kept) */
 const cs_mips_t *cse_mips_of[CS_NSLOT];         /* each number's copies at lower rates (for its entry: hseq), set
                                                  * under plat_lock: the render's to read */
 #define csm_slot(j) (cse_mips_of[j])
@@ -132,6 +152,7 @@ static void csc_drop(int j)
     if (csc_job_slot() == j)
         csc_abort();
     const cs_chunks_t *c = csc_slot[j];
+    csc_hot &= ~(1u << j);
     if (!c)
         return;
     csc_slot[j] = 0;
@@ -352,6 +373,18 @@ static int alloc(int n)
         if (j == n)
             return k;
         k += j;
+    }
+    return -1;
+}
+/* ... the last such run (a short entry kept out of the way of the longer ones to come) */
+static int alloc_top(int n)
+{
+    for (int k = (int)cse_nsec - n; k >= 0; k--) {
+        int j = 0;
+        while (j < n && !live_get(k + j) && sec_win(k + j) == sec_win(k))
+            j++;
+        if (j == n)
+            return k;
     }
     return -1;
 }
@@ -729,6 +762,11 @@ static int csc_wants(int j, csc_want_t *w, uint32_t ms)
  * so the keys and the screen never wait on it (13 sectors at once held the main loop up for about a second, the user
  * turning the sample knob, 2026-12-06). 0 (begun, or dropped) or CSE_E_FULL */
 static struct { int16_t j; uint8_t q, i; int16_t k; uint32_t b0; } cj = {-1, 0, 0, 0, 0};
+/* (diagnostics: the last slice starts written, plat_cycles at 24 MHz: wall time from begun to done, passes that took a
+ * step, passes waiting for the streams' lead, and the cycles spent opening the file, packing, writing, erasing) */
+uint32_t plat_cycles(void);
+static struct { uint32_t t0, wall, steps, waits, c_open, c_pack, c_flash, c_erase; } cprof;
+void csc_prof(uint32_t *o) { memcpy(o, &cprof, sizeof cprof); }
 /* a slice start of n frames as kept: packed (cs_pk_bytes, card.c cs_pk_sector: a DD4 file's blocks from the slice's
  * own, any other's encoded), 3.5 times the frames of 16-bit stereo in the same room (2026-12-06: 20 ms each of 32
  * slices did not cover the card's slow reads, up to 50 ms on the user's card) */
@@ -753,9 +791,21 @@ static int csc_write(int j, const csc_want_t *w, int n, unsigned how)
         bytes += (csc_bytes(s, w[i].nf) + 3u) & ~3u;
     }
     const uint32_t nsec = (CS_ENT_HEAD + bytes + CSE_SEC - 1u) / CSE_SEC;
-    csc_drop(j);                                 /* (the old ones first: room, and no voice reads them meanwhile) */
-    if ((k = alloc((int)nsec)) < 0)
-        return CSE_E_FULL;
+    if (csc_job_slot() == j)
+        csc_abort();
+    k = csc_keep && csc_slot[j] ? (csc_job_hot ? alloc_top((int)nsec) : alloc((int)nsec)) : -1;
+                                                 /* (the old ones kept live while these are written, when there is room
+                                                  * for both: the hits go on from them) */
+    if (k < 0 && csc_keep && csc_slot[j] && cs_busy())
+        return CSE_E_FULL;                       /* (no room beside them while samples play: they stay, the hits on
+                                                  * them; the rest after the stop) */
+    if (k < 0 && csc_job_hot && !csc_slot[j])
+        k = alloc_top((int)nsec);
+    if (k < 0) {
+        csc_drop(j);                             /* (else the old ones first: room, and no voice reads them meanwhile) */
+        if ((k = alloc((int)nsec)) < 0)
+            return CSE_E_FULL;
+    }
     hp->slot = (uint8_t)j;
     hp->nsec = (uint8_t)nsec;
     hp->n = (uint8_t)n;
@@ -764,6 +814,8 @@ static int csc_write(int j, const csc_want_t *w, int n, unsigned how)
     live_set(k, (int)nsec, 1);                   /* (taken: no other entry is given them meanwhile; a restart finds no
                                                   * entry in them, and they are free again) */
     streams_off(k, (int)nsec);
+    memset(&cprof, 0, sizeof cprof);
+    cprof.t0 = plat_cycles();
     cj.j = (int16_t)j;
     cj.k = (int16_t)k;
     cj.q = cj.i = 0;
@@ -771,8 +823,17 @@ static int csc_write(int j, const csc_want_t *w, int n, unsigned how)
     return 0;
 }
 static int csc_job_slot(void) { return cj.j; }
+static FIL csc_f;                                /* (the job's file, open from its first copy step to its end) */
+static uint8_t csc_f_open;
+static void csc_close(void)
+{
+    if (csc_f_open)
+        f_close(&csc_f);
+    csc_f_open = 0;
+}
 static void csc_abort(void)                      /* the slice starts being written given up: their sectors free */
 {
+    csc_close();
     if (cj.j < 0)
         return;
     live_set(cj.k, cse_stage.c.nsec, 0);
@@ -800,21 +861,30 @@ static void csc_step(void)
      * a sample taken during play gets its slice starts within a few seconds, not after the next stop (every hit on its
      * slices from the card meanwhile, dry, 2026-12-07) */
     const int busy = cs_busy();
-    if (busy && (!CS_BG || !csc_room(cj.q < hp->nsec)))
+    if (busy && (!CS_BG || !csc_room(cj.q < hp->nsec))) {
+        cprof.waits++;
         return;
+    }
+    cprof.steps++;
     const int k = cj.k;
     int rc = 0;
     if (cj.q < hp->nsec) {
+        const uint32_t c0 = plat_cycles();
         if (plat_data_erase(sec_off(k + cj.q)))
             rc = CSE_E_FLASH;
+        cprof.c_erase += plat_cycles() - c0;
         cj.q++;
     } else if (cj.i < hp->n) {
         static cs_src_t o;
         const cs_src_t *s = &e->src;
         uint8_t buf[256] __attribute__((aligned(4)));
-        FIL f;
+        FIL *const f = &csc_f;
         uint32_t budget = busy ? 1u : 2048u;   /* (one sector a pass while samples play) */
-        if ((rc = cs_open(e->path, &o, &f)) == 0) {
+        uint32_t c0 = plat_cycles();
+        if (!csc_f_open && (rc = cs_open(e->path, &o, f)) == 0)
+            csc_f_open = 1;
+        cprof.c_open += plat_cycles() - c0;
+        if (rc == 0) {
             while (rc == 0 && budget && cj.i < hp->n) {
                 const cs_chunk_t *ch = &hp->c[cj.i];
                 const uint32_t cb = csc_bytes(s, ch->nf);
@@ -824,13 +894,17 @@ static void csc_step(void)
                                nf = ch->nf - f1 < fps ? ch->nf - f1 : fps;
                 uint8_t *const sec = cs_work + 2048;
                 const uint32_t nb = cb - cj.b0 < 512u ? cb - cj.b0 : 512u;
-                if ((rc = cs_pk_sector(&f, &o, ch->f0 + f1, nf, cs_work, sec)) != 0)
+                c0 = plat_cycles();
+                if ((rc = cs_pk_sector(f, &o, ch->f0 + f1, nf, cs_work, sec)) != 0)
                     break;
+                const uint32_t c1 = plat_cycles();
+                cprof.c_pack += c1 - c0;
                 for (uint32_t b = 0; rc == 0 && b < nb; b += 256u) {
                     const uint32_t m = nb - b < 256u ? nb - b : 256u;
                     memcpy(buf, sec + b, m);
                     rc = put_flash(at + b, buf, m);
                 }
+                cprof.c_flash += plat_cycles() - c1;
                 if (rc)
                     break;
                 budget = budget > 1024u ? budget - 1024u : 0u;   /* (two sectors a pass: packing takes time) */
@@ -840,7 +914,8 @@ static void csc_step(void)
                     cj.i++;
                 }
             }
-            f_close(&f);
+            csc_close();                         /* (not kept open between passes: a take's open of another
+                                                  * file failed meanwhile, the simulator's bg.xy, 2026-12-07) */
         }
     } else {
         hp->seq = cse_seq++;
@@ -856,10 +931,22 @@ static void csc_step(void)
             rc = CSE_E_FLASH;
         if (!rc) {
             const int j = cj.j;
+            const cs_chunks_t *old = csc_slot[j];
             cj.j = -1;                           /* (done: its sectors stay taken) */
             csc_slot[j] = c;
             app_card_slot(j);
+            if (old && old != c)                 /* (the entry kept live while this one was written: its sectors free,
+                                                  * not erased until taken again) */
+                kill((const cs_ent_t *)(const void *)old, ent_sec((const cs_ent_t *)(const void *)old));
+            if (csc_job_hot)
+                csc_hot |= 1u << j;
+            else {
+                csc_hot &= ~(1u << j);
+                if (j == hot_j)
+                    hot_j = -1;
+            }
             csc_rc = 0;
+            cprof.wall = plat_cycles() - cprof.t0;
             return;
         }
     }
@@ -1207,9 +1294,60 @@ void cse_tick(void)
     }
     csc_step();                                  /* (the slice starts being written: a step a pass) */
     csm_tick();                                  /* (the copies at lower rates: every pass) */
+    while (miss_r != miss_w) {                   /* (the render's misses: the hot list, one slot's at a time) */
+        const uint32_t i = miss_r++ % CSE_NMISS, a = miss_a[i];
+        const cs_ent_t *const e = miss_e[i];
+        int j = 0;
+        while (j < CS_NSLOT && cse_slot[j] != e)
+            j++;
+        if (j == CS_NSLOT)
+            continue;
+        if (j != hot_j) {                        /* (another slot's: taken up once the last one's are all written, or
+                                                  * it has gone quiet) */
+            if (hot_j >= 0 && now - hot_t < 4000u && cse_slot[hot_j] && (!csc_slot[hot_j] || ((csc_hot >> hot_j) & 1u)))
+                continue;
+            hot_j = (int16_t)j;
+            hot_n = hot_done = 0;
+        }
+        int q = 0;
+        while (q < hot_n && hot_a[q] != a)
+            q++;
+        if (q == hot_n && hot_n < CSE_NMISS) {
+            hot_a[hot_n++] = a;
+            hot_t = now;
+        }
+    }
     if (now - last < 250u || plat_sd_state() != 1 || cj.j >= 0)
         return;
     last = now;
+    for (int j = 0; j < CS_NSLOT; j++)          /* (a slot's starts for the file it held before: no voice reads them,
+                                                  * cse_chunks; gone, so the new file is seen to have none) */
+        if (csc_slot[j] && (!cse_slot[j] || csc_slot[j]->hseq != cse_slot[j]->seq))
+            csc_drop(j);
+    if (CS_BG && hot_j >= 0 && hot_n > hot_done && cs_busy() && now - hot_t >= 150u) {
+        /* the starts the notes hit, first (a slot with none kept yet, or only such): a short entry, the voices on it as
+         * soon as it is written, the last one live meanwhile; written again as new ones are hit, and the whole set once
+         * none has been for a while (below) */
+        const int j = hot_j;
+        if (cse_slot[j] && BIT(cse_here, j) && (!csc_slot[j] || ((csc_hot >> j) & 1u))) {
+            int n = csc_wants(j, w, CSE_SLICE_MIN_MS), m = 0;
+            for (int i = 0; i < n; i++)
+                for (int q = 0; q < hot_n; q++)
+                    if (w[i].f0 == hot_a[q]) {
+                        w[m++] = w[i];
+                        break;
+                    }
+            hot_done = hot_n;
+            if (m) {
+                csc_keep = 1;
+                csc_job_hot = 1;
+                csc_rc = csc_write(j, w, m, CSE_SLICE_MIN_MS | CSC_PART);
+                csc_keep = 0;
+                return;
+            }
+        } else
+            hot_j = -1;
+    }
     for (int j = 0; j < CS_NSLOT; j++)          /* (slice starts no track wants now freed first: their room for the
                                                   * ones wanted; a sample picked over another kept the old one's until
                                                   * after its own were written short, 2026-12-07) */
@@ -1220,7 +1358,15 @@ void cse_tick(void)
             continue;
         const unsigned ms = csc_slot[j] ? csc_slot[j]->rsv & ~CSC_PART : 0u;
         int n;
-        if (ms) {                                /* (the length it was written at) */
+        if (CS_BG && !csc_slot[j] && cs_busy())
+            continue;                            /* (while samples play, a sample with none waits for its first hits:
+                                                  * the starts they hit written first, above, the whole set after) */
+        if (((csc_hot >> j) & 1u) && j == hot_j && cs_busy() && (now - hot_t < 2500u || hot_n > hot_done))
+            continue;                            /* (new starts still being hit: the whole set once a bar or so brings
+                                                  * none) */
+        if ((csc_hot >> j) & 1u)                 /* (only the starts hit first: the whole set next, while it plays) */
+            n = 0;
+        else if (ms) {                           /* (the length it was written at) */
             n = csc_wants(j, w, ms);
             if (csc_same(j, w, n)) {
                 /* written short or partly when the flash was full: made longer (or whole) once there is room again.
@@ -1259,15 +1405,18 @@ void cse_tick(void)
              * every hit (16 ms starts: 3-12 ms of silence each, 2026-12-07). Fewer starts kept whole rather than all of
              * them too short to help */
             static const uint8_t MS[] = {CSE_SLICE_MS, 70, 60, 50, CSE_SLICE_MIN_MS};
+            csc_job_hot = 0;
+            csc_keep = (csc_hot >> j) & 1u;      /* (a hot entry kept live while the whole set is written) */
             for (unsigned k = 0; k < sizeof MS; k++) {
                 n = csc_wants(j, w, MS[k]);
                 if ((csc_rc = csc_write(j, w, n, MS[k])) != CSE_E_FULL)
                     break;
             }
-            while (csc_rc == CSE_E_FULL && n > 1) {
+            while (csc_rc == CSE_E_FULL && n > 1 && !(csc_keep && cs_busy())) {
                 n = n * 3 / 4;
                 csc_rc = csc_write(j, w, n, CSE_SLICE_MIN_MS | CSC_PART);
             }
+            csc_keep = 0;
             csc_tried[j] = (uint32_t)cse_free_sectors() + 1u;
             cse_which = which = -1;
         }
@@ -1283,4 +1432,8 @@ void cse_jobs(int32_t *o)
     o[1] = cj.j;
     o[2] = csm_job;
     o[3] = cse_which;
+    o[4] = (int32_t)miss_w;
+    o[5] = (int32_t)miss_r;
+    o[6] = hot_j;
+    o[7] = hot_n;
 }
