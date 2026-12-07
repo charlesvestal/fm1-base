@@ -135,6 +135,10 @@ static uint32_t flash_held;               /* erases that held the sound for the 
  * spell of over ~0.5 ms latches the FM-1's backlight driver off until a power-off; plat_fm1.c plat_backlight) */
 #define FM1_FLASH_ENTER() fm1_lcd_backlight(1)
 #endif
+#if FM1B_ERASE_SLICED
+static void erase_gap(void);                     /* (between an erase's windows: plat_erase_gap's) */
+#define FLS_GAP_HOOK() erase_gap()
+#endif
 #include "fm1_flash.h"
 #include "fm1_xip.h"
 #include "fm1_perf.h"
@@ -311,6 +315,24 @@ static uint8_t flash_uid[16];     /* the flash's factory unique ID (plat_chip_ui
 static void audio_silence(void);
 #if FM1B_ERASE_SLICED
 static int data_erase(uint32_t off);   /* (main_fm1.c) */
+#endif
+#if FM1B_ERASE_SLICED
+static void (*erase_gap_fn)(void);
+static uint32_t erase_gap_t;
+void plat_erase_gap(void (*fn)(void)) { erase_gap_fn = fn; }
+static void erase_gap(void)
+{
+    static uint8_t in;
+    const uint32_t now = fm1_ticks();
+    if (!erase_gap_fn || in || now - erase_gap_t < 4000u * FM1_TICKS_PER_US)
+        return;
+    in = 1;
+    erase_gap_fn();
+    erase_gap_t = fm1_ticks();
+    in = 0;
+}
+#else
+void plat_erase_gap(void (*fn)(void)) { (void)fn; }
 #endif
 static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off windows: audio keeps up */
 {

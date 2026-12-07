@@ -1153,9 +1153,23 @@ static void csm_tick(void)
                                                   * file itself) */
         return;
     const int quiet = !cs_busy();
-    if (!quiet && (csm_done || !csm_room()))     /* (a job begun or stepped while samples play only with the streams
-                                                  * ahead; what writes the flash waits for quiet) */
+    if (!quiet) {                                /* (not while samples play or may: a step writes the card, and a write
+                                                  * holds the card's reads up for tens of ms, the streams dry in mid
+                                                  * note at every step, 2026-12-07) */
+        if (csm_job >= 0 && !csm_done) {         /* (one begun: given up, its files closed, begun again at the stop. A
+                                                  * file left open meanwhile broke the takes, the simulator's bg.xy) */
+            if (csm_job & CSM_PACK) {
+                cs_pack_abort();
+                f_unlink(csm_p[1]);
+            }
+#if CS_LOWER_RATES
+            else
+                cs_mip_abort();
+#endif
+            csm_job = -1;
+        }
         return;
+    }
     if (csm_job >= 0 && (csm_job & CSM_PACK)) {  /* (the packed copy, written as .CS_, renamed once whole) */
         const int j = csm_job & ~CSM_PACK;
         const cs_ent_t *e = cse_slot[j];
@@ -1317,10 +1331,10 @@ void cse_tick(void)
             hot_t = now;
         }
     }
-    if (CS_BG && cj.j >= 0 && cj.j == hot_j && !csc_job_hot && hot_n > hot_done && cs_busy())
-        csc_abort();                             /* (a new start hit while the whole set is being written: that one
-                                                  * first, in the short entry, the whole set again after; else it ran
-                                                  * dry at every hit until the end, 18 s on the FM-1, 2026-12-07) */
+    if (CS_BG && cj.j >= 0 && !csc_job_hot && cs_busy())
+        csc_abort();                             /* (while samples play, only the starts the notes hit are written: a
+                                                  * whole set's reads held the streams up, dry at most hits for the
+                                                  * 7 to 18 s it took on a long file, 2026-12-07; written at the stop) */
     if (now - last < 250u || plat_sd_state() != 1 || cj.j >= 0)
         return;
     last = now;
@@ -1357,17 +1371,14 @@ void cse_tick(void)
                                                   * after its own were written short, 2026-12-07) */
         if (csc_slot[j] && cse_slot[j] && !slot_sounds(j) && csc_wants(j, w, CSE_SLICE_MIN_MS) == 0)
             csc_drop(j);
+    if (CS_BG && cs_busy())
+        return;                                  /* (while samples play: the starts the notes hit only, above; the
+                                                  * whole sets at the stop) */
     for (int j = 0; j < CS_NSLOT; j++) {
         if (!cse_slot[j] || !BIT(cse_here, j))
             continue;
         const unsigned ms = csc_slot[j] ? csc_slot[j]->rsv & ~CSC_PART : 0u;
         int n;
-        if (CS_BG && !csc_slot[j] && cs_busy())
-            continue;                            /* (while samples play, a sample with none waits for its first hits:
-                                                  * the starts they hit written first, above, the whole set after) */
-        if (((csc_hot >> j) & 1u) && j == hot_j && cs_busy() && (now - hot_t < 4500u || hot_n > hot_done))
-            continue;                            /* (new starts still being hit: the whole set once two bars or so
-                                                  * bring none) */
         if ((csc_hot >> j) & 1u)                 /* (only the starts hit first: the whole set next, while it plays) */
             n = 0;
         else if (ms) {                           /* (the length it was written at) */

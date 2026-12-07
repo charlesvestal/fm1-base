@@ -1213,6 +1213,7 @@ int plat_boot_read(uint32_t off, void *dst, uint32_t n)   /* (no boot area on th
     return -1;
 }
 uint32_t plat_flash_held(void) { return 0; }   /* (no erase holds anything here) */
+void plat_erase_gap(void (*fn)(void)) { (void)fn; }   /* (an erase here takes no time) */
 static void host_stall_erase(void);
 int plat_data_erase(uint32_t off)
 {

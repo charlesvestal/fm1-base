@@ -484,11 +484,15 @@ static int pos_of(clib_rec_t *r)
             return (int)hi;
     return (int)(lo < clib_n ? lo : clib_n - 1u);
 }
+static int16_t clib_pend_k, clib_pend_i;       /* (the take in the background: below) */
 int clib_pos(int j)
 {
     clib_rec_t *r = CLIB_R;
     if (j < 0 || j >= CS_NTAB || !clib_n)
         return -1;
+    if (j == clib_pend_k && clib_pend_i >= 0 && (uint32_t)clib_pend_i < clib_n)
+        return clib_pend_i;                      /* (its file still loading: the table names the one before; the knob
+                                                  * turned again went on from that, 2026-12-07) */
     if (clib_at[j] >= 0 && (uint32_t)clib_at[j] < clib_n)
         return clib_at[j];
     tab(CLIB_CUR, j, r, 0);
