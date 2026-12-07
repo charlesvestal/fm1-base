@@ -203,11 +203,13 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
             fb[j * 240u + i] = sc;
 }
 static uint32_t blits;
+static void host_sd_lend(void);
 static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px)
 {
     uint32_t i, j;
     blits++;
     lcd_changes++;
+    host_sd_lend();
     for (j = 0; j < h; j++)
         for (i = 0; i < w; i++)
             if (x + i < 240u && y + j < 240u)
@@ -1867,6 +1869,13 @@ void plat_sd_info(plat_sd_info_t *i)
 static uint8_t host_sda;                        /* 1 a read, 2 a write */
 static uint32_t host_sda_next, host_sda_end;
 int plat_sd_close(void) { host_sda = 0; return 0; }
+/* FM1B_HOST_SD_LEND=1: the screen ends an app's read stream as the device's does (sd.c sd_bus_lend), each blit */
+static void host_sd_lend(void)
+{
+    static int on = -1;
+    if (host_sda == 1 && host_env_n("FM1B_HOST_SD_LEND", &on) > 0)
+        host_sda = 0;
+}
 #if FM1B_SD_AHEAD
 void plat_sd_ahead(uint32_t *c) { c[0] = c[1] = c[2] = c[3] = 0; }   /* (no interrupt here: nothing read ahead) */
 #endif
