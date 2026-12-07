@@ -646,6 +646,9 @@ uint32_t plat_flash_held(void);           /* erases since boot that held the sou
  * not wait out the whole erase, such as the card streams' reads (an erase holds the main loop 40 to 90 ms while the
  * render plays). It must not touch the flash. 0: none */
 void plat_erase_gap(void (*fn)(void));
+/* (card_files) a count of the card's files changed over USB (written, deleted, renamed, a folder made): a change means
+ * the app's view of the card (its lists, which files are there) may be out of date; look again once it rests */
+uint32_t plat_card_files_changed(void);
 int plat_data_write(uint32_t off, const void *src, uint32_t n);   /* src in RAM; 0 = done */
 /* plat_data_write programs, as NOR flash does: each byte becomes what it was AND what is written (bits go from 1 to
  * 0 only, and only an erase sets them again). So it writes into erased flash, and it may also clear bits in place, in

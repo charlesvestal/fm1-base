@@ -212,6 +212,8 @@ static int cf_mkdirs(char *p)                         /* each folder along p (p 
         }
 }
 /* the request cmd with its body: the answer's length in cf_out, 0 when cmd is not one of these */
+static uint32_t cf_changes;                          /* (plat_card_files_changed) */
+uint32_t plat_card_files_changed(void) { return cf_changes; }
 static uint32_t cf_cmd(uint32_t cmd, const uint8_t *b, uint32_t n)
 {
     const char *p, *q;
@@ -220,6 +222,8 @@ static uint32_t cf_cmd(uint32_t cmd, const uint8_t *b, uint32_t n)
         return 0;
     if (plat_sd_state() != 1)
         return cf_out[0] = CF_E_CARD, 1u;
+    if (cmd >= CF_WRITE)                              /* (a write, delete, rename or new folder: the app may look again) */
+        cf_changes++;
     switch (cmd) {
     case CF_LIST: return cf_list(b, n);
     case CF_STAT: return cf_stat(b, n);
