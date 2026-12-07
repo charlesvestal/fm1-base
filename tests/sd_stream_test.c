@@ -267,7 +267,8 @@ static void writes(void)
             bad += sdm.img[(size_t)(9000 + i) * 512 + k] != (uint8_t)(i * 3 + k);
     CHECK(bad == 0);
 
-    printf("sd stream: the LCD between blocks: the write kept open, the card never busy under it\n");
+    printf("sd stream: the LCD between blocks: the write %s, the card never busy under it\n",
+           FM1B_SD_PARK ? "kept open" : "ended and opened again");
     c25 = sdm.count[25];
     c13 = sdm.count[13];
     CHECK(plat_sd_write_open(10000) == 0);
@@ -281,7 +282,10 @@ static void writes(void)
         }
     }
     CHECK(plat_sd_close() == 0);
-    CHECK(sdm.count[25] - c25 == 1 && sdm.count[13] - c13 == 1);   /* one stream, its status at the end */
+    if (FM1B_SD_PARK)
+        CHECK(sdm.count[25] - c25 == 1 && sdm.count[13] - c13 == 1);   /* one stream, its status at the end */
+    else
+        CHECK(sdm.count[25] - c25 == 10);         /* (a stream before the first lend and after each of the next nine: the tenth ends the last block) */
     CHECK(sdm.lcd_overlap == 0 && busy_lent == 0);
     for (i = bad = 0; i < 30; i++)
         for (k = 0; k < 512; k++)

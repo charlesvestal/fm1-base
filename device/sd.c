@@ -839,6 +839,16 @@ static void sd_unpark(void)                /* a parked write's session again (th
     fm1_sd_select(1);
 }
 
+/* An app's write is ended when the LCD borrows the bus, as a read is (stop token, busy waited for); the next
+ * plat_sd_write_next opens another at sds.wnext. Parking it instead (CS let go with the CMD25 still open, the session
+ * taken up again after the LCD's transfer) saves a stop and a CMD25 a redraw, but an m-card's card took it as the
+ * end of the transaction: its next block refused, every open after refused until a new start (fm1-base#109, by
+ * jvitkauskas). SPI mode holds CS for the whole transaction, busy aside. FM1B_SD_PARK 1 parks, for a card known to
+ * take it. */
+#ifndef FM1B_SD_PARK
+#define FM1B_SD_PARK 0
+#endif
+
 static void sd_streams_end(int lend)       /* sd_bus_release (lend 0), sd_bus_lend (1) */
 {
     int w, rc;
@@ -847,7 +857,7 @@ static void sd_streams_end(int lend)       /* sd_bus_release (lend 0), sd_bus_le
             return;
         sd_unpark();
     }
-    if (lend && sds.mode == SDS_WRITE && sda.mode == SDS_WRITE && !sds.dma && !sds.wabort &&
+    if (FM1B_SD_PARK && lend && sds.mode == SDS_WRITE && sda.mode == SDS_WRITE && !sds.dma && !sds.wabort &&
         (!sds.busy || sd_ready(SD_BUSY_MS))) {   /* (a busy card selected between the LCD's transfers would hold its
                                                   * DO, the panel's D/C, low against it) */
         sds.busy = 0;
