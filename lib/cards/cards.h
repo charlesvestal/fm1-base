@@ -71,7 +71,7 @@ static int cse_load(int j, const char *path, int codec);   /* the file at path i
 static void cse_clear(int j);                   /* number j emptied: its start, slice starts and copies freed */
 static void cse_tick(void);                     /* every main loop pass: slice starts, packing, copies */
 static int cse_free_sectors(void);
-static int cse_preparing(int j);                /* number j's packed copy or copies still to come */
+static int cse_preparing(int j);                /* number j's packed copy or copies still to come: 1 + percent done, or 0 */
 static const char *cse_path(int j);
 static const cs_ent_t *cse_ent(int j);          /* number j's entry (its start in flash), or 0 */
 static const cs_chunks_t *cse_chunks(int j);    /* its slice starts, or 0 */

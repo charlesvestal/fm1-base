@@ -904,12 +904,31 @@ static int csm_write(int j)
 }
 
 #endif
-/* (main loop, every pass) the long slots' copies made, one slot at a time, a step (2 KB of the file) a pass, only
- * while no card sample sounds (the bus is the streams'); found on the card already (made before, for this file),
- * only entered */
+/* every stream that plays far enough ahead for a copy's step while it plays: CSM_LEAD seconds ready, not capped by its
+ * ring (a ring too short for it: the copy waits until no card sample sounds), and none waiting for its ring. A step
+ * ends the streams (the card is the file's for it), which open again after it, as after the screen's turn */
+#ifndef CSM_LEAD
+#define CSM_LEAD 0.05f
+#endif
+static int csm_room(void)
+{
+    cs_stream_t *l[32];
+    const int n = cse_nst < 32 ? cse_nst : 32;
+    for (int i = 0; i < n; i++) {
+        if (cse_st[i].src && !cse_st[i].cap)
+            return 0;
+        l[i] = &cse_st[i];
+    }
+    return cs_lead(l, n, 0.0f) >= CSM_LEAD;
+}
+/* (main loop, every pass) the long slots' copies made, one slot at a time, a step (2 KB of the file) a pass; found on
+ * the card already (made before, for this file), only entered. A copy begun goes on while card samples play, a step
+ * whenever every stream is far enough ahead (csm_room), each step shorter; beginning one (its file's room taken on the
+ * card) and finishing it (its start written to the flash, the slot switched to it) wait until no card sample sounds */
 static void csm_tick(void)
 {
     int rc;
+    static uint8_t csm_done;                     /* (the job's last step taken while samples played: its end to come) */
     if (plat_sd_state() != 1) {
         if (csm_job >= 0) {
             if (csm_job & CSM_PACK)
@@ -922,7 +941,10 @@ static void csm_tick(void)
         }
         return;
     }
-    if (cs_streaming() || cj.j >= 0)          /* (a slice job shares cse_stage: first) */
+    if (cj.j >= 0)                               /* (a slice job shares cse_stage: first) */
+        return;
+    const int quiet = !cs_streaming();
+    if (!quiet && (csm_job < 0 || csm_done || !csm_room()))
         return;
     if (csm_job >= 0 && (csm_job & CSM_PACK)) {  /* (the packed copy, written as .CS_, renamed once whole) */
         const int j = csm_job & ~CSM_PACK;
@@ -933,11 +955,16 @@ static void csm_tick(void)
             csm_job = -1;
             return;
         }
-        rc = cs_pack_step(e->path, CSP_DD4, (uint8_t *)cs_work, 8u * 24000u);   /* (8 ms a pass: the keys and screen
-                                                                                 * hardly wait; a sector took ~17 ms
-                                                                                 * a pass, two at a time) */
+        rc = csm_done ? 0 : cs_pack_step(e->path, CSP_DD4, (uint8_t *)cs_work, (quiet ? 8u : 4u) * 24000u);
+                                                 /* (8 ms a pass: the keys and screen hardly wait; a sector took
+                                                  * ~17 ms a pass, two at a time; 4 while samples play) */
         if (rc == 1)
             return;
+        if (!rc && !quiet) {                     /* (whole: switched to once no card sample sounds) */
+            csm_done = 1;
+            return;
+        }
+        csm_done = 0;
         csm_job = -1;
         f_unlink(csm_p[0]);
         if (rc || f_rename(csm_p[1], csm_p[0]) != FR_OK || csm_use_packed(j)) {
@@ -954,9 +981,14 @@ static void csm_tick(void)
             csm_job = -1;
             return;
         }
-        rc = cs_mip_step((uint8_t *)cs_work);
+        rc = csm_done ? 0 : cs_mip_step((uint8_t *)cs_work);
         if (rc == 1)
             return;
+        if (!rc && !quiet) {                     /* (whole: entered once no card sample sounds) */
+            csm_done = 1;
+            return;
+        }
+        csm_done = 0;
         if (rc == 0)
             rc = csm_write(csm_job);
         if (rc)
@@ -1012,10 +1044,19 @@ static void csm_tick(void)
         return;
     }
 }
-/* slot j's copies still to come (the page says "Preparing sample") */
+/* slot j's copies still to come (the page says "Preparing 40%"): 1 + the percent done, or 0 none to come. The packed
+ * copy the first half (for a file not packed yet), the copies at lower rates the rest */
 int cse_preparing(int j)
 {
-    return j >= 0 && j < CS_NSLOT && csm_wants(j) && !BIT(csm_fail, j) && plat_sd_state() == 1;
+    if (!(j >= 0 && j < CS_NSLOT && csm_wants(j) && !BIT(csm_fail, j) && plat_sd_state() == 1))
+        return 0;
+    const int packed = cse_slot[j]->src.fmt == CS_DD4;
+    uint32_t pct = packed ? 50u : 0u;
+    if (csm_job >= 0 && (csm_job & ~CSM_PACK) == j)
+        pct += (csm_job & CSM_PACK ? cs_pack_pct() : cs_mip_pct()) / 2u;
+    if (packed && !CS_LOWER_RATES)
+        pct = 99u;
+    return 1 + (int)(pct > 99u ? 99u : pct);
 }
 /* (main loop, every pass) the slots' slice starts kept as the slice tracks want them: looked at every 250 ms; a change
  * written once it has stood for a second and no card sample sounds (a flash write holds the pump up, as autosave's) */

@@ -207,7 +207,8 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              the update loader writes it after the app, from any host; build/NAME-res.bin beside the
                              package is for the host's own write (tools/fm1_resources.py, fm1_install.py and the
                              installer page: a region there already answers at once); the host and web builds have it
-                             compiled in. resources_what (and
+                             compiled in. resources_base = 0x...: the address when app.h has more than one APP_RES_BASE
+                             (one for a build: device/res.c checks the two agree). resources_what (and
                              resources_what_ja): what it holds, in the installer's words ("the 909 cymbals")
   extras = ["FILE@ADDR"]     extra regions the package carries for the update loader to write after the app and the
                              resource region (felucca-bsp loader/ldr_core.c ldr_xres; tools/fm1pkg_make.py --extra):
@@ -803,6 +804,8 @@ def res_base():
     it is the address the app reads)"""
     m = re.search(r"^\s*#\s*define\s+APP_RES_BASE\s+(0[xX][0-9A-Fa-f]+|\d+)[uU]?\b", (APP / "app.h").read_text(),
                   re.M)
+    if CONF.get("resources_base") is not None:   # (an app.h with two, one a build's: device/res.c checks it is app.h's)
+        m = [None, str(CONF["resources_base"])]
     if not m:
         raise SystemExit("build: fm1.toml resources needs app.h's APP_RES_BASE as a number (#define APP_RES_BASE "
                          "0xAB000u)")

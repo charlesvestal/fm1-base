@@ -61,6 +61,7 @@ int cs_pack(const char *src, const char *dst, int codec, uint8_t *work);
  * caller's to remove). Aborted: dst closed (the caller's to remove) */
 int cs_pack_begin(const char *src, const char *dst, int codec, uint8_t *work);
 int cs_pack_step(const char *src, int codec, uint8_t *work, uint32_t ticks);
+uint32_t cs_pack_pct(void);                     /* the packed copy being made: percent written */
 void cs_pack_abort(void);
 /* a file's copies at half and a quarter of its rate (docs/CARD-SAMPLES.md), filtered, 16-bit, as CSP_PCM files at dh and
  * dq: begun (0 or CS_E_*), then a step at a time from the main loop (work: 3840 bytes, the work buffer; nothing kept in it
@@ -74,6 +75,7 @@ enum { CSP_HALF = 6, CSP_QUARTER = 7 };
 #define CS_OL_AT 32
 int cs_mip_begin(const char *src, const char *dh, const char *dq);
 int cs_mip_step(uint8_t *work);
+uint32_t cs_mip_pct(void);                      /* the copies at lower rates being made: percent of the source read */
 void cs_mip_abort(void);
 
 /* the least time, in seconds, before a stream with a ring runs out of what its head and ring hold for it (1e9: none

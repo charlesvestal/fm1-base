@@ -311,6 +311,7 @@ int cs_pk_sector(FIL *f, const cs_src_t *s, uint32_t f0, uint32_t n, uint8_t *wo
 }
 
 static FIL pk_fo;                        /* (the copy being written: main loop only, one pack at a time) */
+static uint32_t pk_nsec;                 /* (its sectors in all, its header aside) */
 static uint32_t pk_per(const cs_src_t *s, int codec) { return codec == CSP_DD4 ? CS_DD4_FPS(s->ch) : 256u / s->ch; }
 
 int cs_pack_begin(const char *src, const char *dst, int codec, uint8_t *work)
@@ -322,6 +323,7 @@ int cs_pack_begin(const char *src, const char *dst, int codec, uint8_t *work)
     if ((rc = cs_open(src, &s, 0)) != 0)
         return rc;
     const uint32_t nsec = (s.frames + pk_per(&s, codec) - 1u) / pk_per(&s, codec);
+    pk_nsec = nsec;
     if (f_open(&pk_fo, dst, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
         return CS_E_PACK;
     if (f_expand(&pk_fo, (FSIZE_t)(nsec + 1u) * 512u, 1) == FR_OK) {   /* (contiguous: one run to stream) */
@@ -342,6 +344,12 @@ int cs_pack_begin(const char *src, const char *dst, int codec, uint8_t *work)
     f_close(&pk_fo);
     f_unlink(dst);
     return CS_E_PACK;
+}
+
+uint32_t cs_pack_pct(void)
+{
+    const uint32_t done = (uint32_t)f_tell(&pk_fo) / 512u;
+    return pk_nsec && done > 1u ? (done - 1u) * 100u / pk_nsec : 0u;
 }
 
 int cs_pack_step(const char *src, int codec, uint8_t *work, uint32_t ticks)
@@ -733,6 +741,8 @@ int cs_mip_begin(const char *src, const char *dh, const char *dq)
     mj.on = 1;
     return 0;
 }
+
+uint32_t cs_mip_pct(void) { return mj.on && mj.s.frames ? (uint32_t)((uint64_t)mj.f * 100u / mj.s.frames) : 0u; }
 
 int cs_mip_step(uint8_t *work)
 {
