@@ -196,7 +196,8 @@ async function handshake(link, tries = 3) {
   return null;
 }
 
-function frame(cmd, payload = []) {
+// a frame in the update protocol's framing (fm1files.js uses it too)
+export function frame(cmd, payload = []) {
   let s = 0;
   for (const b of payload) s += b;
   return [0xF0, ...pack7([0x00, 0x59, cmd, payload.length & 0xFF, payload.length >> 8, 0, ...payload, ~s & 0xFF]), 0xF7];

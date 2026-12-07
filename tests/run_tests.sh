@@ -136,6 +136,16 @@ run sd-host-disk sh -c "$CC -std=c99 -O1 -w -DPLAT_HOST -Iinclude -Ilib -o $OUT/
     tests/sd_host_disk_test.c && $OUT/sd_host_disk_test"
 run sd-example sh -c "$PY tools/build.py examples/sd --host >/dev/null && \
     FM1B_SD_IMAGE=$OUT/sd_card.img examples/sd/build/host/sd_host examples/sd/tests/sd.txt $OUT"
+# the card's files over USB (device/files.c): the simulator's commands (the copies read back compared), then
+# tools/fm1_files.py against the simulator (--serve) on a fresh card
+run card-files sh -c "FM1B_CARD_FILES=1 $PY tools/build.py examples/sd --host >/dev/null && \
+    FM1B_SD_IMAGE=$OUT/sd_card.img examples/sd/build/host/sd_host examples/sd/tests/files.txt $OUT && \
+    cmp tests/sd_test.c $OUT/source.c && cmp tests/msc_test.c $OUT/source2.c && \
+    $OUT/sd_test $OUT/sd_card.img >/dev/null && \
+    $PY tests/card_files_tool_test.py examples/sd/build/host/sd_host $OUT/sd_card.img && \
+    $OUT/sd_test $OUT/sd_card.img >/dev/null && \
+    node tests/card_files_web_test.mjs examples/sd/build/host/sd_host $OUT/sd_card.img && \
+    $PY tools/build.py examples/sd --host >/dev/null"
 run storage-pool sh -c "$CC -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/storage_pool_test \
     tests/storage_pool_test.c && $OUT/storage_pool_test"     # the pool (APP_STORE_POOL): the move, saves, cuts
 # the same with app.h APP_STORE_BOUNCE: the boot's move, the placeholders and the previous copy through the one page

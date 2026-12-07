@@ -11,7 +11,8 @@
      tools/fm1_backup.py.
      A firmware's sections: what it keeps outside the backup's parts (too big for device/backup.c, which holds a
      restore in RAM until it is checked), read and written by the page over the firmware's own SysEx. Each is an
-     object in EXTRAS: {tag (4 letters), what (a phrase: "the samples"), backup(link, onProgress(0..1)) -> bytes,
+     object in EXTRAS: {tag (4 letters), what (a phrase: "the samples"), backup(link, onProgress(0..1)) -> bytes (left
+     out: a section the firmware only restores),
      check(bytes) -> a phrase on what it holds (throws on a bad one), or {said, note} for one this firmware can't
      take (a phrase, and a whole sentence on why: the section is left out, the rest restored, the note said), restore(link, bytes, onProgress(0..1))
      (throws on failure)}; link: send(bytes), read(ms) -> a SysEx message or null, drain(), lost. In the file, after
@@ -548,6 +549,7 @@ $("backup").addEventListener("click", async () => {
     const { image, flags } = await PB.backup(dev.link, (n) => { sayProgress(`Receiving the backup: ${n.toLocaleString("en")} bytes`); bar.removeAttribute("value"); });
     const sections = [];
     for (const ex of EXTRAS) {
+      if (!ex.backup) continue;                 // (a section the firmware only restores)
       say(`Receiving ${esc(ex.what)} from ${esc(FW.name)}&hellip;`);
       lastPct = -100;
       progress(0);

@@ -50,6 +50,7 @@
  *   FM1B_CARDS 0            card samples from the SD card (fm1.toml card_samples = true: lib/cards, docs/CARD-SAMPLES.md;
  *                           needs FM1B_SD)
  *   FM1B_BACKUP 0           backup and restore of the app's objects over USB (fm1.toml backup = true: backup.c)
+ *   FM1B_CARD_FILES 0       the card's files over USB (fm1.toml card_files = true: files.c; needs sd and backup)
  *   FM1B_RES 0              the resource region (fm1.toml resources = FILE: res.c; with backup)
  *   FM1B_CPU2 0             the second core (fm1.toml cpu2 = true: cpu2.c, felucca-bsp's fm1_cpu1.h)
  *   FM1B_CACHE_RAM 0        data-cache ways as RAM, 2, 4 or 7 (fm1.toml cache_ram_ways: plat_cache_ram, felucca-bsp's
@@ -231,6 +232,12 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #endif
 #ifndef FM1B_RES
 #define FM1B_RES 0
+#endif
+#ifndef FM1B_CARD_FILES
+#define FM1B_CARD_FILES 0
+#endif
+#if FM1B_CARD_FILES && !(FM1B_SD && FM1B_BACKUP)
+#error "card_files needs sd and backup (fm1.toml)"
 #endif
 #ifndef FM1B_BACKUP
 #define FM1B_BACKUP 0
@@ -478,6 +485,9 @@ static void mirror_mid(uint32_t buttons, uint32_t keys) { (void)buttons, (void)k
 #endif
 #if FM1B_BACKUP
 #include "backup.c"               /* backup and restore of the app's objects over USB (tools/fm1_backup.py) */
+#if FM1B_CARD_FILES
+#include "files.c"                /* the card's files over USB (tools/fm1_files.py) */
+#endif
 static uint8_t backup_streaming(void) { return bu.on; }
 static int rs_fetch(uint32_t addr, uint8_t *dst, uint32_t n) { return ota_read(addr, dst, n); }
 static int rs_note(uint32_t addr)                   /* (past the question: no session deadline, 3 tries) */

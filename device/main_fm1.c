@@ -1209,6 +1209,15 @@ static void usb_cmd(uint32_t d)
     if (comp_cmd(ota_dec, d))
         return;                                     /* the companion services (companion.c) */
 #endif
+#if FM1B_CARD_FILES
+    {
+        const uint32_t m = cf_cmd(ota_dec[2], ota_dec + 6, d - 7u);   /* the card's files (files.c) */
+        if (m) {
+            bu_frame(ota_dec[2], cf_out, m);
+            return;
+        }
+    }
+#endif
 #ifdef APP_USB_CMD
     app_usb_cmd(ota_dec, d);
     ota_try_ms = 5000u;                             /* (the app's patience, plat_host_patience, back to the default) */

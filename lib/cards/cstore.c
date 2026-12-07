@@ -488,7 +488,7 @@ int cse_load(int j, const char *path, int codec)
     h.seq = cse_seq++;
     h.slot = (uint8_t)j;
     h.nsec = (uint8_t)nsec;
-    h.root = 60;
+    h.root = h.src.root ? h.src.root : 60u;          /* (the file's own, else middle C) */
     h.rsv = 0;
     h.fsize = (uint32_t)fi.fsize;
     h.fdate = (uint32_t)fi.fdate << 16 | fi.ftime;

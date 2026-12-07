@@ -1,0 +1,33 @@
+# The card's files over USB (device/files.c, card_files) in the host simulator, as tools/fm1_files.py asks for them:
+# folders made, a file written in pieces as NAME.part, checked and renamed, read back and checked, replaced, a folder
+# listed through its pages, files deleted.
+#   FM1B_CARD_FILES=1 tools/build.py examples/sd --host
+#   FM1B_SD_IMAGE=card.img examples/sd/build/host/SD_host examples/sd/tests/files.txt OUT
+wait 600
+expect sd_state 0
+fmkdir /FM1/TEST/DEEP
+fput tests/sd_test.c /FM1/TEST/DEEP/source.c
+fls /FM1/TEST/DEEP 1
+fget /FM1/TEST/DEEP/source.c out:source.c
+fput tests/msc_test.c /FM1/TEST/DEEP/source.c
+fls /FM1/TEST/DEEP 1
+fget /FM1/TEST/DEEP/source.c out:source2.c
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_01.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_02.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_03.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_04.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_05.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_06.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_07.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_08.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_09.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_10.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_11.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_12.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_13.toml
+fput examples/sd/fm1.toml /FM1/TEST/a_rather_long_file_name_number_14.toml
+fls /FM1/TEST 15
+frm /FM1/TEST/DEEP/source.c
+fls /FM1/TEST/DEEP 0
+frm /FM1/TEST/DEEP
+fls /FM1/TEST 14

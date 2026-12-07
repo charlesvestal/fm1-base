@@ -222,7 +222,7 @@ static uint32_t rng = 12345u;
 static uint32_t rnd(void) { rng = rng * 1664525u + 1013904223u; return rng >> 8; }
 
 /* a WAV of n frames: fmt, ch, rate; ref gets each frame as cs_conv should give it. A JUNK chunk of junk bytes
- * before fmt (the data then starts anywhere in a sector), a smpl loop [ls, le) when le */
+ * before fmt (the data then starts anywhere in a sector), a smpl loop [ls, le) and root 48 when le */
 static uint8_t *make_wav(int fmt, int ch, uint32_t rate, uint32_t n, uint32_t junk, uint32_t ls, uint32_t le,
                          int16_t *ref, uint32_t *size, int extensible)
 {
@@ -262,7 +262,7 @@ static uint8_t *make_wav(int fmt, int ch, uint32_t rate, uint32_t n, uint32_t ju
     if (dlen & 1u)
         p++;
     if (le) {
-        memcpy(p, "smpl", 4); put32(p + 4, 60); put32(p + 8 + 28, 1); put32(p + 8 + 36 + 8, ls); put32(p + 8 + 36 + 12, le - 1u);
+        memcpy(p, "smpl", 4); put32(p + 4, 60); put32(p + 8 + 12, 48); put32(p + 8 + 28, 1); put32(p + 8 + 36 + 8, ls); put32(p + 8 + 36 + 12, le - 1u);
     }
     *size = sz;
     return w;
@@ -402,6 +402,7 @@ static void pack_check(const char *name, int fmt, int ch, uint32_t n, uint32_t l
     cs_src_t *s = &srcs[0];
     CHECK(cs_open(dst, s, &f) == 0);
     CHECK(s->frames == n && s->ch == ch && s->nrun == 1 && s->fmt == (codec == CSP_DD4 ? CS_DD4 : CS_S16));
+    CHECK(s->root == (le ? 48 : 0));          /* (the root kept in the copy's header: the test's looped WAVs say 48) */
     CHECK(cs_read(&f, s, 0, n, dec) == 0);
     f_close(&f);
     double se = 0, sx = 0;
@@ -566,7 +567,7 @@ static void checks(void)
         CHECK(write_file("LOOP.WAV", w, sz) == 0);
         cs_src_t *s = &srcs[0];
         CHECK(open_src("LOOP.WAV", 0, 2000) == 0);
-        CHECK(s->ls == 20000 && s->le == 50000);
+        CHECK(s->ls == 20000 && s->le == 50000 && s->root == 48);   /* (its root: the smpl's unity note) */
         model_reset();
         card.bps = 20000000u; card.cmd_us = 10;
         voice_t *v = voice(0, s, ref, 1.0f, 4096);

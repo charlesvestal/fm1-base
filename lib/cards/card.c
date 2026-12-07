@@ -20,6 +20,7 @@ int cs_wav_parse(cs_rd_fn rd, void *ctx, uint32_t size, cs_src_t *s)
     memset(s, 0, sizeof *s);
     if (size >= 512 && rd(ctx, 0, h, 24) == 0 && !memcmp(h, "CSP1", 4)) {   /* a packed copy */
         s->ch = h[5];
+        s->root = h[6];
         s->rate = le32(h + 8);
         s->frames = le32(h + 12);
         s->ls = le32(h + 16);
@@ -66,9 +67,11 @@ int cs_wav_parse(cs_rd_fn rd, void *ctx, uint32_t size, cs_src_t *s)
             s->data = body;
             dlen = len > room ? room : len;   /* (a recording cut short, or a streaming writer's 0xFFFFFFFF) */
             have_data = 1;
-        } else if (!memcmp(h, "smpl", 4) && len >= 36 + 24 && len <= room) {
+        } else if (!memcmp(h, "smpl", 4) && len >= 36 && len <= room) {
             uint8_t lp[24];
-            if (rd(ctx, body + 28, h, 4) == 0 && le32(h) > 0 && rd(ctx, body + 36, lp, 24) == 0) {
+            if (rd(ctx, body + 12, lp, 4) == 0 && le32(lp) >= 1u && le32(lp) <= 127u)
+                s->root = (uint8_t)le32(lp);  /* (its MIDI unity note) */
+            if (len >= 36 + 24 && rd(ctx, body + 28, h, 4) == 0 && le32(h) > 0 && rd(ctx, body + 36, lp, 24) == 0) {
                 s->ls = le32(lp + 8);
                 s->le = le32(lp + 12) + 1u;   /* (the WAV's end is the loop's last frame) */
             }
@@ -326,6 +329,7 @@ int cs_pack_begin(const char *src, const char *dst, int codec, uint8_t *work)
         memcpy(o, "CSP1", 4);
         o[4] = (uint8_t)codec;
         o[5] = s.ch;
+        o[6] = s.root;                   /* (0: none said) */
         for (int i = 0; i < 4; i++) {
             o[8 + i] = (uint8_t)(s.rate >> (8 * i));
             o[12 + i] = (uint8_t)(s.frames >> (8 * i));
@@ -686,6 +690,7 @@ static int mip_head(FIL *f, const cs_src_t *s, uint32_t div)   /* a copy's heade
     memcpy(o, "CSP1", 4);
     o[4] = CSP_PCM;
     o[5] = s->ch;
+    o[6] = s->root;
     for (int i = 0; i < 4; i++)
         for (int b = 0; b < 4; b++)
             o[8 + 4 * i + b] = (uint8_t)(v[i] >> (8 * b));

@@ -48,6 +48,7 @@ typedef struct {
     uint8_t bpf;                         /* bytes a frame in the file */
     uint8_t nrun;
     uint16_t fps;                        /* CS_DD4: frames a sector (1016 mono, 504 stereo); else 0 */
+    uint8_t root;                        /* its root note, a WAV's smpl chunk's (MIDI unity note); 0: none said (60) */
     cs_run_t run[CS_RUNS];
 } cs_src_t;
 
