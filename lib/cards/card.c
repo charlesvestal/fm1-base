@@ -185,6 +185,23 @@ static int fil_rd(void *ctx, uint32_t off, void *buf, uint32_t n)
 }
 
 
+/* the file just opened: its modified date and time as f_stat gives them (fdate << 16 | ftime), from its folder entry
+ * still in the volume's window (FF_FS_TINY) or exFAT's entry block, without walking the folder again (a take's f_stat
+ * read 23 sectors in a folder of 250 files, 2026-12-07); 0 when that entry is gone from the window */
+uint32_t cs_open_date;
+static uint32_t fil_date(const FIL *fp)
+{
+    const FATFS *fs = fp->obj.fs;
+#if FF_FS_EXFAT
+    if (fs->fs_type == FS_EXFAT)
+        return fs->dirbuf ? (uint32_t)fs->dirbuf[12] | (uint32_t)fs->dirbuf[13] << 8 | (uint32_t)fs->dirbuf[14] << 16 |
+                                (uint32_t)fs->dirbuf[15] << 24 : 0u;
+#endif
+    if (fs->winsect != fp->dir_sect || !fp->dir_ptr)
+        return 0u;
+    const BYTE *e = fp->dir_ptr;
+    return (uint32_t)e[22] | (uint32_t)e[23] << 8 | (uint32_t)e[24] << 16 | (uint32_t)e[25] << 24;
+}
 int cs_open(const char *path, cs_src_t *s, FIL *keep)
 {
     FIL f, *fp = keep ? keep : &f;
@@ -192,6 +209,7 @@ int cs_open(const char *path, cs_src_t *s, FIL *keep)
     int rc;
     if (f_open(fp, path, FA_READ) != FR_OK)
         return CS_E_IO;
+    cs_open_date = fil_date(fp);
     rc = cs_wav_parse(fil_rd, fp, (uint32_t)f_size(fp), s);
     if (rc)
         goto out;

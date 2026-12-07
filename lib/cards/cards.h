@@ -10,7 +10,7 @@
  *     with the card started cse_check, clib_scan, clib_boot; every main loop pass cse_tick, and cs_pump for its
  *     streams (card.h);
  *   - plays a number's sound from cse_ent (its start in flash) and a stream (cstream.h);
- *   - provides app_card_slot, app_card_used and app_card_cuts below.
+ *   - provides app_card_slot, app_card_used, app_card_cuts and app_card_soon below.
  * Main loop only, but for cstream.h's audio side and cse_mips_of. The calls are static: the app's unity build has
  * them (cards.c), so the compiler inlines what it can. */
 #pragma once
@@ -69,8 +69,8 @@ static void cse_gone(void);                     /* the card gone: every number s
 static int cse_load(int j, const char *path, int codec);   /* the file at path into number j (codec: 0, or CSP_DD4 packed
                                                      * first): 0 or CS_E_* / CSE_E_* */
 #ifndef CS_BG
-#define CS_BG 0                                  /* 1: loads and slice starts written while samples play (not yet
-                                                  * right: stalls and a full flash, 2026-12-07) */
+#define CS_BG 0                                  /* 1 (fm1.toml card_bg): loads and slice starts written while
+                                                  * samples play, a step a pass */
 #endif
 static int cse_load_bg(int j, const char *path);   /* ... begun, made in the background (cse_tick, a step a pass):
                                                  * 0 begun, or CS_E_* / CSE_E_*. Another begun drops the one going */
@@ -115,3 +115,5 @@ static void app_card_slot(int j);               /* number j's entry, slice start
 static void app_card_used(uint32_t *m);         /* the numbers in use set in m (CS_NSLOT bits, words of 32, cleared) */
 static int app_card_cuts(int j, uint32_t *f, int max);   /* the frames where notes start in number j's sample now (slices,
                                                    * kit hits), up to max: their count */
+static int app_card_soon(void);                 /* a card sample may start any moment (the sequencer running): the store
+                                                 * then works as while one sounds, a step at a time, never blocking */

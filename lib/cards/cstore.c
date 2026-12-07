@@ -84,6 +84,9 @@ int cs_streaming(void)                           /* the app's streams playing (a
         n += cse_st[i].src != 0;
     return n;
 }
+/* the store's work as while samples play: a stream sounding, or one about to (between two hits of a running sequence
+ * none may sound for a moment; a blocking load or copy then ran into the next hit: 13 ms dry, 2026-12-07) */
+static int cs_busy(void) { return cs_streaming() || app_card_soon(); }
 static void cs_mkdirs(void)                      /* /FM1, CS_DIR (/FM1/NAME) and its PACK folder made */
 {
     f_mkdir("/FM1");
@@ -409,13 +412,13 @@ static void csm_halt(void);
 static struct {
     int16_t j, k;                                /* the slot (-1: none), its sectors' first */
     uint8_t nsec, erased;
-    uint32_t hb, b0, at, head_n;
+    uint32_t hb, b0, at, head_n, fsize, fdate;
     int rc;                                      /* the last one's answer (cse_load_rc) */
     FIL f;
     FILINFO fi;
     const char *orig;
     char path[CS_PATH], name[CS_PATH];
-} cl = {-1, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, {0}, {0}};
+} cl = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, {0}, {0}};
 static uint32_t cse_in_ms[CS_NSLOT];            /* plat_ms() when each slot's sample came in (cl_step) */
 static cs_ent_t cl_h;                            /* (the header, staged: RAM for the flash write) */
 static void cl_drop(void)                        /* the job given up: its file closed, its sectors free */
@@ -441,9 +444,14 @@ static int cl_begin(int j, const char *path)
         f_close(&cl.f);
         return CSE_E_RATE;
     }
-    if (f_stat(path, &cl.fi) != FR_OK) {
-        f_close(&cl.f);
-        return CS_E_IO;
+    cl.fsize = (uint32_t)f_size(&cl.f);
+    cl.fdate = cs_open_date;
+    if (!cl.fdate) {                             /* (its entry gone from the window: the folder walked again) */
+        if (f_stat(path, &cl.fi) != FR_OK) {
+            f_close(&cl.f);
+            return CS_E_IO;
+        }
+        cl.fdate = (uint32_t)cl.fi.fdate << 16 | cl.fi.ftime;
     }
     uint32_t want = h->src.rate * CSE_HEAD_MS / 1000u;
     if (want > h->src.frames)
@@ -522,8 +530,8 @@ static int cl_step(uint32_t budget)
     h->nsec = cl.nsec;
     h->root = h->src.root ? h->src.root : 60u;          /* (the file's own, else middle C) */
     h->rsv = 0;
-    h->fsize = (uint32_t)cl.fi.fsize;
-    h->fdate = (uint32_t)cl.fi.fdate << 16 | cl.fi.ftime;
+    h->fsize = cl.fsize;
+    h->fdate = cl.fdate;
     h->head_n = cl.head_n;
     name_of(cl.orig, h->name);
     memset(h->path, 0, sizeof h->path);
@@ -781,7 +789,7 @@ static void csc_step(void)
     /* while samples play, only with the streams well ahead (an erase holds the main loop ~40 ms, a packed sector ~17):
      * a sample taken during play gets its slice starts within a few seconds, not after the next stop (every hit on its
      * slices from the card meanwhile, dry, 2026-12-07) */
-    const int busy = cs_streaming();
+    const int busy = cs_busy();
     if (busy && (!CS_BG || !csc_room(cj.q < hp->nsec)))
         return;
     const int k = cj.k;
@@ -1045,7 +1053,7 @@ static void csm_tick(void)
     if (cj.j >= 0 || FM1B_SD_CHECK)              /* (a slice job shares cse_stage: first; a check build streams the
                                                   * file itself) */
         return;
-    const int quiet = !cs_streaming();
+    const int quiet = !cs_busy();
     if (!quiet && (csm_done || !csm_room()))     /* (a job begun or stepped while samples play only with the streams
                                                   * ahead; what writes the flash waits for quiet) */
         return;
@@ -1177,7 +1185,7 @@ void cse_tick(void)
                                                            * source) */
     const uint32_t now = plat_ms();
     if (cl.j >= 0) {                             /* (a load in the background: a step a pass, first and alone) */
-        const int quiet = !cs_streaming();
+        const int quiet = !cs_busy();
         if (plat_sd_state() != 1)
             cl_drop();
         else if (quiet || csm_room_for(cl.erased < cl.nsec ? CL_LEAD_ERASE : CSM_LEAD))

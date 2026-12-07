@@ -212,6 +212,10 @@ static int merge_pass(const char *src, const char *dst, uint32_t r, uint32_t nb)
 }
 
 /* the list made again if the folder changed (the card mounted): its files, or -1 (no folder, or the card failed) */
+/* each slot's place in the sorted list, once found (clib_pos: a search opened the list ~10 times, ~0.1 s, at a knob's
+ * first turn); -1 not known. Forgotten when the list is made again or the slot's table entry changes */
+static int16_t clib_at[CS_NTAB] = {[0 ... CS_NTAB - 1] = -1};
+static void at_forget(void) { memset(clib_at, 0xFF, sizeof clib_at); }
 int clib_scan(void)
 {
     FIL l, o;
@@ -227,6 +231,7 @@ int clib_scan(void)
     }
     if (h.magic == CLIB_MAGIC && h.sig == sig && h.n == n)
         return (int)(clib_n = n);                 /* (as it was) */
+    at_forget();
     cs_mkdirs();
     if (f_open(&l, CLIB_LIST, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
         return -1;
@@ -276,9 +281,13 @@ static int file_at(const char *path, uint32_t off, void *p, uint32_t n, int wr)
         memset(p, 0, n);
     return bad;
 }
+static uint32_t clib_th[CS_NTAB];               /* (the current table's paths as hashes: tab, th_load) */
+static uint8_t clib_th_ok;
 /* a table copied (whole: cs_work's) */
 static void clib_copy(const char *src, const char *dst)
 {
+    clib_th_ok = 0;                              /* (the table may be new: its hashes read again at the next take) */
+    at_forget();
     FIL a, b;
     UINT n = 0, w;
     if (f_open(&a, src, FA_READ) != FR_OK)
@@ -310,7 +319,40 @@ int clib_get(uint32_t i, clib_rec_t *r)
 #define CLIB_R ((clib_rec_t *)(void *)(cs_work + 1024))   /* (two records, staged in the work buffer) */
 static char clib_tp[sizeof CS_DIR + 6 + CLIB_TAB_NAME];
 
-static int tab(const char *t, int j, clib_rec_t *r, int wr) { return file_at(t, (uint32_t)j * CLIB_REC, r, CLIB_REC, wr); }
+/* the current table's paths in RAM as hashes (0: empty), so a take looks for its file without opening the table once a
+ * slot (each open walks CS_DIR's folders: a take read ~110 sectors one at a time, 0.2-0.5 s with samples playing,
+ * 2026-12-07). Read whole once (th_load) after the table is copied in; kept with each write */
+static uint32_t th_of(const char *path) { return path[0] ? fnv(2166136261u, path, len_of(path)) | 1u : 0u; }
+static int tab(const char *t, int j, clib_rec_t *r, int wr)
+{
+    const int bad = file_at(t, (uint32_t)j * CLIB_REC, r, CLIB_REC, wr);
+    if (j >= 0 && j < CS_NTAB && !memcmp(t, CLIB_CUR, sizeof CLIB_CUR)) {
+        const uint32_t h = bad ? 0u : th_of(r->path);   /* (a read or a write: the slot's path as the table has it) */
+        if (h != clib_th[j])
+            clib_at[j] = -1;
+        clib_th[j] = h;
+    }
+    return bad;
+}
+static void th_load(void)                        /* the whole table's hashes, one open, read in order */
+{
+    FIL f;
+    UINT k;
+    clib_rec_t *r = CLIB_R + 1;                  /* (4 records a read, whole sectors: cs_work + 1280 .. 2304) */
+    memset(clib_th, 0, sizeof clib_th);
+    clib_th_ok = 1;
+    if (f_open(&f, CLIB_CUR, FA_READ) != FR_OK)
+        return;
+    for (int j = 0; j < CS_NTAB; j += 4) {
+        if (f_read(&f, r, 4u * CLIB_REC, &k) != FR_OK)
+            break;
+        for (int q = 0; q < 4 && j + q < CS_NTAB && (q + 1) * CLIB_REC <= k; q++)
+            clib_th[j + q] = th_of(r[q].path);
+        if (k < 4u * CLIB_REC)
+            break;
+    }
+    f_close(&f);
+}
 static const char *tab_path(const char *name)    /* the app's table NAME: CS_DIR/TAB/NAME */
 {
     uint32_t k = 0;
@@ -346,30 +388,32 @@ static int slot_holds(int j, const char *path)
  * already, else an empty one, else one the app doesn't use (every one it doesn't use emptied when the flash has no
  * room) */
 /* a take in the background (clib_take with bg): its number and file, the table written once it is in (clib_tick) */
-static int16_t clib_pend_k = -1;
+static int16_t clib_pend_k = -1, clib_pend_i = -1;   /* (its number, its place in the list) */
 static clib_rec_t clib_pend;
 static int clib_take_rec(clib_rec_t *r, int bg)
 {
     clib_rec_t *t = r + 1;
     uint32_t used[CS_NW];
     int j, rc, k = -1;
+    const uint32_t h = th_of(r->path);
     clib_used(used);
+    if (!clib_th_ok)
+        th_load();
     for (j = 0; j < CS_NTAB; j++) {
-        tab(CLIB_CUR, j, t, 0);
-        if (same(r->path, t->path) && cse_slot[j])
-            return j;
+        if (h && clib_th[j] == h && cse_slot[j] && !tab(CLIB_CUR, j, t, 0) && same(r->path, t->path))
+            return j;                            /* (read only on a match: the hash's word checked) */
         if (!BIT(used, j) && (k < 0 || (cse_slot[k] && !cse_slot[j])))
             k = j;
     }
     if (k < 0)
         return CLIB_E_FULL;
+    /* every number the app doesn't use emptied first: picks one after another kept each start until the project was
+     * loaded again, and the flash filled, so slice and kit starts found no room (dry hits, 2026-12-07). Its table entry
+     * stays: taken again, it is loaded again */
+    for (j = 0; j < CS_NSLOT; j++)
+        if (!BIT(used, j) && j != k && cse_slot[j] && !cse_loading(j))
+            cse_clear(j);
     rc = bg ? cse_load_bg(k, r->path) : cse_load(k, r->path, 0);
-    if (rc == CSE_E_FULL) {
-        for (j = 0; j < CS_NSLOT; j++)
-            if (!BIT(used, j) && j != k)
-                cse_clear(j);
-        rc = bg ? cse_load_bg(k, r->path) : cse_load(k, r->path, 0);
-    }
     if (rc)
         return rc;
     if (bg) {
@@ -387,8 +431,12 @@ void clib_tick(void)
         return;
     const int k = clib_pend_k;
     clib_pend_k = -1;
-    if (slot_holds(k, clib_pend.path))
+    if (slot_holds(k, clib_pend.path)) {
         tab(CLIB_CUR, k, &clib_pend, 1);
+        if (k < CS_NTAB && clib_pend_i >= 0)
+            clib_at[k] = clib_pend_i;
+    }
+    clib_pend_i = -1;
 }
 int clib_take(uint32_t i)
 {
@@ -396,7 +444,10 @@ int clib_take(uint32_t i)
     if (clib_get(i, r) || len_of(r->path) + sizeof CLIB_DIR + 1u > CLIB_PATH)
         return CS_E_IO;
     in_dir(r->path);
-    return clib_take_rec(r, 0);
+    const int j = clib_take_rec(r, 0);
+    if (j >= 0 && j < CS_NTAB)
+        clib_at[j] = (int16_t)i;                 /* (its place known: the knob's next turn starts there) */
+    return j;
 }
 int clib_take_bg(uint32_t i)
 {
@@ -404,18 +455,20 @@ int clib_take_bg(uint32_t i)
     if (clib_get(i, r) || len_of(r->path) + sizeof CLIB_DIR + 1u > CLIB_PATH)
         return CS_E_IO;
     in_dir(r->path);
-    return clib_take_rec(r, 1);
+    const int j = clib_take_rec(r, 1);
+    if (j >= 0 && j < CS_NTAB) {
+        if (clib_pend_k == j)
+            clib_pend_i = (int16_t)i;            /* (set once its entry is written: clib_tick) */
+        else
+            clib_at[j] = (int16_t)i;             /* (held already) */
+    }
+    return j;
 }
-int clib_pos(int j)
+/* the sorted list's place of the file r names (a whole path), or -1 */
+static int pos_of(clib_rec_t *r)
 {
-    clib_rec_t *r = CLIB_R;
     clib_key_t k, m;
     uint32_t lo = 0, hi = clib_n;
-    if (j < 0 || j >= CS_NTAB || !clib_n)
-        return -1;
-    tab(CLIB_CUR, j, r, 0);
-    if (memcmp(r->path, CLIB_DIR "/", sizeof CLIB_DIR))
-        return -1;
     clib_key(&k, r->path + sizeof CLIB_DIR, 0);
     while (lo < hi) {                            /* (the first key not before it) */
         const uint32_t mid = (lo + hi) / 2u;
@@ -430,6 +483,21 @@ int clib_pos(int j)
         if (!clib_get(hi, r + 1) && same(r[1].path, r->path + sizeof CLIB_DIR))
             return (int)hi;
     return (int)(lo < clib_n ? lo : clib_n - 1u);
+}
+int clib_pos(int j)
+{
+    clib_rec_t *r = CLIB_R;
+    if (j < 0 || j >= CS_NTAB || !clib_n)
+        return -1;
+    if (clib_at[j] >= 0 && (uint32_t)clib_at[j] < clib_n)
+        return clib_at[j];
+    tab(CLIB_CUR, j, r, 0);
+    if (memcmp(r->path, CLIB_DIR "/", sizeof CLIB_DIR))
+        return -1;
+    const int at = pos_of(r);
+    if (at >= 0)
+        clib_at[j] = (int16_t)at;
+    return at;
 }
 
 uint32_t clib_count(void) { return clib_n; }

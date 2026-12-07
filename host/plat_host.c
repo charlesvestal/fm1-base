@@ -69,6 +69,8 @@
  *                                (plat.h), up to that window's end
  *   res 0|1                      (FM1B_RES) the resource region there (1, at start) or not (0: an FM-1 updated
  *                                without it; plat_res 0)
+ *   loop_gap_reset               expect loop_gap (the main loop's longest gap between passes, ms) counts from here; the
+ *                                stalls come from FM1B_HOST_SD_CMD_US, _SD_SECTOR_US and FM1B_HOST_ERASE_US (plat_sd_read)
  *   data_erase OFFSET            plat_data_erase(OFFSET), as an app calls it (expect data_rc: what it returned)
  *   data_write OFFSET HEX        plat_data_write of HEX's bytes (up to 31, e.g. F00F) at OFFSET: as the flash, each
  *                                byte becomes the old AND the new (expect data_rc; -2: no bytes)
@@ -247,6 +249,47 @@ static int host_env_n(const char *k, int *cache)
     }
     return *cache;
 }
+/* FM1B_HOST_SD_CMD_US / FM1B_HOST_SD_SECTOR_US: a file's read or write (FatFs) costs the main loop that long a call and a
+ * sector, as the FM-1's card does (~1 ms a command, ~0.5 ms a sector at 12 MHz, the screen's lends between); and
+ * FM1B_HOST_ERASE_US a flash sector's erase (~40 ms). The main loop waits it out (sim_stall): its next pass that much
+ * later, the render going on. 0: free (the default) */
+static uint64_t host_stall_us, host_stall_total_us;
+uint32_t plat_host_stall_us(void) { return (uint32_t)host_stall_total_us; }   /* (the modelled time so far: an app's clock) */
+static uint32_t host_stall_cmds, host_stall_secs, host_stall_erases;
+#if defined(__APPLE__) || defined(__linux__)
+#include <execinfo.h>
+#define HOST_TR 64
+static void *host_tr[HOST_TR][10];              /* (FM1B_HOST_STALL_TRACE=1: the pass's calls' stacks, printed with its stall) */
+static int host_tr_n[HOST_TR], host_tr_k;
+#endif
+static void host_stall(uint32_t n, int *cmd_c, const char *cmd_k, int *per_c, const char *per_k)
+{
+#if defined(__APPLE__) || defined(__linux__)
+    {
+        static int tr = -1;
+        if (host_env_n("FM1B_HOST_STALL_TRACE", &tr) > 0 && host_tr_k < HOST_TR) {
+            void *b[10] = {0};
+            backtrace(b, 10);
+            int i;
+            for (i = 0; i < host_tr_k && memcmp(host_tr[i], b, sizeof b); i++)
+                ;
+            if (i == host_tr_k)
+                memcpy(host_tr[host_tr_k++], b, sizeof b);
+            host_tr_n[i]++;
+        }
+    }
+#endif
+    if (per_k) {
+        host_stall_cmds++;
+        host_stall_secs += n;
+    } else
+        host_stall_erases++;
+    const uint64_t us = (uint64_t)host_env_n(cmd_k, cmd_c) + (uint64_t)n * (uint64_t)(per_k ? host_env_n(per_k, per_c) : 0);
+    host_stall_us += us;
+    host_stall_total_us += us;
+}
+static int host_cmd_us = -1, host_sec_us = -1, host_erase_us = -1;
+static void host_stall_erase(void) { host_stall(0, &host_erase_us, "FM1B_HOST_ERASE_US", 0, 0); }
 static int host_busy_n = -1, host_bta_n = -1, host_busy_left;
 static uint32_t host_bta_jobs;
 
@@ -1170,9 +1213,11 @@ int plat_boot_read(uint32_t off, void *dst, uint32_t n)   /* (no boot area on th
     return -1;
 }
 uint32_t plat_flash_held(void) { return 0; }   /* (no erase holds anything here) */
+static void host_stall_erase(void);
 int plat_data_erase(uint32_t off)
 {
     data_init();
+    host_stall_erase();
     if ((off & 0xFFFu) || !PLAT_DATA_OK(off, 0x1000u) || DATA_STORE_HIT(off, 0x1000u))
         return -1;
     memset(&data_area[off - DATA_BASE], 0xFF, 0x1000u);
@@ -1854,8 +1899,16 @@ static int host_sd_io(uint32_t lba, void *buf, uint32_t n, int write)
         return SD_E_READ;
     return 0;
 }
-int plat_sd_read(uint32_t lba, void *buf, uint32_t n) { return host_sd_io(lba, buf, n, 0); }
-int plat_sd_write(uint32_t lba, const void *buf, uint32_t n) { return host_sd_io(lba, (void *)buf, n, 1); }
+int plat_sd_read(uint32_t lba, void *buf, uint32_t n)
+{
+    host_stall(n, &host_cmd_us, "FM1B_HOST_SD_CMD_US", &host_sec_us, "FM1B_HOST_SD_SECTOR_US");
+    return host_sd_io(lba, buf, n, 0);
+}
+int plat_sd_write(uint32_t lba, const void *buf, uint32_t n)
+{
+    host_stall(n, &host_cmd_us, "FM1B_HOST_SD_CMD_US", &host_sec_us, "FM1B_HOST_SD_SECTOR_US");
+    return host_sd_io(lba, (void *)buf, n, 1);
+}
 void plat_sd_info(plat_sd_info_t *i)
 {
     memset(i, 0, sizeof *i);
@@ -2701,6 +2754,44 @@ static uint8_t web_down;                            /* the browser emulator's re
                                                      * the sound is silence (the page's part "reboot", web/emu/parts) */
 #endif
 
+/* the main loop's modelled stalls (host_stall): its passes and frames wait until sim_stall_end; the longest gap between
+ * two of its passes (expect loop_gap, ms; loop_gap_reset) */
+static uint32_t sim_stall_end, sim_loop_last, sim_loop_gap;
+static uint8_t sim_frame_pend;                  /* (a frame fell due during a stall: it runs first when the stall ends, as the
+                                                 * device's main loop takes the screen and its loop in turn) */
+static void sim_stall(void)
+{
+    static int log_ms = -1;
+    if (host_stall_us >= 1000u) {
+        sim_stall_end = now_ms + (uint32_t)(host_stall_us / 1000u);
+        if (host_env_n("FM1B_HOST_STALL_LOG", &log_ms) > 0 && host_stall_us >= (uint64_t)log_ms * 1000u)
+        {
+#if defined(__APPLE__)
+            if (host_tr_k) {
+                extern intptr_t _dyld_get_image_vmaddr_slide(uint32_t);
+                printf("load 0x%lx\n", (unsigned long)(0x100000000ul + (unsigned long)_dyld_get_image_vmaddr_slide(0)));
+            }
+#endif
+            printf("stall %u ms at %u: %u card calls, %u sectors, %u erases\n", (unsigned)(host_stall_us / 1000u),
+                   (unsigned)now_ms, (unsigned)host_stall_cmds, (unsigned)host_stall_secs, (unsigned)host_stall_erases);
+#if defined(__APPLE__) || defined(__linux__)
+            for (int i = 0; i < host_tr_k; i++) {
+                printf("  %d x", host_tr_n[i]);
+                for (int f = 2; f < 10; f++)
+                    printf(" %p", host_tr[i][f]);
+                printf("\n");
+            }
+#endif
+        }
+    }
+#if defined(__APPLE__) || defined(__linux__)
+    host_tr_k = 0;
+    memset(host_tr_n, 0, sizeof host_tr_n);
+#endif
+    host_stall_us %= 1000u;
+    host_stall_cmds = host_stall_secs = host_stall_erases = 0;
+}
+
 /* one millisecond of the device, in three steps (run_ms; host/rfm1.c calls them on its host's clock): the clock and
  * what runs before the render (sim_ms_begin), the APP_BLOCK-frame renders that have fallen due (sim_render, each),
  * then the UI (sim_ms_end: a frame every 16 ms, else the input only) */
@@ -2733,9 +2824,17 @@ static void sim_ms_begin(uint32_t ms)
             int v = -1;
             every = host_env_n("FM1B_HOST_LOOP_MS", &v) > 0 ? (uint32_t)v : 1u;
         }
-        if (now_ms >= next) {
+        if (now_ms >= next && now_ms >= sim_stall_end && !sim_frame_pend) {
+            if (sim_loop_last && now_ms - sim_loop_last > sim_loop_gap) {
+                static int log_ms = -1;
+                sim_loop_gap = now_ms - sim_loop_last;
+                if (host_env_n("FM1B_HOST_STALL_LOG", &log_ms) > 0 && sim_loop_gap >= (uint32_t)log_ms)
+                    printf("loop gap %u ms, %u to %u\n", (unsigned)sim_loop_gap, (unsigned)sim_loop_last, (unsigned)now_ms);
+            }
+            sim_loop_last = now_ms;
             next = now_ms + every;
             app_loop();
+            sim_stall();
         }
     }
 #endif
@@ -2821,10 +2920,16 @@ static void sim_ms_end(int frame)
         static const uint8_t HELLO[] = {ANN_H0, ANN_H1, ANN_H2, ANN_HELLO, ANN_VER};
         ann_frame(HELLO, sizeof HELLO, now_ms);
     }
-    if (frame)
+    if (now_ms < sim_stall_end)                 /* (the main loop still in a card's read or a flash erase) */
+        sim_frame_pend |= (uint8_t)frame;
+    else if (frame || sim_frame_pend) {
+        sim_frame_pend = 0;
         app_frame();
-    else
+        sim_stall();
+    } else {
         app_input_only();
+        sim_stall();
+    }
 #if FM1B_MIRROR
     mirror_step();
     host_mirror_ms();
@@ -2967,7 +3072,10 @@ static int expect(const char *what, const char *val)
     if (usbh_expect(what, &got))                /* the USB host's device (usbh, usbh_in, usbh_out, usbh_clocks) */
         ;
     else
-    if (!strcmp(what, "store_writes"))
+    if (!strcmp(what, "loop_gap"))                 /* the main loop's longest gap between passes, ms (FM1B_HOST_LOOP_MS,
+                                                    * the stalls FM1B_HOST_SD_* / FM1B_HOST_ERASE_US model) */
+        got = (int)sim_loop_gap;
+    else if (!strcmp(what, "store_writes"))
         got = (int)store_writes;
     else if (!strcmp(what, "restarts"))            /* plat_restart's since the start */
         got = (int)restarts;
@@ -3424,6 +3532,8 @@ int main(int argc, char **argv)
         if (line[0] == '#' || sscanf(line, "%31s %255s %63s %63s %63s", cmd, a, b, c, d) < 1)
             continue;
         plat_host_line = line;
+        host_stall_us = 0;                          /* (the script's own calls, as cardload's, cost the main loop nothing) */
+        host_stall_cmds = host_stall_secs = host_stall_erases = 0;
 #ifdef APP_HOST_CMD
         if (app_host_cmd(cmd, a, b, c, d))          /* the app's own commands (app.h; more words: plat_host_line) */
             continue;
@@ -3634,6 +3744,8 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "res"))             /* res 0|1: the resource region there or not */
             res_there = atoi(a) != 0;
 #endif
+        else if (!strcmp(cmd, "loop_gap_reset"))  /* loop_gap_reset: expect loop_gap counts from here */
+            sim_loop_gap = 0;
         else if (!strcmp(cmd, "data_erase"))      /* data_erase OFFSET: plat_data_erase, as an app calls it */
             data_cmd_rc = plat_data_erase((uint32_t)strtoul(a, 0, 0));
         else if (!strcmp(cmd, "data_write")) {    /* data_write OFFSET HEX: plat_data_write of those bytes */

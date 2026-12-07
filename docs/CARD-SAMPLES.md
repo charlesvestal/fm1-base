@@ -61,7 +61,7 @@ cse_tick();                                 /* slice starts, packing and copies,
 int j = clib_take(i);                       /* its number, or CSE_E_FULL / CLIB_E_FULL / CS_E_* */
 ```
 
-The firmware provides three calls (main loop):
+The firmware provides four calls (main loop):
 
 - `app_card_slot(j)`: number j's entry, slice starts or presence changed. Read `cse_ent(j)` (its start in flash and
   where its frames lie on the card), `cse_chunks(j)` and `cse_plays(j)`, and update the sound under `plat_lock`.
@@ -69,6 +69,8 @@ The firmware provides three calls (main loop):
   room, and when a table is opened.
 - `app_card_cuts(j, f, max)`: the frames where notes start in number j's sample now (slices, kit hits): base keeps
   those places in flash.
+- `app_card_soon()`: 1 while a card sample may start any moment (a sequence running). Base then works as while one
+  sounds: a step at a time, never a blocking load or copy between two hits.
 
 A voice plays a number with `cs_start` and `cs_play` (cstream.h) from `cse_ent(j)`; the render reads the lower-rate
 copies from `cse_mips_of[j]`.

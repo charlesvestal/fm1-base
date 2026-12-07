@@ -175,6 +175,8 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              on the card by name, a table of which file each number holds, each number's start in the
                              app's flash windows, the rest streamed; long files packed in the background. Its own files
                              in /FM1/ and id_prefix on the card
+  card_bg = true             with card_samples: a sample taken while others play, in steps (CS_BG: cse_load_bg); off by
+                             default until its stalls are measured
   card_samples_dir = "/x"    with card_samples: the user's folder (CS_SAMPLES; "/samples" by default, which every
                              firmware keeping it shares)
   card_slots = 64            with card_samples: numbers a table (1..255; 32 by default; ~13 B of RAM each)
@@ -1930,7 +1932,8 @@ def card_flags():
         raise SystemExit("fm1.toml card_samples_dir: a folder from the card's root, as \"/samples\"")
     ident = re.sub(r"[^A-Za-z0-9_\-]", "_", CONF.get("id_prefix", NAME))
     return ["-DFM1B_CARDS=1", f"-DCS_NSLOT={slots + fixed}", f"-DCS_NFIX={fixed}", f'-DCS_SAMPLES="{folder}"', f'-DCS_DIR="/FM1/{ident}"',
-            *(["-DCS_LOWER_RATES=1"] if CONF.get("card_lower_rates") else [])]
+            *(["-DCS_LOWER_RATES=1"] if CONF.get("card_lower_rates") else []),
+            *(["-DCS_BG=1"] if CONF.get("card_bg") else [])]
 
 
 def o2_files():

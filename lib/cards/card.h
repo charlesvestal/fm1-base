@@ -32,6 +32,7 @@ void cs_conv(const uint8_t *b, int fmt, int ch, int16_t *o);
  * open there (for cs_read; the caller closes it), else closed. 0 or CS_E_* (keep then closed) */
 #include "fatfs/ff.h"
 int cs_open(const char *path, cs_src_t *s, FIL *keep);
+extern uint32_t cs_open_date;                    /* the last cs_open's file: fdate << 16 | ftime, 0 not known */
 /* n of the file's frames from f0, as int16 (ch each), into out: 0 or CS_E_IO */
 int cs_read(FIL *f, const cs_src_t *s, uint32_t f0, uint32_t n, int16_t *out);
 
