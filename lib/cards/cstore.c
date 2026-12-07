@@ -18,7 +18,8 @@
  * change of a number's entry, slice starts or presence is told to the app (app_card_slot). Main loop only (cards.c's
  * unity build, after card.c). */
 
-#define CSE_MAGIC 0x4553434Cu                  /* "LCSE" */
+#define CSE_MAGIC 0x3345434Cu                  /* "LCE3" (the slice points, a 576-byte head: "LCSE" before 2026-12-07,
+                                                 * not read, its file loaded again) */
 #define CSE_SEC 4096u
 #ifndef CSE_HEAD_MS
 #define CSE_HEAD_MS 30u                         /* a start's length at least (LOOM-8's measurements: a read's first block) */
@@ -32,9 +33,11 @@
 #define CSE_SLICE_MS 80u                        /* a slice's start kept (cs_chunks_t) */
 #define CSE_SLICE_MIN_MS 40u                    /* ... or this, when the longer ones find no room */
 #endif
-#define CSC_MAGIC 0x3253434Cu                  /* "LCS2": a slot's slice starts (packed as DD4 since 2026-12-06: those
-                                                 * before, "LCSC", are not read, their sectors free) */
-#define CSM_MAGIC 0x4D53434Cu                  /* "LCSM": a number's copies at lower rates (CS_LOWER_RATES) */
+#define CSC_MAGIC 0x3353434Cu                  /* "LCS3": a slot's slice starts (packed as DD4 since 2026-12-06, "LCS2";
+                                                 * a 576-byte head since 2026-12-07: those before are not read, their
+                                                 * sectors free) */
+#define CSM_MAGIC 0x334D434Cu                  /* "LCM3": a number's copies at lower rates (CS_LOWER_RATES; "LCSM"
+                                                 * before the 576-byte head, 2026-12-07) */
 #define CSM_NSEC 3u                             /* their starts' sectors (2: 29 ms of the quarter copy at 8 times
                                                  * its file's rate, shorter than a screen frame; 3: 43 ms) */
 

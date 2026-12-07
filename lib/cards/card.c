@@ -12,10 +12,45 @@ static uint32_t le16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] 
 static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
 
 /* ---- the WAV header ---- */
+/* the slice points from cue markers q (n of them, file frames, any order): slice 1 at the start, then one from each
+ * marker inside the sample, each slice CS_CUT_MIN frames or more (one closer than that to the last left out) */
+#define CS_CUT_MIN 64u
+static void cuts_from(cs_src_t *s, uint32_t *q, uint32_t n)
+{
+    uint32_t last = 0, k = 1;
+    for (uint32_t i = 1; i < n; i++)             /* (in order) */
+        for (uint32_t j = i; j > 0 && q[j - 1] > q[j]; j--) {
+            const uint32_t t = q[j];
+            q[j] = q[j - 1];
+            q[j - 1] = t;
+        }
+    s->ncut = 0;
+    memset(s->cut, 0, 2);                        /* (slice 1: from the start) */
+    for (uint32_t i = 0; i < n && k < CS_NCUT; i++) {
+        if (q[i] < last + CS_CUT_MIN || q[i] + CS_CUT_MIN > s->frames)
+            continue;
+        uint32_t r = q[i], f = 0;                /* (q[i] * 65536 / frames, its 16 bits one at a time: no 64-bit
+                                                  * division) */
+        for (int b = 0; b < 16; b++) {
+            r <<= 1;
+            f <<= 1;
+            if (r >= s->frames) {
+                r -= s->frames;
+                f |= 1u;
+            }
+        }
+        s->cut[2 * k] = (uint8_t)f;
+        s->cut[2 * k + 1] = (uint8_t)(f >> 8);
+        last = q[i];
+        k++;
+    }
+    if (k >= 2)
+        s->ncut = (uint8_t)k;
+}
 int cs_wav_parse(cs_rd_fn rd, void *ctx, uint32_t size, cs_src_t *s)
 {
     uint8_t h[40];
-    uint32_t off = 12, tag = 0, bits = 0, align = 0, dlen = 0;
+    uint32_t off = 12, tag = 0, bits = 0, align = 0, dlen = 0, cue[CS_NCUT], ncue = 0;
     int have_fmt = 0, have_data = 0;
     memset(s, 0, sizeof *s);
     if (size >= 512 && rd(ctx, 0, h, 24) == 0 && !memcmp(h, "CSP1", 4)) {   /* a packed copy */
@@ -28,6 +63,11 @@ int cs_wav_parse(cs_rd_fn rd, void *ctx, uint32_t size, cs_src_t *s)
         s->data = 512;
         if (s->ch < 1 || s->ch > 2 || !s->rate || (h[4] != CSP_PCM && h[4] != CSP_DD4))
             return CS_E_FMT;
+        if (rd(ctx, 24, h, 1) == 0 && h[0] >= 2u && h[0] <= CS_NCUT &&   /* (its source's slice points, as kept) */
+            rd(ctx, 25, s->cut, 2u * h[0]) == 0)
+            s->ncut = h[0];
+        else
+            memset(s->cut, 0, sizeof s->cut);
         if (h[4] == CSP_PCM) {
             s->fmt = CS_S16;
             s->bpf = (uint8_t)(2u * s->ch);
@@ -67,6 +107,12 @@ int cs_wav_parse(cs_rd_fn rd, void *ctx, uint32_t size, cs_src_t *s)
             s->data = body;
             dlen = len > room ? room : len;   /* (a recording cut short, or a streaming writer's 0xFFFFFFFF) */
             have_data = 1;
+        } else if (!memcmp(h, "cue ", 4) && len >= 4 && len <= room) {   /* (markers: a slice from each) */
+            uint8_t pt[24];
+            const uint32_t n = rd(ctx, body, h, 4) ? 0u : le32(h);
+            for (uint32_t i = 0; i < n && 4u + 24u * (i + 1u) <= len && ncue < CS_NCUT; i++)
+                if (rd(ctx, body + 4u + 24u * i, pt, 24) == 0)
+                    cue[ncue++] = le32(pt + 20);   /* (dwSampleOffset: its frame) */
         } else if (!memcmp(h, "smpl", 4) && len >= 36 && len <= room) {
             uint8_t lp[24];
             if (rd(ctx, body + 12, lp, 4) == 0 && le32(lp) >= 1u && le32(lp) <= 127u)
@@ -100,6 +146,7 @@ int cs_wav_parse(cs_rd_fn rd, void *ctx, uint32_t size, cs_src_t *s)
         return CS_E_EMPTY;
     if (!(s->ls < s->le && s->le <= s->frames))
         s->ls = s->le = CS_NO_LOOP;
+    cuts_from(s, cue, ncue);
     return 0;
 }
 
@@ -350,6 +397,8 @@ int cs_pack_begin(const char *src, const char *dst, int codec, uint8_t *work)
         o[4] = (uint8_t)codec;
         o[5] = s.ch;
         o[6] = s.root;                   /* (0: none said) */
+        o[24] = s.ncut;                  /* (its slice points: the count, then each as cs_src_t keeps them) */
+        memcpy(o + 25, s.cut, sizeof s.cut);
         for (int i = 0; i < 4; i++) {
             o[8 + i] = (uint8_t)(s.rate >> (8 * i));
             o[12 + i] = (uint8_t)(s.frames >> (8 * i));

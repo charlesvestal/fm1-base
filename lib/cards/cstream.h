@@ -29,6 +29,7 @@ enum { CS_U8 = 1, CS_S16, CS_S24, CS_S32, CS_F32,      /* a file's frames */
 #ifndef CS_SR
 #define CS_SR 44100.0f                   /* the voices' output rate (the app's; LOOM-8: synth.h SY_SR): their frames a second */
 #endif
+#define CS_NCUT 32                       /* slice points a sample keeps, at most (its cue markers) */
 #define CS_RUNS 12                       /* fragments a streamed file may have (more: CS_E_FRAG) */
 #define CS_NO_LOOP 0u
 
@@ -49,6 +50,10 @@ typedef struct {
     uint8_t nrun;
     uint16_t fps;                        /* CS_DD4: frames a sector (1016 mono, 504 stereo); else 0 */
     uint8_t root;                        /* its root note, a WAV's smpl chunk's (MIDI unity note); 0: none said (60) */
+    uint8_t ncut;                        /* its slice points, a WAV's cue markers: 0 none, else 2..CS_NCUT (slice 1 at
+                                          * the start, then a slice from each marker) */
+    uint8_t cut[2 * CS_NCUT];            /* each slice's start as a fraction of the frames, 16-bit (f * 65536 / frames,
+                                          * low byte first), in order: LOOM-8's sample points' layout (smp_cut_at) */
     cs_run_t run[CS_RUNS];
 } cs_src_t;
 
@@ -97,7 +102,7 @@ typedef struct {
     cs_chunk_t c[CS_NCH];
 } cs_chunks_t;
 #define CS_PATH 256
-#define CS_ENT_HEAD 512u
+#define CS_ENT_HEAD 576u                 /* (512 until 2026-12-07: the entry grew by the slice points) */
 typedef struct {
     uint32_t magic;
     uint32_t dead;                       /* 0xFFFFFFFF live, 0 dead */
