@@ -119,6 +119,15 @@ run sd-stream sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function
     -o $OUT/sd_stream_test tests/sd_stream_test.c && $OUT/sd_stream_test"
 run sd-stream-ahead sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function -DPLAT_HOST -DFM1B_SD_AHEAD=16 -DFM1B_SD_FINE=1 \
     -Iinclude -Ilib -Itests -o $OUT/sd_stream_ahead_test tests/sd_stream_test.c && $OUT/sd_stream_ahead_test"
+# card samples' streams (lib/cards: card.c, cstream.c, dd4enc.c) on a FAT volume in memory with a model of the FM-1's
+# time: every WAV format played back exactly, loops, pitch, fragments, packing; timing cases that must play clean;
+# then with the read ahead (fm1.toml sd_read_ahead)
+run cards-stream sh -c "$CC -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function -DPLAT_HOST -DFF_USE_MKFS=1 -DCS_LOWER_RATES=1 \
+    -Iinclude -Ilib -o $OUT/cards_stream_test tests/cards_stream_test.c lib/cards/cstream.c lib/cards/dd4enc.c -lm && \
+    $OUT/cards_stream_test"
+run cards-stream-ahead sh -c "$CC -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function -DPLAT_HOST -DFF_USE_MKFS=1 \
+    -DCS_LOWER_RATES=1 -DFM1B_SD_AHEAD=16 -Iinclude -Ilib -o $OUT/cards_stream_ahead_test tests/cards_stream_test.c \
+    lib/cards/cstream.c lib/cards/dd4enc.c -lm && $OUT/cards_stream_ahead_test"
 # disk mode (device/msc.c) against a faked computer: residue, no medium, "medium changed", a WRITE never reaching a
 # medium put in during it, sync's answers; and the SD drive's writes on the host simulator's plain streams
 run msc sh -c "$CC -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Idevice -o $OUT/msc_test \

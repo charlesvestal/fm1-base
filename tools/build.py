@@ -171,6 +171,15 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              plat.h; felucca-bsp usb.c FELUCCA_MSC), no USB MIDI or audio meanwhile
   sd = true                  a microSD card and its files (FM1B_SD: device/sd.c, lib/sd_fs.c, FatFs in lib/fatfs; plat_sd_* in
                              plat.h; felucca-bsp's fm1_sd_hw.h): a card mod, the m-card board on the FM-1 (docs/SD.md)
+  card_samples = true        with sd: card samples (FM1B_CARDS: lib/cards, docs/CARD-SAMPLES.md): every WAV in a folder
+                             on the card by name, a table of which file each number holds, each number's start in the
+                             app's flash windows, the rest streamed; long files packed in the background. Its own files
+                             in /FM1/ and id_prefix on the card
+  card_samples_dir = "/x"    with card_samples: the user's folder (CS_SAMPLES; "/samples" by default, which every
+                             firmware keeping it shares)
+  card_slots = 64            with card_samples: numbers a table (CS_NSLOT, 1..255; 32 by default; ~13 B of RAM each)
+  card_lower_rates = true    with card_samples: copies at half and a quarter of the rate, for samples pitched far up
+                             (CS_LOWER_RATES)
   sd_read_ahead = 16         with sd: an app's read stream (plat_sd_read_open) read ahead in SPI1's interrupt, up to this many
                              blocks (FM1B_SD_AHEAD: device/sd_ahead.h; ~544 B of the pool each), so the card streams on
                              while the render holds the main loop up. 0 (the default): read as plat_sd_read_next asks
@@ -1496,12 +1505,11 @@ def build_app():
     o2_more = [*CONF.get("o2_cflags", []),
                *[a for h in CONF.get("o2_include", []) for a in ("-include", str((APP / h).resolve().relative_to(ROOT)))]]
     o2_units = []
-    for u in CONF.get("o2", []):
-        for f in (sorted(APP.glob(u)) if any(ch in u for ch in "*?[") else [APP / u]):
-            o = OUT / "o2" / ("_".join(f.relative_to(APP).with_suffix("").parts) + ".o")
-            units.append(("cc", *o2, *o2_more, *inc(f.parent), *ir_out, f, "-o", o.with_suffix(".ll") if ir else o))
-            objs.append(o)
-            o2_units.append((f, o))
+    for f in o2_files():
+        o = OUT / "o2" / (unit_name(f) + ".o")
+        units.append(("cc", *o2, *o2_more, *inc(f.parent), *ir_out, f, "-o", o.with_suffix(".ll") if ir else o))
+        objs.append(o)
+        o2_units.append((f, o))
     jieli = (BLE and not OWN) or WIFI             # JieLi's libraries linked (the shim, LTO)
     b_units, b_objs, b_libs = radio_units() if jieli else ([], [], [])
     tc_all(*units, *b_units)
@@ -1518,7 +1526,7 @@ def build_app():
                 raise SystemExit(f"build: {ir} failed")
         ir_pass(OUT / "unity.ll", OUT / "unity.pass.ll")
         for f, o in o2_units:
-            ir_pass(o.with_suffix(".ll"), o.with_suffix(".pass.ll"), str(f.relative_to(APP)))
+            ir_pass(o.with_suffix(".ll"), o.with_suffix(".pass.ll"), os.path.relpath(f, APP))
         opt = [f for f in flags if not f.startswith(("-I", "-D", "-W"))]
         cg = [("cc", *opt, "-c", OUT / "unity.pass.ll", "-o", OUT / "unity.o"),
               *[("cc", *[f if f not in ("-Os", "-Oz") else "-O2" for f in opt], "-c", o.with_suffix(".pass.ll"), "-o", o)
@@ -1897,9 +1905,33 @@ def mmio_check():
     return errors
 
 
+def card_flags():
+    """fm1.toml card_samples and its settings (lib/cards/cards.h)"""
+    if not CONF.get("card_samples"):
+        return []
+    if not CONF.get("sd"):
+        raise SystemExit("fm1.toml card_samples needs sd = true")
+    slots = int(CONF.get("card_slots", 32))
+    if not 1 <= slots <= 255:
+        raise SystemExit("fm1.toml card_slots: 1 to 255")
+    folder = CONF.get("card_samples_dir", "/samples")
+    if not re.fullmatch(r"/[A-Za-z0-9_\-/]{1,30}", folder) or folder.endswith("/"):
+        raise SystemExit("fm1.toml card_samples_dir: a folder from the card's root, as \"/samples\"")
+    ident = re.sub(r"[^A-Za-z0-9_\-]", "_", CONF.get("id_prefix", NAME))
+    return ["-DFM1B_CARDS=1", f"-DCS_NSLOT={slots}", f'-DCS_SAMPLES="{folder}"', f'-DCS_DIR="/FM1/{ident}"',
+            *(["-DCS_LOWER_RATES=1"] if CONF.get("card_lower_rates") else [])]
+
+
 def o2_files():
-    """the o2 units, their globs expanded"""
-    return [f for u in CONF.get("o2", []) for f in (sorted(APP.glob(u)) if any(ch in u for ch in "*?[") else [APP / u])]
+    """the o2 units, their globs expanded; card samples' own (lib/cards) with card_samples"""
+    return [*(f for u in CONF.get("o2", []) for f in (sorted(APP.glob(u)) if any(ch in u for ch in "*?[") else [APP / u])),
+            *((SRC / "lib" / "cards" / "cstream.c", SRC / "lib" / "cards" / "dd4enc.c") if CONF.get("card_samples") else ())]
+
+
+def unit_name(f):
+    """an o2 unit's object name: its path under the app (fm1-base's own: base_ and its path under fm1-base)"""
+    return "_".join(f.relative_to(APP).with_suffix("").parts) if APP in f.parents else \
+        "base_" + "_".join(f.relative_to(SRC).with_suffix("").parts)
 
 
 def o2_objects(cc, base_flags, out):
@@ -1908,7 +1940,7 @@ def o2_objects(cc, base_flags, out):
     extra = [*CONF.get("o2_cflags", []), *[a for h in CONF.get("o2_include", []) for a in ("-include", str(APP / h))],
              *slot_flags()]
     out.mkdir(parents=True, exist_ok=True)
-    jobs = [(f, out / ("_".join(f.relative_to(APP).with_suffix("").parts) + ".o")) for f in o2_files()]
+    jobs = [(f, out / (unit_name(f) + ".o")) for f in o2_files()]
 
     def one(job):
         f, o = job
@@ -2047,6 +2079,7 @@ def opt_flags():
         flags.append("-DFM1B_SD_FINE=1")
     if CONF.get("sd") and CONF.get("sd_sck_hd"):
         flags.append("-DFM1_SD_SCK_HD=1")
+    flags += card_flags()
     if CONF.get("lcd_slow_newer"):
         flags.append("-DFM1B_LCD_SLOW_NEWER=1")   # (lcd.c LCD_BAUD_NEWER 4: 12 MHz on a newer FM-1, with lcd_panel)
     if usb_audio_channels() > 2:

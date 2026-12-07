@@ -47,6 +47,8 @@
  *                           (wifi_own.c un_*, wifi/wifi_usbnet.h; plat_usb_net_*)
  *   FM1B_SD 0               a microSD card on the LCD's SPI1 and its FAT files (fm1.toml sd = true: sd.c, lib/sd_fs.c,
  *                           lib/fatfs; felucca-bsp's fm1_sd_hw.h)
+ *   FM1B_CARDS 0            card samples from the SD card (fm1.toml card_samples = true: lib/cards, docs/CARD-SAMPLES.md;
+ *                           needs FM1B_SD)
  *   FM1B_BACKUP 0           backup and restore of the app's objects over USB (fm1.toml backup = true: backup.c)
  *   FM1B_RES 0              the resource region (fm1.toml resources = FILE: res.c; with backup)
  *   FM1B_CPU2 0             the second core (fm1.toml cpu2 = true: cpu2.c, felucca-bsp's fm1_cpu1.h)
@@ -587,6 +589,9 @@ static int cp_obj_read(uint32_t obj, uint32_t off, uint8_t *dst, uint32_t n)   /
 #endif
 #ifdef APP_BTDEV
 #include "btdev.c"                /* Bluetooth MIDI devices for an app's page (lib/btdev.h) */
+#endif
+#if FM1B_CARDS
+#include "cards/cards.c"           /* card samples (lib/cards, fm1.toml card_samples) */
 #endif
 #include "app.c"
 #include "main_fm1.c"

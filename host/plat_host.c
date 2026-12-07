@@ -2020,6 +2020,9 @@ static int ann_wire_send(const uint8_t *p, uint32_t n)
 #ifdef APP_BTDEV
 #include "btdev.c"
 #endif
+#if FM1B_CARDS
+#include "cards/cards.c"           /* card samples (lib/cards, fm1.toml card_samples) */
+#endif
 #include "app.c"
 
 #if FM1B_COMPANION
