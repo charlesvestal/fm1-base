@@ -160,6 +160,9 @@
 #ifndef FM1B_COMPANION
 #define FM1B_COMPANION 0                        /* fm1.toml companion = true */
 #endif
+#ifndef FM1B_CARD_FILES
+#define FM1B_CARD_FILES 0                       /* fm1.toml card_files = true */
+#endif
 #ifdef __linux__
 #define _GNU_SOURCE                             /* (open_memstream: --serve) */
 #endif
