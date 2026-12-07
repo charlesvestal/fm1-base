@@ -1161,6 +1161,13 @@ int app_stats_quiet(void);
  * and these: int app_backup_playing(void) (1: no restore now, STOP FIRST), void app_backup_flush(void) (what is not
  * saved yet, saved: a backup starts), void app_backup_hold(int on) (no saving while a backup streams),
  * void app_backup_restored(void) (everything from the flash again)
+ * APP_BACKUP_ELSEWHERE (optional, app.h): objects the app keeps somewhere else (LOOM-8's card build: the projects
+ * not open, on the SD card), with these three: int app_backup_get(uint32_t obj, uint32_t *len, uint32_t *crc) (1: the
+ * app's, its length (0: absent) and CRC-32; 0: the flash's, as ever; -1: the app's but out of reach now, the backup
+ * fails); int app_backup_read(uint32_t obj, uint32_t off, void *dst, uint32_t n) (0 = ok: n bytes of it from off);
+ * int app_backup_put(uint32_t obj, const void *src, uint32_t len) (a restore's pooled object: 1 the app staged it,
+ * its flash copies are erased at the commit, and the app makes it current in app_backup_restored; 0 the flash's; < 0
+ * failed). A restore refused or failed calls no app_backup_restored: the app drops what it staged (app_ui_init)
  *
  * Companion services over USB (fm1.toml companion = true: FM1B_COMPANION 1, device/companion.c; docs/COMPANION.md,
  * tools/fm1_companion.py): a computer asks what the firmware is and has (the platform services built, APP_NAME,

@@ -146,8 +146,9 @@ static struct {
     uint32_t off, crc;                                /* bytes sent, their CRC-32 */
     uint32_t last;                                    /* ota_now_ms() of the start / the last frame out */
     const uint8_t *p;                                 /* the segment being sent; 0: an object's body, from the flash */
-    uint32_t n, len, at;                              /* (at: the body's next byte on the flash) */
+    uint32_t n, len, at;                              /* (at: the body's next byte on the flash, or in the app's object) */
     uint8_t seg[BU_HEAD];
+    uint8_t app;                                      /* the object being sent is the app's (APP_BACKUP_ELSEWHERE) */
 } bu;
 
 static uint8_t bu_msg[6 + 4 + BU_CHUNK + 1], bu_wire[2 + ((6 + 4 + BU_CHUNK + 1) * 8 + 6) / 7];
@@ -172,7 +173,7 @@ static int bu_frame(uint32_t cmd, const uint8_t *body, uint32_t n)   /* ota.c's 
     return bu_send(bu_wire, w);
 }
 
-/* the next segment of the image into bu.p / bu.n; 0 at the end */
+/* the next segment of the image into bu.p / bu.n; 0 at the end, -1 failed (an app object out of reach) */
 static int bu_next(void)
 {
     st_hdr_t h;
@@ -197,6 +198,24 @@ static int bu_next(void)
             return 1;
         }
         bu.len = 0;                                   /* the object as st_load sees it (none, or damaged: absent) */
+        bu.app = 0;
+#ifdef APP_BACKUP_ELSEWHERE
+        {
+            uint32_t al, ac;
+            const int w = app_backup_get(bu_obj(bu.i), &al, &ac);
+            if (w < 0) {                              /* (the app's, out of reach now: the card out) */
+                bu.state = BU_S_END;
+                return -1;
+            }
+            if (w > 0) {
+                bu.app = 1;
+                bu.len = al;
+                bu.at = 0;
+                h.crc = ac;
+            }
+        }
+        if (!bu.app)
+#endif
         {
             int c = st_current(bu_obj(bu.i), &h);     /* (its payload checked against h.crc) */
             if (c >= 0 && h.len <= ST_PAYLOAD_MAX) {
@@ -261,13 +280,22 @@ static void bu_step(void)
     while (n < BU_CHUNK) {
         uint32_t k;
         if (!bu.n) {
-            if (!bu_next())
+            const int r = bu_next();
+            if (r < 0) {
+                bu_stop();                            /* (the host sees no end: the backup failed) */
+                return;
+            }
+            if (!r)
                 break;
             continue;
         }
         k = bu.n < BU_CHUNK - n ? bu.n : BU_CHUNK - n;
         if (!bu.p) {                                  /* an object's body, from its copy */
+#ifdef APP_BACKUP_ELSEWHERE
+            if (bu.app ? app_backup_read(bu_obj(bu.i - 1u), bu.at, b + 4 + n, k) : st_read(bu.at, b + 4 + n, k)) {
+#else
             if (st_read(bu.at, b + 4 + n, k)) {
+#endif
                 bu_stop();                            /* (the host sees no end: the backup failed) */
                 return;
             }
@@ -341,6 +369,17 @@ static int rs_stage(rs_ent_t *e)
     if (st_pooled(e->obj)) {                          /* a sector no current copy holds (storage.c's rank), one each */
         uint32_t i;
         e->seq = st_pool_maxseq(e->obj) + 1u;
+#ifdef APP_BACKUP_ELSEWHERE
+        {
+            const int w = app_backup_put(e->obj, bu_buf, e->len);   /* the app's: staged, its copies here erased */
+            if (w < 0)
+                return RS_E_PROG;
+            if (w > 0) {
+                e->copy = RS_DROP;
+                return 0;
+            }
+        }
+#endif
 #ifdef APP_STORE_POOL_EMPTY
         if (e->len && APP_STORE_POOL_EMPTY(e->obj, bu_buf, e->len))
             e->len = 0;                               /* (an older backup's placeholder: no sector, storage.c) */
@@ -528,6 +567,17 @@ static int rs_rewrite(void)
 #ifdef APP_STORE_POOL_EMPTY
         if (st_pooled(bu_obj(i)) && APP_STORE_POOL_EMPTY(bu_obj(i), bu_buf, len))
             len = 0;                                  /* (an older backup's placeholder: no sector, storage.c) */
+#endif
+#ifdef APP_BACKUP_ELSEWHERE
+        {
+            const int w = st_pooled(bu_obj(i)) ? app_backup_put(bu_obj(i), bu_buf, len) : 0;
+            if (w < 0)
+                return RS_E_PROG;
+            if (w > 0) {
+                rs_show(95u + (i + 1u) * 5u / BU_NOBJ);
+                continue;
+            }
+        }
 #endif
         if (st_save(bu_obj(i), bu_buf, len))
             return RS_E_PROG;

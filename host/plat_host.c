@@ -96,6 +96,7 @@
  *   restore FILE                 (FM1B_BACKUP) a backup put back as the device does once SEL answers its question:
  *                                checked whole, every object replaced, everything reloaded; refused while playing
  *                                (STOP FIRST) or when damaged: nothing changes (expect restore_rc: 0, 10 playing)
+ *   backupfails FILE             (FM1B_BACKUP) a backup that must fail (an object the app keeps elsewhere out of reach)
  *   backup_damage FILE           (FM1B_BACKUP) a byte of a backup file changed (at its middle)
  *   sysex HEX..                  a SysEx frame from the computer (F0 .. F7, hex, spaces allowed), as the device takes
  *                                it: to the app (APP_SYSEX: app_sysex gets the bytes between F0 and F7), or dropped (no
@@ -2135,7 +2136,7 @@ static uint32_t sim_crc32(uint32_t c, const uint8_t *p, size_t n)
 static void sim_wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t sim_rd32(const uint8_t *p) { return p[0] | p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint8_t sim_img[16 + SIM_NOBJ * (8 + PLAT_STORE_MAX) + 4];
-static size_t sim_backup_image(void)              /* the image into sim_img: its length */
+static size_t sim_backup_image(void)              /* the image into sim_img: its length (0: failed) */
 {
     size_t n = 16;
     int playing = app_backup_playing() != 0;
@@ -2149,8 +2150,19 @@ static size_t sim_backup_image(void)              /* the image into sim_img: its
     for (int i = 0; i < SIM_NOBJ; i++) {
         uint32_t o = sim_objs[i], len = store_len[o] > 0 ? (uint32_t)store_len[o] : 0;
         uint8_t *r = sim_img + n;
-        r[0] = (uint8_t)o, r[1] = (uint8_t)(o >> 8), r[2] = (uint8_t)len, r[3] = (uint8_t)(len >> 8);
+#ifdef APP_BACKUP_ELSEWHERE
+        uint32_t ac;
+        const int w = app_backup_get(o, &len, &ac);   /* (the app's: elsewhere, as backup.c asks) */
+        if (w < 0 || (w > 0 && len && app_backup_read(o, 0, r + 8, len)))
+            return 0;
+        if (!w) {
+            len = store_len[o] > 0 ? (uint32_t)store_len[o] : 0;
+            memcpy(r + 8, store[o], len);
+        }
+#else
         memcpy(r + 8, store[o], len);
+#endif
+        r[0] = (uint8_t)o, r[1] = (uint8_t)(o >> 8), r[2] = (uint8_t)len, r[3] = (uint8_t)(len >> 8);
         sim_wr32(r + 4, sim_crc32(0, r + 8, len));
         n += 8 + len;
     }
@@ -2160,7 +2172,10 @@ static size_t sim_backup_image(void)              /* the image into sim_img: its
 static int sim_backup(const char *path)
 {
     size_t n = sim_backup_image();
-    FILE *f = fopen(path, "wb");
+    FILE *f;
+    if (!n)
+        return -1;
+    f = fopen(path, "wb");
     if (!f)
         return -1;
     fwrite(sim_img, 1, n, f);
@@ -2201,9 +2216,20 @@ static int sim_restore_image(size_t n)            /* sim_img's n bytes: 0, or ba
             store_len[o] = -1;
             continue;
         }
+        pos += 8 + len;
+#ifdef APP_BACKUP_ELSEWHERE
+        {
+            const int w = app_backup_put(o, r + 8, len);   /* (the app's: staged, the store's copy erased) */
+            if (w < 0)
+                return 7;
+            if (w > 0) {
+                store_len[o] = -1;
+                continue;
+            }
+        }
+#endif
         memcpy(store[o], r + 8, len);
         store_len[o] = len ? (int)len : -1;       /* (an empty object: none, as storage.c's st_load) */
-        pos += 8 + len;
     }
     app_panic();
     app_backup_restored();
@@ -3626,6 +3652,13 @@ int main(int argc, char **argv)
                 app_say(restore_rc == 10 ? "STOP FIRST" : "RESTORE FROM USB",
                         !restore_rc ? "RESTORED" : restore_rc == 10 ? "then restore" : "NOT RESTORED");
             }
+            run_ms(1);
+        } else if (!strcmp(cmd, "backupfails")) {     /* backupfails FILE: a backup that must fail (an app's object out of
+                                                       * reach: APP_BACKUP_ELSEWHERE), nothing written */
+            out_path(out, sizeof out, dir, a);
+            const int ok = sim_backup(out) != 0;
+            printf("%s backupfails\n", ok ? "  ok" : "FAIL");
+            fails += !ok;
             run_ms(1);
         } else if (!strcmp(cmd, "backup_damage")) {   /* a byte of a backup file changed (at its middle) */
             FILE *bf;
