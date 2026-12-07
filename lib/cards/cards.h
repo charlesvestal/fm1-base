@@ -123,5 +123,8 @@ static void app_card_slot(int j);               /* number j's entry, slice start
 static void app_card_used(uint32_t *m);         /* the numbers in use set in m (CS_NSLOT bits, words of 32, cleared) */
 static int app_card_cuts(int j, uint32_t *f, int max);   /* the frames where notes start in number j's sample now (slices,
                                                    * kit hits), up to max: their count */
+static void app_card_scanning(uint32_t files, int sorting);   /* (clib_scan, as it goes) the samples folder being read
+                                                 * (files found so far) or its list sorted: a long wait with many files, a
+                                                 * screen of progress (the app's) */
 static int app_card_soon(void);                 /* a card sample may start any moment (the sequencer running): the store
                                                  * then works as while one sounds, a step at a time, never blocking */

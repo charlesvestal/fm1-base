@@ -134,6 +134,8 @@ static uint32_t walk(FIL *l, FIL *o, uint32_t *sig, uint32_t *nb)
         }
         if (!is_wav(fi.fname, k))
             continue;
+        if (!(n & 31u))
+            app_card_scanning(n, 0);             /* (every 32 files: the app shows how far) */
         r->size = (uint32_t)fi.fsize;
         r->date = (uint32_t)fi.fdate << 16 | fi.ftime;
         r->hash = fnv(2166136261u, r->path, a + k);
@@ -243,6 +245,7 @@ int clib_scan(void)
         bad = f_close(&o) != FR_OK;
     }
     for (uint32_t r = CLIB_RUN_B; !bad && r < nb; r *= 2u) {   /* (each pass ORDER into ORDER_T, then back) */
+        app_card_scanning(n, 1);
         bad = merge_pass(CLIB_ORDER, CLIB_ORDER "_T", r, nb);
         f_unlink(CLIB_ORDER);
         bad = bad || f_rename(CLIB_ORDER "_T", CLIB_ORDER) != FR_OK;
