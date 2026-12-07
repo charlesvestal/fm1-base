@@ -10,7 +10,7 @@
 // or new CardFiles(link) on a link a page has already (send(bytes), read(ms) -> a SysEx message or null: the backup
 // page's).
 
-import { pairs, IS_BLUETOOTH } from "./fm1ports.js";
+import { pairs, IS_BLUETOOTH, usualName } from "./fm1ports.js";
 
 // the update protocol's framing and zlib's CRC-32, its own (a page may inline this file alone, in a function)
 function cfFrame(cmd, body) {
@@ -91,11 +91,13 @@ export class CardFiles {
 
   // one request -> its answer's body (status first); sent again once when no answer comes
   async ask(cmd, body) {
+    const sent = cfFrame(cmd, body), echo = (p) => p.length === sent.length && p.every((b, i) => b === sent[i]);
     for (let t = 0; t < 2; t++) {
-      this.link.send(cfFrame(cmd, body));
+      this.link.send(sent);
       for (const end = Date.now() + this.timeout; Date.now() < end;) {
         const p = await this.link.read(end - Date.now());
         if (!p) break;
+        if (echo(p)) continue;                // (a loopback port, macOS's IAC Driver say: the request itself, not an answer)
         const f = cfParse(p);
         if (f && f.cmd === cmd && f.body.length) return f.body;
       }
@@ -180,14 +182,16 @@ export class CardFiles {
 // the first FM-1 among midi's ports that answers a card request (a stat of "/"): a CardFiles, or null. want(name) picks
 // ports by name (all by default)
 export async function findCard(midi, want = () => true, timeout = 600) {
-  for (const p of pairs(midi).filter((p) => !IS_BLUETOOTH(p.name) && want(p.name))) {
+  const ps = pairs(midi).filter((p) => !IS_BLUETOOTH(p.name) && want(p.name));
+  for (const p of [...ps.filter((p) => usualName(p.name)), ...ps.filter((p) => !usualName(p.name))]) {   // (FM-1's names first)
     try { await p.input.open(); await p.output.open(); } catch (_) { continue; }
     const c = new CardFiles(new PortLink(p.input, p.output), timeout);
     try {
-      await c.ask(CF.STAT, z("/"));
+      const a = await c.ask(CF.STAT, z("/"));
+      if (a[0] > CF_E.EXISTS) throw new Error("not a card's answer");   // (any status of the card's: the FM-1, a card in or not)
       c.timeout = 3000;
       return c;
-    } catch (_) { c.close(); }
+    } catch (e) { c.close(); }
   }
   return null;
 }
