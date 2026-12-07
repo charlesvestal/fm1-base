@@ -46,12 +46,14 @@ static uint32_t fnv(uint32_t h, const void *p, uint32_t n)
     return h;
 }
 
-static int is_wav(const char *n, uint32_t k)
+static int is_wav(const char *n, uint32_t k)    /* a sample's file: a WAV, or a packed one (.csp: card.c's CSP1, made
+                                                 * on a computer: it plays at once, no packing on the device) */
 {
     if (k < 5)
         return 0;
     n += k - 4;
-    return n[0] == '.' && (n[1] | 32) == 'w' && (n[2] | 32) == 'a' && (n[3] | 32) == 'v';
+    return n[0] == '.' && (((n[1] | 32) == 'w' && (n[2] | 32) == 'a' && (n[3] | 32) == 'v') ||
+                           ((n[1] | 32) == 'c' && (n[2] | 32) == 's' && (n[3] | 32) == 'p'));
 }
 
 static void clib_key(clib_key_t *k, const char *path, uint32_t i)
