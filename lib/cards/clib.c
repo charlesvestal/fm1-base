@@ -351,7 +351,7 @@ static int clib_take_rec(clib_rec_t *r)
     uint32_t used[CS_NW];
     int j, rc, k = -1;
     clib_used(used);
-    for (j = 0; j < CS_NSLOT; j++) {
+    for (j = 0; j < CS_NTAB; j++) {
         tab(CLIB_CUR, j, t, 0);
         if (same(r->path, t->path) && cse_slot[j])
             return j;
@@ -385,7 +385,7 @@ int clib_pos(int j)
     clib_rec_t *r = CLIB_R;
     clib_key_t k, m;
     uint32_t lo = 0, hi = clib_n;
-    if (j < 0 || j >= CS_NSLOT || !clib_n)
+    if (j < 0 || j >= CS_NTAB || !clib_n)
         return -1;
     tab(CLIB_CUR, j, r, 0);
     if (memcmp(r->path, CLIB_DIR "/", sizeof CLIB_DIR))
@@ -414,7 +414,7 @@ int clib_name(uint32_t i, char *o)
     name_of(CLIB_R->path, o);
     return 0;
 }
-int clib_tab_get(int j, clib_rec_t *r) { return j < 0 || j >= CS_NSLOT || tab(CLIB_CUR, j, r, 0) || !r->path[0]; }
+int clib_tab_get(int j, clib_rec_t *r) { return j < 0 || j >= CS_NTAB || tab(CLIB_CUR, j, r, 0) || !r->path[0]; }
 
 /* a file missing (r: its path, size and date): one of the same size and date in the list (renamed or moved), its
  * path into r. 0 found */
@@ -454,16 +454,18 @@ void clib_open(const char *name)
     if (name && f_stat(tab_path(name), &fi) == FR_OK)
         clib_copy(tab_path(name), CLIB_CUR);
     clib_used(used);
-    for (int j = 0; j < CS_NSLOT; j++)           /* (those it doesn't use first: their room) */
+    for (int j = 0; j < CS_NSLOT; j++)           /* (those it doesn't use first: their room; the app's own too) */
         if (!BIT(used, j)) {
             cse_clear(j);
+            if (j >= CS_NTAB)
+                continue;
             tab(CLIB_CUR, j, r, 0);
             if (r->path[0]) {
                 memset(r, 0, CLIB_REC);
                 tab(CLIB_CUR, j, r, 1);
             }
         }
-    for (int j = 0; j < CS_NSLOT; j++) {
+    for (int j = 0; j < CS_NTAB; j++) {
         if (!BIT(used, j) || tab(CLIB_CUR, j, r, 0) || !r->path[0] || slot_holds(j, r->path))
             continue;
         if (f_stat(r->path, &fi) != FR_OK) {
@@ -498,7 +500,7 @@ int clib_boot(void)
         return 0;
     cs_mkdirs();
     f_mkdir(CS_DIR "/TAB");
-    for (int j = 0; j < CS_NSLOT; j++) {
+    for (int j = 0; j < CS_NTAB; j++) {
         const cs_ent_t *e = cse_slot[j];
         memset(r, 0, CLIB_REC);
         if (e) {                                 /* (its packed copy's: the file it was made from, from the list) */
@@ -526,7 +528,7 @@ void clib_keep(int g, int q, int j)
     if (plat_sd_state() != 1 || q < 0 || q >= CS_KEEP_G)
         return;
     memset(r, 0, CLIB_REC);
-    if (j >= 0 && j < CS_NSLOT)
+    if (j >= 0 && j < CS_NTAB)
         tab(CLIB_CUR, j, r, 0);
     cs_mkdirs();
     file_at(CLIB_KEEP, (uint32_t)(g * CS_KEEP_G + q) * CLIB_REC, r, CLIB_REC, 1);

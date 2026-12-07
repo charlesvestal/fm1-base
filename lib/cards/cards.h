@@ -41,7 +41,11 @@
 #define CLIB_REC 256u
 #define CLIB_PATH (CLIB_REC - 16u)       /* a path, with its 0 (the list's: under CS_SAMPLES; a table's: whole) */
 #define CLIB_TAB_NAME 16                 /* a table's name, with its 0 */
-typedef char cs_nslot_ok[CS_NSLOT > 0 && CS_NSLOT <= 255 ? 1 : -1];
+#ifndef CS_NFIX
+#define CS_NFIX 0                        /* the last CS_NFIX numbers: the app's own (fm1.toml card_fixed), not the tables' */
+#endif
+#define CS_NTAB (CS_NSLOT - CS_NFIX)     /* the numbers the tables hold */
+typedef char cs_nslot_ok[CS_NSLOT > 0 && CS_NSLOT <= 255 && CS_NFIX >= 0 && CS_NTAB > 0 ? 1 : -1];
 
 enum { CSE_E_FULL = -8,                  /* no room in the flash windows for the start */
        CSE_E_RATE = -9,                  /* its rate outside 4000 .. 65535 Hz */

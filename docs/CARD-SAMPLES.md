@@ -10,6 +10,9 @@ Samples played from the SD card, for any firmware: `card_samples = true` in fm1.
 - Numbers for files: a table of which file each number holds (`card_slots` numbers, 32 by default). The firmware
   stores a number where it would store a sample; base keeps which file it means. Renamed and moved files are found
   again by size and date.
+- Numbers of the firmware's own (`card_fixed`): after the table's, for files the firmware names itself (its built-in
+  sounds on the card, for example). No table holds them and picking a file never gives one out; the firmware loads
+  them with `cse_load`, and base frees them like any number the firmware doesn't use.
 - Notes that start at once: each number's first 30 ms (or the whole sample, up to 48 KB) is kept in flash windows
   the firmware gives, and the rest streams from the card into rings.
 - Long files packed in the background as DD4 (4-bit, about a quarter of 16-bit), so more voices stream at once.
@@ -92,6 +95,7 @@ sd = true
 card_samples = true
 card_samples_dir = "/samples"  # the default
 card_slots = 32                # numbers a table, 1..255
+card_fixed = 0                 # numbers after those, the firmware's own (card_slots + card_fixed up to 255)
 card_lower_rates = false       # half and quarter-rate copies, for samples pitched far up
 ```
 
