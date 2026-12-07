@@ -332,6 +332,16 @@ static void streams_off(int k, int n)
     plat_unlock(f0);
 }
 
+/* a stream plays slot j's sample (a note of it still ringing) */
+static int slot_sounds(int j)
+{
+    const cs_src_t *s = cse_slot[j] ? &cse_slot[j]->src : 0;
+    for (int i = 0; s && i < cse_nst; i++)
+        if (cse_st[i].src == s)
+            return 1;
+    return 0;
+}
+
 /* n free sectors in one window: the first, or -1 */
 static int alloc(int n)
 {
@@ -1023,7 +1033,9 @@ static int csm_room_for(float lead)
             return 0;
         l[i] = &cse_st[i];
     }
-    return cs_lead(l, n, 0.0f) >= lead;
+    return cs_lead(l, n, lead) >= 0.0f;          /* (lead, or 3/4 of a ring that holds less: a stereo 16-bit ring is 93 ms,
+                                                  * so a 100 ms lead was never there and a slice start job waited for
+                                                  * ever while the sequencer ran, 2026-12-07) */
 }
 static int csm_room(void) { return csm_room_for(CSM_LEAD); }
 static int csc_room(int erase) { return csm_room_for(erase ? CL_LEAD_ERASE : CSM_LEAD); }
@@ -1177,10 +1189,11 @@ int cse_preparing(int j)
  * written once it has stood for a second and no card sample sounds (a flash write holds the pump up, as autosave's) */
 static uint32_t csc_tried[CS_NSLOT];            /* the free sectors (+1) when slot j's starts were last written or
                                                   * found no room to grow: not tried again until that changes */
+static int16_t cse_which = -1;                  /* (cse_tick's: kept for cse_jobs) */
 void cse_tick(void)
 {
     static uint32_t last, since;
-    static int16_t which = -1;                    /* the first slot whose starts differ, since `since` */
+    int16_t which = cse_which;                    /* the first slot whose starts differ, since `since` */
     csc_want_t *const w = (csc_want_t *)(void *)cs_work;   /* (main loop's, free now; read only, never a flash write's
                                                            * source) */
     const uint32_t now = plat_ms();
@@ -1197,6 +1210,11 @@ void cse_tick(void)
     if (now - last < 250u || plat_sd_state() != 1 || cj.j >= 0)
         return;
     last = now;
+    for (int j = 0; j < CS_NSLOT; j++)          /* (slice starts no track wants now freed first: their room for the
+                                                  * ones wanted; a sample picked over another kept the old one's until
+                                                  * after its own were written short, 2026-12-07) */
+        if (csc_slot[j] && cse_slot[j] && !slot_sounds(j) && csc_wants(j, w, CSE_SLICE_MIN_MS) == 0)
+            csc_drop(j);
     for (int j = 0; j < CS_NSLOT; j++) {
         if (!cse_slot[j] || !BIT(cse_here, j))
             continue;
@@ -1209,6 +1227,10 @@ void cse_tick(void)
                  * Tried again only after the free room changes, so a rewrite that gets no further isn't repeated */
                 const uint32_t free_now = (uint32_t)cse_free_sectors();
                 if (!(ms < CSE_SLICE_MS || (csc_slot[j]->rsv & CSC_PART)) || csc_tried[j] == free_now + 1u)
+                    continue;
+                /* not while samples play or may: the rewrite drops these first, and every hit then came from the
+                 * card for the seconds the new ones took (2026-12-07) */
+                if (cs_busy())
                     continue;
                 const unsigned up = csc_slot[j]->rsv & CSC_PART ? ms : ms < CSE_SLICE_MIN_MS ? CSE_SLICE_MIN_MS : ms + 10u;
                 n = csc_wants(j, w, up);
@@ -1226,7 +1248,7 @@ void cse_tick(void)
                 continue;
         }
         if (which != j) {
-            which = (int16_t)j;
+            cse_which = which = (int16_t)j;
             since = now;
         } else if (now - since >= 1000u) {
             /* the longest starts that find room; at the shortest, as many as do. A window is 27 sectors at most: a
@@ -1247,9 +1269,18 @@ void cse_tick(void)
                 csc_rc = csc_write(j, w, n, CSE_SLICE_MIN_MS | CSC_PART);
             }
             csc_tried[j] = (uint32_t)cse_free_sectors() + 1u;
-            which = -1;
+            cse_which = which = -1;
         }
         return;                                  /* (one slot at a time) */
     }
-    which = -1;
+    cse_which = which = -1;
+}
+/* (measuring) the store's jobs: the load going, the slice starts' job, the copies' job, the slot whose starts are
+ * waited for (each -1: none) */
+void cse_jobs(int32_t *o)
+{
+    o[0] = cl.j;
+    o[1] = cj.j;
+    o[2] = csm_job;
+    o[3] = cse_which;
 }
