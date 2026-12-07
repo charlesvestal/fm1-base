@@ -197,6 +197,10 @@ int32_t app_param_get(uint32_t i);
 int32_t app_param_set(uint32_t i, int32_t v);      /* -> the value now */
 #define APP_PARAM_EPOCH 1                          /* optional: parameters from this index on change meaning (another */
 uint32_t app_param_epoch(void);                    /* engine's): a new number when they did; watching takes them anew */
+#define APP_PARAM_COUNT                            /* optional: uint32_t app_param_count(void), how many there are, and */
+#define APP_PARAM_FIND                             /* int app_param_find(uint32_t id), its index (-1 none): for an app
+                                                      whose app_param is costly (a get, a set and an info ask them once,
+                                                      not each parameter in turn) */
 ```
 
 All of it runs in the main loop (a request is taken where the update's handshake is). A value the render reads is the

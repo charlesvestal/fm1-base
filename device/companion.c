@@ -650,6 +650,9 @@ static struct {
     uint32_t link, heard, t;                          /* the USB connection watched on; the last request; the last look */
 } cq;
 static int32_t cq_val[APP_PARAM_MAX] PLAT_POOL;      /* watched: each value as the computer has it */
+#ifdef APP_PARAM_COUNT
+static uint32_t cp_nparams(void) { return app_param_count(); }   /* (the app's own count: its app_param is costly) */
+#else
 static uint32_t cp_nparams(void)
 {
     plat_param_t p;
@@ -658,6 +661,7 @@ static uint32_t cp_nparams(void)
         i++;
     return i;
 }
+#endif
 #ifdef APP_PARAM_EPOCH
 /* the app's table changed its meaning past its first APP_PARAM_EPOCH parameters (a new epoch): from there on, the
  * values are taken as the computer has them (it asks info again), so none of the old table's goes out as the new one's */
@@ -674,14 +678,27 @@ static void cq_epoch_check(void)
 #else
 static void cq_epoch_check(void) {}
 #endif
-static int cq_find(uint32_t id, plat_param_t *p)      /* the index of id; -1 none */
+#ifdef APP_PARAM_FIND
+static int cq_find(uint32_t id, plat_param_t *p)      /* the index of id (p: its description, if asked); -1 none */
 {
+    int i = app_param_find(id);
+    if (i < 0 || !p)
+        return i < 0 ? -1 : i;
+    return app_param((uint32_t)i, p) == 0 && p->id == id ? i : -1;
+}
+#else
+static int cq_find(uint32_t id, plat_param_t *p)      /* the index of id (p: its description, if asked); -1 none */
+{
+    plat_param_t q;
     uint32_t i;
+    if (!p)
+        p = &q;
     for (i = 0; i < 0xFFFFu && app_param(i, p) == 0; i++)
         if (p->id == id)
             return (int)i;
     return -1;
 }
+#endif
 static void cq_head(uint32_t op, uint32_t st)
 {
     cp_begin();
@@ -754,17 +771,16 @@ static void cq_group(const uint8_t *b, uint32_t n)   /* u8 group -> u8 group, u8
 }
 static void cq_get(const uint8_t *b, uint32_t n)     /* n x u16 id -> n x (u16 id, i32 value) */
 {
-    plat_param_t p;
     uint32_t k, got = 0, st = CP_OK;
     cq_head(CQ_GET, CP_OK);
     cp_u8(0);
     for (k = 0; k + 2u <= n && k < 64u; k += 2u) {
-        int i = cq_find(cp_rd16(b + k), &p);
+        int i = cq_find(cp_rd16(b + k), 0);
         if (i < 0) {
             st = CP_NONE;
             continue;
         }
-        cp_u16(p.id);
+        cp_u16(cp_rd16(b + k));
         cp_u32((uint32_t)app_param_get((uint32_t)i));
         got++;
     }

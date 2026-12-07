@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Henri David */
 /* The companion test app: see app.h */
-static uint32_t cp_own, cp_commits, cp_changed;
+static uint32_t cp_own, cp_commits, cp_changed, cp_param_calls;
 static uint8_t playing;
 static int32_t tempo = 120;
 
@@ -32,6 +32,8 @@ int app_sysex(const uint8_t *p, uint32_t n)
         tempo = 40 + p[4];                            /* (as the panel would: the computer is told, if it watches) */
     if (p[3] == 2u || p[3] == 3u)
         playing = p[3] == 2u;
+    if (p[3] == 7u)
+        cp_param_calls = 0;                          /* (app_param's calls counted from here: expect param_calls) */
 #ifdef CPTEST_HOOKS
     if (p[3] == 5u && n >= 5u)
         app_param_set(2u, p[4]);                     /* (WAVE as the panel would: another engine) */
@@ -111,6 +113,18 @@ static void engine(int32_t wave)
     epoch++;
 }
 uint32_t app_param_epoch(void) { return epoch; }
+uint32_t app_param_count(void) { return NPARAMS; }
+int app_param_find(uint32_t id)
+{
+    static const uint16_t ID[6] = {10, 11, 20, 21, 30, 40};
+    uint32_t i;
+    if (id >= 106u && id < 100u + NPARAMS)
+        return (int)(id - 100u);
+    for (i = 0; i < 6u; i++)
+        if (ID[i] == id)
+            return (int)i;
+    return -1;
+}
 #else
 #define NPARAMS 6u
 #endif
@@ -125,6 +139,7 @@ static const plat_param_t PARAMS[6] = {
 int app_param(uint32_t i, plat_param_t *p)
 {
     uint32_t k;
+    cp_param_calls++;
     if (i >= NPARAMS)
         return -1;
     if (!mode_label[0])                              /* (40 labels: a page asks for them in parts) */
@@ -182,6 +197,8 @@ int app_expect(const char *what, int *got)
         *got = (int)cp_commits;
     else if (!strcmp(what, "changed"))
         *got = (int)cp_changed;
+    else if (!strcmp(what, "param_calls"))
+        *got = (int)cp_param_calls;
     else
         return 0;
     return 1;

@@ -313,6 +313,47 @@ def test_param_epoch(out):
     link.close()
 
 
+def param_calls(link, c, ask):
+    """ask(c), -> what it answered and the line the simulator gives for app_param's calls meanwhile (the test app's
+    count, from SysEx cmd 7: expect param_calls)"""
+    app_cmd(link, 7)
+    link.run(5)
+    got = ask(c)
+    return got, link.cmd("expect param_calls 0")[-1]
+
+
+def test_param_find(out):
+    """APP_PARAM_COUNT and APP_PARAM_FIND (tests/companion_hooks_app): info, get and set answer as without them, and
+    a get or the count asks app_param nothing; without them (tests/companion_app) a get walks the table"""
+    link, c = serve(out)
+    got, calls = param_calls(link, c, lambda c: c.get([40, 10]))
+    check("without the hooks: a get walks the table (app_param asked)", got == {40: 0, 10: 120} and
+          calls.startswith("FAIL"), calls)
+    link.close()
+    link, c = serve(out, HOOKS_HOST)
+    h, calls = param_calls(link, c, lambda c: c.hello())
+    check("the count (app_param_count): 40, app_param asked nothing", h["params"] == 40 and calls.startswith("  ok"),
+          (h["params"], calls))
+    ps = c.params()
+    check("info: the descriptions as without the hooks", [(p["index"], p["id"], p["name"]) for p in ps][4:7] ==
+          [(4, 30, "LOAD"), (5, 40, "MODE"), (6, 106, "X06")] and ps[2]["labels"] == ["SAW", "SQR", "TRI", "SIN"],
+          ps[4:7])
+    ids = [10, 11, 20, 21, 30, 40, *range(106, 132)]
+    got, calls = param_calls(link, c, lambda c: c.get(ids))
+    check("a get of 32 ids (app_param_find): all of them, app_param asked nothing",
+          len(got) == 32 and got[10] == 120 and got[21] == 100 and calls.startswith("  ok"), (len(got), calls))
+    st, b = c.param_op(C.PQ_GET, struct.pack("<HHH", 10, 99, 107))
+    check("get with an id the app has not: the others, status 2", st == 2 and b[0] == 2, (st, b))
+    check("set as without the hooks: clamped, taken the app's way", c.set(10, 999) == 240 and c.set(21, 77) == 76)
+    try:
+        c.set(99, 1)
+        got = None
+    except C.CompanionError as e:
+        got = e.code
+    check("set of an id the app has not: refused", got == "nofile", got)
+    link.close()
+
+
 def test_watch_script(out):
     """a watch as the device's ring sees it (a script: "usb stall", "usb unplug" / "plug"): changes held once the ring
     is full while the computer does not read, the last value sent once it does (never waiting), a new connection ends
@@ -374,6 +415,7 @@ def main():
     test_tool(out)
     test_params(out)
     test_param_epoch(out)
+    test_param_find(out)
     test_watch_script(out)
     test_script(out)
     print("companion: " + ("all ok" if not fails else f"{fails} FAILED"))
