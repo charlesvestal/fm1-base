@@ -643,16 +643,21 @@ static uint32_t cp_nfiles(void) { return 0; }
 #define CQ_EVERY_MS 50u                               /* watched: the values looked at 20 times a second */
 #define CQ_LAPSE_MS 10000u                            /* watching ends without a request this long */
 #define CQ_PER_FRAME 16u                              /* changes a frame */
+#define CQ_SLICE 32u                                  /* watched: values looked at a pass of the main loop (a look at
+                                                         them all takes a few passes: the inputs never wait on it) */
 #define CQ_LABEL_BYTES 200u                           /* a labels answer's names at most */
 enum { CQ_INFO, CQ_LABELS, CQ_GROUP, CQ_GET, CQ_SET, CQ_WATCH, CQ_CHANGED };
 static struct {
     uint8_t on;
     uint32_t link, heard, t;                          /* the USB connection watched on; the last request; the last look */
+    uint32_t at;                                      /* the look under way: the next index (0: none) */
 } cq;
 static int32_t cq_val[APP_PARAM_MAX] PLAT_POOL;      /* watched: each value as the computer has it */
 #ifdef APP_PARAM_COUNT
 static uint32_t cp_nparams(void) { return app_param_count(); }   /* (the app's own count: its app_param is costly) */
+#define CQ_ASK_FIRST 0                                /* (watched: a value read first, described only if it changed) */
 #else
+#define CQ_ASK_FIRST 1                                /* (watched: each described first, its end found so) */
 static uint32_t cp_nparams(void)
 {
     plat_param_t p;
@@ -823,6 +828,7 @@ static void cq_watch(const uint8_t *b, uint32_t n)   /* u8 1 on / 0 off -> u8 on
             cq_epoch = app_param_epoch();
 #endif
             cq.t = plat_ms();
+            cq.at = 0;
         }
         cq.on = 1;
         cq.link = cp_link();
@@ -864,7 +870,7 @@ static void comp_step(void)
 {
     static uint16_t ch[CQ_PER_FRAME];
     plat_param_t p;
-    uint32_t i, k = 0, now = plat_ms();
+    uint32_t i, k = 0, n, end, now = plat_ms();
     if (!cq.on)
         return;
     if (cp_link() != cq.link || now - cq.heard > CQ_LAPSE_MS) {
@@ -872,24 +878,46 @@ static void comp_step(void)
         return;
     }
     cq_epoch_check();                                 /* (every pass: a new table is seen before any look) */
-    if (now - cq.t < CQ_EVERY_MS)
-        return;
-    cq.t = now;
+    if (!cq.at) {
+        if (now - cq.t < CQ_EVERY_MS)
+            return;
+        cq.t = now;                                   /* a look begins: CQ_SLICE values a pass, till the last */
+    }
+#ifdef APP_PARAM_COUNT
+    n = cp_nparams();                                 /* (the app's count: only what changed is described) */
+    if (n > APP_PARAM_MAX)
+        n = APP_PARAM_MAX;
+#else
+    n = APP_PARAM_MAX;                                /* (its end found as the look goes: each described first) */
+#endif
+    end = cq.at + CQ_SLICE < n ? cq.at + CQ_SLICE : n;
     cq_head(CQ_CHANGED, CP_OK);
     cp_u8(0);
-    for (i = 0; i < APP_PARAM_MAX && k < CQ_PER_FRAME && app_param(i, &p) == 0; i++) {
-        int32_t v = app_param_get(i);
+    for (i = cq.at; i < end && k < CQ_PER_FRAME; i++) {
+        int32_t v;
+        if (CQ_ASK_FIRST && app_param(i, &p) != 0) {
+            i = n;                                    /* (past the app's last: the look ends) */
+            break;
+        }
+        v = app_param_get(i);
         if (v == cq_val[i])
             continue;
+        if (!CQ_ASK_FIRST && app_param(i, &p) != 0) { /* (only what changed is described: its id) */
+            i = n;
+            break;
+        }
         ch[k++] = (uint16_t)i;
         cp_u16(p.id);
         cp_u32((uint32_t)v);
     }
+    if (k) {
+        cp_msg[8] = (uint8_t)k;
+        if (!cp_room(2u + ((7u + cp_n) * 8u + 6u) / 7u))
+            return;                                   /* (no room now: the same changes next time) */
+    }
+    cq.at = i < n ? i : 0;                            /* (16 changes: the rest of the slice next pass) */
     if (!k)
         return;
-    cp_msg[8] = (uint8_t)k;
-    if (!cp_room(2u + ((7u + cp_n) * 8u + 6u) / 7u))
-        return;                                       /* (no room now: the same changes next time) */
     for (i = 0; i < k; i++)                           /* (as sent: the values read just now) */
         cq_val[ch[i]] = (int32_t)cp_rd32(cp_msg + 6u + 3u + i * 6u + 2u);
     cp_end(CP_PARAMS);

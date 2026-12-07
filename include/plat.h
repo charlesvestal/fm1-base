@@ -1181,5 +1181,5 @@ int app_stats_quiet(void);
  * app_param_epoch(void), a new number when the parameters from index n on changed meaning (another engine's): watching
  * takes them anew, none sent as a change. APP_PARAM_COUNT and APP_PARAM_FIND (optional): uint32_t
  * app_param_count(void) and int app_param_find(uint32_t id) (its index, -1 none), for an app whose app_param is costly
- * (a request asks them once, not each parameter in turn). Main loop: a value the render reads is shared
- * as the app's own UI shares it */
+ * (a request asks them once, not each parameter in turn; with the count, watching describes only what changed). Main
+ * loop: a value the render reads is shared as the app's own UI shares it */

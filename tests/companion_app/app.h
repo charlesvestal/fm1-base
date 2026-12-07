@@ -58,10 +58,12 @@ int app_file_busy(void);
 #define APP_PARAM_MAX 48
 #define APP_PARAM_EPOCH 3                             /* WAVE picks an engine: CUTOFF and X06 .. X39 are its */
 uint32_t app_param_epoch(void);
+#ifndef CPTEST_NO_COUNT                               /* (tests/companion_nocount_app: the epoch alone) */
 #define APP_PARAM_COUNT                               /* (the count and an id's index without app_param) */
 uint32_t app_param_count(void);
 #define APP_PARAM_FIND
 int app_param_find(uint32_t id);
+#endif
 #else
 #define APP_PARAM_MAX 8
 #endif

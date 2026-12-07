@@ -24,6 +24,8 @@ APP = ROOT / "tests" / "companion_app"
 HOST = APP / "build" / "host" / "cptest_host"
 HOOKS_APP = ROOT / "tests" / "companion_hooks_app"   # (the same app with the parameters' optional hooks)
 HOOKS_HOST = HOOKS_APP / "build" / "host" / "cphooks_host"
+NOCOUNT_APP = ROOT / "tests" / "companion_nocount_app"   # (and with the epoch alone: no count, no find)
+NOCOUNT_HOST = NOCOUNT_APP / "build" / "host" / "cpnocount_host"
 fails = 0
 
 
@@ -354,6 +356,34 @@ def test_param_find(out):
     link.close()
 
 
+def test_watch_slices(out):
+    """the watch on a table longer than a pass's 32 (40 parameters). With the count (tests/companion_hooks_app) a look
+    with nothing changed asks app_param nothing (the values first); without it (tests/companion_nocount_app) each
+    parameter is described once a look, as before slices, the table never walked again a pass. More changes than a pass
+    and a frame all come, once each, either way"""
+    for host, what in ((HOOKS_HOST, "with the count"), (NOCOUNT_HOST, "without the count")):
+        link, c = serve(out, host)
+        check(f"{what}: watch on", c.watch(True))
+        link.run(100)
+        if host == HOOKS_HOST:
+            _, calls = param_calls(link, c, lambda c: link.run(500))
+            check(f"{what}: watched, nothing changed, ten looks ask app_param nothing", calls.startswith("  ok"),
+                  calls)
+        else:                                         # (41 a look: 40 and the end; walking the table each pass, 82)
+            app_cmd(link, 7)
+            link.run(500)
+            calls = link.cmd("expect param_calls <500")[-1]
+            check(f"{what}: watched, nothing changed, ten looks: 41 app_param a look at most", calls.startswith("  ok"),
+                  calls)
+        for k in range(6, 40):                        # (34 changes from the panel: past 32 and past 16)
+            app_cmd(link, 6, k, 100 + k % 20)
+        link.run(300)
+        notes = c.poll()
+        check(f"{what}: 34 changes, all of them, once each",
+              sorted(notes) == [(100 + k, 100 + k % 20) for k in range(6, 40)], notes)
+        link.close()
+
+
 def test_watch_script(out):
     """a watch as the device's ring sees it (a script: "usb stall", "usb unplug" / "plug"): changes held once the ring
     is full while the computer does not read, the last value sent once it does (never waiting), a new connection ends
@@ -404,11 +434,12 @@ def main():
     if r.returncode:
         print(r.stdout[-2000:], r.stderr[-2000:])
         return 1
-    r = subprocess.run([sys.executable, str(ROOT / "tools" / "build.py"), str(HOOKS_APP), "--host"], capture_output=True,
-                       text=True)
-    if r.returncode:
-        print(r.stdout[-2000:], r.stderr[-2000:])
-        return 1
+    for app in (HOOKS_APP, NOCOUNT_APP):
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "build.py"), str(app), "--host"], capture_output=True,
+                           text=True)
+        if r.returncode:
+            print(r.stdout[-2000:], r.stderr[-2000:])
+            return 1
     test_hello(out)
     test_files(out)
     test_store_files(out)
@@ -416,6 +447,7 @@ def main():
     test_params(out)
     test_param_epoch(out)
     test_param_find(out)
+    test_watch_slices(out)
     test_watch_script(out)
     test_script(out)
     print("companion: " + ("all ok" if not fails else f"{fails} FAILED"))
