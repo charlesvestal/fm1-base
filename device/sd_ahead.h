@@ -21,6 +21,7 @@
                                             * 3, until a power cycle; at 4: none in 2 starts (2026-11-19). Why the
                                             * preemption does it is not known */
 #define SDA_HUNT 16u                       /* bytes a hunt: ~7 us at 20 MHz between interrupts while the card waits */
+#define SDA_STEP (2000u * SD_TICKS_PER_US)   /* the most one hunt's step counts as the card's silence */
 #define SDA_TAIL 520u                      /* 514 + rounding, a multiple of 4 */
 enum { SDA_OFF, SDA_HUNTING, SDA_DATA, SDA_FULL, SDA_ERR };
 
@@ -37,10 +38,13 @@ static struct {
     uint8_t attached;                      /* the vector set (sd_ahead_attach, at the start) */
     volatile uint32_t wr, rd;              /* slots filled, taken */
     uint32_t limit;                        /* blocks this run may read (0: no limit) */
-    uint32_t t0;                           /* the hunt's start (SD_TICKS) */
+    uint32_t tl, quiet;                    /* the hunt's last interrupt (SD_TICKS); its time waiting so far, each step
+                                            * at most SDA_STEP (a CPU held up, by a flash write with the interrupts off,
+                                            * is not the card silent) */
     uint32_t carry_n;
     uint8_t carry[4];
-    uint32_t irqs, blocks, runs, errs;     /* for a console */
+    uint32_t seen, seen_ms;                /* sd_ahead_stuck's: the interrupts counted, when they last moved */
+    uint32_t irqs, blocks, runs, errs, stale;   /* for a console (stale: interrupts with no transfer done) */
 } sdx;
 
 void isr_spi1(void);                       /* felucca-bsp chip/fm1_isr.S: FM1_ISR isr_spi1, fm1_spi1_irq */
@@ -86,7 +90,10 @@ static void sdx_feed(const uint8_t *b, uint32_t n)
             return;
         }
     }
-    if (SD_TICKS() - sdx.t0 >= SD_SILENT_MS * 1000u * SD_TICKS_PER_US) {
+    const uint32_t now = SD_TICKS(), dt = now - sdx.tl;
+    sdx.tl = now;
+    sdx.quiet += dt < SDA_STEP ? dt : SDA_STEP;
+    if (sdx.quiet >= SD_SILENT_MS * 1000u * SD_TICKS_PER_US) {
         sdx_fail(0xFFu);
         return;
     }
@@ -97,7 +104,8 @@ static void sdx_hunt(void)                 /* the next block's hunt, from the by
 {
     uint32_t n = sdx.carry_n;
     sdx.carry_n = 0;
-    sdx.t0 = SD_TICKS();
+    sdx.tl = SD_TICKS();
+    sdx.quiet = 0;
     sdx.state = SDA_HUNTING;
     sdx_feed(sdx.carry, n);
 }
@@ -106,6 +114,12 @@ void fm1_spi1_irq(void)
 {
     sda_slot_t *s;
     uint32_t i;
+    if (!fm1_sd_dma_done()) {              /* left pending by a run's stop (its last transfer done with the interrupts
+                                            * off) and taken at the next run's start, its hunt still filling: read, its
+                                            * old bytes were error tokens and misplaced blocks. Not ours: dropped */
+        sdx.stale++;
+        return;
+    }
     fm1_sd_rx_irq_ack();
     sdx.irqs++;
     if (sdx.state == SDA_HUNTING) {
@@ -116,7 +130,7 @@ void fm1_spi1_irq(void)
             sdx.carry[sdx.carry_n++] = s->tail[i];
         sdx.wr++;
         sdx.blocks++;
-        if (sdx.wr - sdx.rd < FM1B_SD_AHEAD && (!sdx.limit || sdx.wr < sdx.limit))
+        if (sdx.wr - sdx.rd < FM1B_SD_AHEAD && (!sdx.limit || sdx.wr != sdx.limit))
             sdx_hunt();
         else
             sdx.state = SDA_FULL;
@@ -134,22 +148,32 @@ static void sd_ahead_attach(void)
     irq_restore(f);
 }
 
-static void sd_ahead_begin(uint32_t limit) /* after a CMD18 answered: its first block's hunt */
+static void sd_ahead_begin(uint32_t limit) /* after a CMD18 answered (at the block after the slots kept): its first
+                                            * block's hunt; limit: blocks it may read (0: no limit) */
 {
     uint32_t f;
     if (!sdx.attached || !sd.dma)          /* (only where the start proved SPI1's DMA reads) */
         return;
     f = irq_save();
-    sdx.wr = sdx.rd = 0;
-    sdx.limit = limit;
+    sdx.limit = limit ? sdx.wr + limit : 0u;
     sdx.carry_n = 0;
     sdx.runs++;
+    sdx.seen = sdx.irqs;
+    sdx.seen_ms = plat_ms();
     fm1_irq_unmask(FM1_IRQ_SPI1);
     sdx_hunt();
     irq_restore(f);
 }
 
-static void sd_ahead_end(void)             /* stopped, a transfer in flight waited out: the bus the polled path's */
+/* the slots read and not taken: kept when the stream stops for another user of the bus (the screen, every frame), so
+ * a stream opened again goes on after them, nothing read twice */
+static uint32_t sd_ahead_kept(void) { return sdx.wr - sdx.rd; }
+static void sd_ahead_drop(void)            /* the slots kept thrown away (a new stream, a damaged block, the end) */
+{
+    sdx.wr = sdx.rd = 0;
+}
+static void sd_ahead_end(void)             /* stopped, a transfer in flight waited out (the slots filled kept): the bus
+                                            * the polled path's */
 {
     uint32_t f, n;
     if (sdx.state == SDA_OFF)
@@ -171,7 +195,7 @@ static int sd_ahead_take(uint8_t *p)
     uint32_t i, k, f;
     uint16_t got;
     if (sdx.rd == sdx.wr)
-        return sdx.state == SDA_ERR ? SD_E_READ : SD_E_BUSY;
+        return sdx.state == SDA_ERR || sdx.state == SDA_OFF ? SD_E_READ : SD_E_BUSY;
     s = &sda_slot[sdx.rd % FM1B_SD_AHEAD];
     k = s->k;
     for (i = 0; i < k; i++)
@@ -181,20 +205,37 @@ static int sd_ahead_take(uint8_t *p)
     got = (uint16_t)(s->tail[512u - k] << 8 | s->tail[513u - k]);
     f = irq_save();
     sdx.rd++;
-    if (sdx.state == SDA_FULL && (!sdx.limit || sdx.wr < sdx.limit))
+    if (sdx.state == SDA_FULL && (!sdx.limit || sdx.wr != sdx.limit))
         sdx_hunt();                        /* (a slot free again) */
     irq_restore(f);
     if (got != sd_crc16(p, 512u)) {
         sd.crc_errors++;
+        sd_ahead_end();                    /* (the block read again: the slots after it with it) */
+        sd_ahead_drop();
         return SD_E_CRC;
     }
     return 0;
 }
 
-#define sd_ahead_on() (sdx.state != SDA_OFF)
+#define sd_ahead_on() (sdx.state != SDA_OFF || sdx.wr != sdx.rd)
 
-void plat_sd_ahead(uint32_t *c)            /* c[4]: interrupts, blocks, runs, runs ended by an error or a silence */
+static int sd_ahead_stuck(void)            /* the engine's interrupts stopped while it should be reading: SD_SILENT_MS
+                                            * + 20 with no interrupt (waits while its slots are full, or a CPU held
+                                            * up, are not) */
 {
+    const uint32_t n = sdx.irqs, now = plat_ms();
+    if (n != sdx.seen || sdx.state == SDA_FULL) {
+        sdx.seen = n;
+        sdx.seen_ms = now;
+        return 0;
+    }
+    return now - sdx.seen_ms >= SD_SILENT_MS + 20u;
+}
+
+void plat_sd_ahead(uint32_t *c)            /* c[5]: interrupts, blocks, runs, runs ended by an error or a silence,
+                                            * stale interrupts dropped */
+{
+    c[4] = sdx.stale;
     c[0] = sdx.irqs;
     c[1] = sdx.blocks;
     c[2] = sdx.runs;

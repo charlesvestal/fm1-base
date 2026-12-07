@@ -17,6 +17,7 @@ enum { CS_E_IO = -1,                     /* the card or the file system failed *
 #endif
 #ifndef CS_URGENT_MS
 #define CS_RUN_MIN 16                    /* sectors a stream waits to have room for before its next read */
+#define CS_FIRST_WAIT_US 4000u           /* cs_pump: a run's first block waited for this long, once a pass */
 #define CS_URGENT_MS 30.0f               /* a stream with less than this left is read for in any size */
 #endif
 

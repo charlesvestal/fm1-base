@@ -49,7 +49,12 @@ static void irq_run(void);
 static void irq_run(void)                  /* the interrupt, if one is pending; else time passes */
 {
     if (sdm_irq_pending && !irq_masked) {
+        sdm_irq_pending = 0;               /* (taken: the latch cleared as the interrupt is entered) */
         fm1_spi1_irq();
+        return;
+    }
+    if (sdm_dma_busy) {
+        sdm_dma_finish();
         return;
     }
     if (++sdm.xfers % 64 == 0)
@@ -210,8 +215,8 @@ static void ahead(void)
     card(131072);
     CHECK(irq_attached == 1);
     CHECK(plat_sd_read_open(20000, 40) == 0);
-    for (k = 0; k < 4000 && sdm_irq_pending; k++)         /* the main loop held up: only the interrupt runs */
-        fm1_spi1_irq();
+    for (k = 0; k < 4000 && (sdm_irq_pending || sdm_dma_busy); k++)   /* the main loop held up: only the interrupt runs */
+        irq_run();
     CHECK(sdx.state == SDA_FULL && sdx.wr == FM1B_SD_AHEAD);
     for (i = 0; i < FM1B_SD_AHEAD; i++) {                   /* then the blocks come at once */
         x0 = sdm.xfers;
@@ -223,6 +228,41 @@ static void ahead(void)
     CHECK(sdx.wr == 40 && sdx.state == SDA_FULL);           /* the run planned: not a block past it */
     c12 = sdm.count[12];
     CHECK(plat_sd_close() == 0 && sdm.count[12] - c12 == 1 && sdm.phase != SDM_READ && irq_masked);
+
+    printf("sd stream: read ahead: the LCD between blocks: the blocks read ahead kept, none read twice\n");
+    card(131072);
+    CHECK(plat_sd_read_open(40000, 0) == 0);
+    x0 = sdm.blocks_read;
+    for (i = 0; i < 200; i++) {
+        for (k = 0; k < 40; k++)                            /* (the slots filled meanwhile) */
+            irq_run();
+        CHECK(next(b) == 0 && same(b, 40000 + i));
+        lcd_sync();
+    }
+    CHECK(plat_sd_close() == 0);
+    printf("  200 blocks taken, %u begun by the card (one a stop cut short)\n", sdm.blocks_read - x0);
+    CHECK(sdm.blocks_read - x0 <= 2u * 200u + FM1B_SD_AHEAD);   /* (thrown away: up to FM1B_SD_AHEAD a stop) */
+
+    printf("sd stream: read ahead: the LCD and plain reads while a transfer is in flight\n");
+    card(131072);
+    plat_sd_info_t in0, in1;
+    plat_sd_info(&in0);
+    CHECK(plat_sd_read_open(30000, 0) == 0);
+    for (i = 0; i < 300; i++) {
+        for (k = 0; k < i % 7u; k++)                        /* the interrupt a few steps on: a hunt or a block in flight */
+            irq_run();
+        if (i % 3u == 0)
+            lcd_sync();                                     /* (the stream ended, reopened at the next call) */
+        else if (i % 11u == 1)
+            CHECK(plat_sd_read(9, b, 1) == 0 && same(b, 9));
+        CHECK(next(b) == 0 && same(b, 30000 + i));
+    }
+    CHECK(plat_sd_close() == 0);
+    plat_sd_info(&in1);
+    printf("  300 blocks: %u retries, %u error tokens, %u crc errors, %u stale interrupts\n",
+           in1.retries - in0.retries, in1.why[SD_WHY_TOKEN] - in0.why[SD_WHY_TOKEN], in1.crc_errors - in0.crc_errors,
+           sdx.stale);
+    CHECK(in1.retries == in0.retries && in1.crc_errors == in0.crc_errors);
 
     printf("sd stream: read ahead: no DMA, no read ahead\n");
     card(131072);

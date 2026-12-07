@@ -402,51 +402,55 @@ static void csm_halt(void);
 /* (main loop, the card started) the WAV at path into user slot j: its start into the flash, its sectors noted; with
  * codec (CSP_PCM, CSP_DD4) a packed copy made first (or found: made before from the same file), which the slot then
  * plays. 0, or CS_E_* / CSE_E_*: the slot as it was */
-int cse_load(int j, const char *path, int codec)
-{
-    static cs_ent_t h;                          /* (the header, staged: RAM for the flash write) */
-    static char packed[64];
-    const char *orig = path;
-    uint8_t buf[256] __attribute__((aligned(4)));   /* (main RAM: a flash write's source never in the cache RAM) */
+/* A load into the flash, as a job (cl): begun (the file's form read, its sectors found and taken), then stepped (a sector
+ * erased, or a few ms of its start copied in, a step) and finished (its entry written, the slot's). Taking a sample while
+ * others play held the main loop up ~0.6 s in one go (every card stream dry, 2026-12-07); stepped, a pass waits a few
+ * ms, and only while the streams are well ahead (cl_room). cse_load runs one whole; cse_load_bg leaves it to cse_tick */
+static struct {
+    int16_t j, k;                                /* the slot (-1: none), its sectors' first */
+    uint8_t nsec, erased;
+    uint32_t hb, b0, at, head_n;
+    int rc;                                      /* the last one's answer (cse_load_rc) */
     FIL f;
     FILINFO fi;
+    const char *orig;
+    char path[CS_PATH], name[CS_PATH];
+} cl = {-1, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, {0}, {0}};
+static uint32_t cse_in_ms[CS_NSLOT];            /* plat_ms() when each slot's sample came in (cl_step) */
+static cs_ent_t cl_h;                            /* (the header, staged: RAM for the flash write) */
+static void cl_drop(void)                        /* the job given up: its file closed, its sectors free */
+{
+    if (cl.j < 0)
+        return;
+    f_close(&cl.f);
+    live_set(cl.k, cl.nsec, 0);
+    cl.j = -1;
+}
+/* the file at path into slot j, begun: 0, or CS_E_* / CSE_E_* (nothing begun) */
+static int cl_begin(int j, const char *path)
+{
+    cs_ent_t *const h = &cl_h;
     int rc, k;
-    uint32_t want, nsec, nmin, head_n, hb;
-    if (j < 0 || j >= CS_NSLOT)
-        return CS_E_IO;
-    if (len_of(path) >= CS_PATH)
-        return CSE_E_PATH;
-    if (codec) {
-        FILINFO pi;
-        csm_halt();                             /* (a packed copy being made in the background shares cs_pack's file) */
-        if ((rc = pack_path(path, codec, packed)) != 0)
-            return rc;
-        if (f_stat(packed, &pi) != FR_OK) {     /* (not made yet) */
-            cs_mkdirs();
-            if ((rc = cs_pack(path, packed, codec, (uint8_t *)cs_work)) != 0)
-                return rc;
-        }
-        path = packed;
-    }
-    memset(&h, 0xFF, sizeof h);                 /* (the magic and the dead word stay erased) */
-    memset(&h.src, 0, sizeof h.src);
-    rc = cs_open(path, &h.src, &f);
-    if (rc)
+    uint32_t nsec, nmin;
+    cl_drop();
+    memset(h, 0xFF, sizeof *h);                  /* (the magic and the dead word stay erased) */
+    memset(&h->src, 0, sizeof h->src);
+    if ((rc = cs_open(path, &h->src, &cl.f)) != 0)
         return rc;
-    if (h.src.rate < CS_RATE_MIN || h.src.rate > 65535u) {
-        f_close(&f);
+    if (h->src.rate < CS_RATE_MIN || h->src.rate > 65535u) {
+        f_close(&cl.f);
         return CSE_E_RATE;
     }
-    if (f_stat(path, &fi) != FR_OK) {
-        f_close(&f);
+    if (f_stat(path, &cl.fi) != FR_OK) {
+        f_close(&cl.f);
         return CS_E_IO;
     }
-    want = h.src.rate * CSE_HEAD_MS / 1000u;
-    if (want > h.src.frames)
-        want = h.src.frames;
-    nmin = (CS_ENT_HEAD + cs_head_bytes(&h.src, want) + CSE_SEC - 1u) / CSE_SEC;
-    nsec = (CS_ENT_HEAD + cs_head_bytes(&h.src, h.src.frames) + CSE_SEC - 1u) / CSE_SEC;
-    if (cs_head_bytes(&h.src, h.src.frames) > CSE_WHOLE_KB * 1024u)
+    uint32_t want = h->src.rate * CSE_HEAD_MS / 1000u;
+    if (want > h->src.frames)
+        want = h->src.frames;
+    nmin = (CS_ENT_HEAD + cs_head_bytes(&h->src, want) + CSE_SEC - 1u) / CSE_SEC;
+    nsec = (CS_ENT_HEAD + cs_head_bytes(&h->src, h->src.frames) + CSE_SEC - 1u) / CSE_SEC;
+    if (cs_head_bytes(&h->src, h->src.frames) > CSE_WHOLE_KB * 1024u)
         nsec = nmin;                            /* (a long one: its start) */
     k = alloc((int)nsec);
     if (k < 0 && cse_slot[j]) {                 /* (no room beside the slot's own: it goes first) */
@@ -460,68 +464,142 @@ int cse_load(int j, const char *path, int codec)
     if (k < 0 && nsec > nmin)                   /* (no room for it whole: its start) */
         k = alloc((int)(nsec = nmin));
     if (k < 0) {
-        f_close(&f);
+        f_close(&cl.f);
         return CSE_E_FULL;
     }
-    head_n = cs_head_frames(&h.src, nsec * CSE_SEC - CS_ENT_HEAD);   /* (to the sectors' end) */
-    hb = cs_head_bytes(&h.src, head_n);
+    cl.head_n = cs_head_frames(&h->src, nsec * CSE_SEC - CS_ENT_HEAD);   /* (to the sectors' end) */
+    cl.hb = cs_head_bytes(&h->src, cl.head_n);
+    live_set(k, (int)nsec, 1);                  /* (taken: no other entry is given them meanwhile; a restart finds no
+                                                 * entry in them, and they are free again) */
     streams_off(k, (int)nsec);
-    for (uint32_t s = 0; s < nsec; s++)
-        if (plat_data_erase(sec_off(k + (int)s))) {
-            f_close(&f);
-            return CSE_E_FLASH;
-        }
-    /* the start, a buffer at a time (DD4: a sector, as the file has it; else int16 frames) */
-    {
-        const uint32_t per = h.src.fmt == CS_DD4 ? 256u : 256u / (2u * h.src.ch) * (2u * h.src.ch);
-        uint32_t at = sec_off(k) + CS_ENT_HEAD;
-        for (uint32_t b0 = 0; b0 < hb; b0 += per) {
-            const uint32_t bytes = hb - b0 < per ? hb - b0 : per;
-            if ((rc = head_put(&f, &h.src, b0, bytes, buf, at)) != 0) {   /* (DD4: one code a step) */
-                f_close(&f);
-                return rc;
-            }
-            at += bytes;
-        }
-    }
-    f_close(&f);
-    h.seq = cse_seq++;
-    h.slot = (uint8_t)j;
-    h.nsec = (uint8_t)nsec;
-    h.root = h.src.root ? h.src.root : 60u;          /* (the file's own, else middle C) */
-    h.rsv = 0;
-    h.fsize = (uint32_t)fi.fsize;
-    h.fdate = (uint32_t)fi.fdate << 16 | fi.ftime;
-    h.head_n = head_n;
-    name_of(orig, h.name);
-    memset(h.path, 0, sizeof h.path);
-    memcpy(h.path, path, len_of(path));
-    if (plat_data_write(sec_off(k) + 4u, (const uint8_t *)&h + 4, sizeof h - 4u))
-        return CSE_E_FLASH;
-    {
-        const uint32_t magic = CSE_MAGIC;
-        if (plat_data_write(sec_off(k), &magic, 4))
-            return CSE_E_FLASH;
-    }
-    {
-        const cs_ent_t *e = (const cs_ent_t *)(const void *)plat_data(sec_off(k));
-        if (!e || e->magic != CSE_MAGIC || !ent_ok(e, k))
-            return CSE_E_FLASH;
-        if (cse_slot[j])
-            kill(cse_slot[j], ent_sec(cse_slot[j]));
-        csc_drop(j);
-        csm_drop(j);
-        live_set(k, (int)nsec, 1);
-        cse_slot[j] = e;
-        BSET(cse_here, j);
-        put(j);
-    }
+    cl.j = (int16_t)j;
+    cl.k = (int16_t)k;
+    cl.nsec = (uint8_t)nsec;
+    cl.erased = 0;
+    cl.b0 = 0;
+    cl.at = sec_off(k) + CS_ENT_HEAD;
+    memcpy(cl.path, path, len_of(path) + 1u);
     return 0;
 }
+/* the job a step on, for up to budget cycles (0: to its end): 1 still going, 0 done (the slot's now), or an error
+ * (given up, its sectors free) */
+static int cl_step(uint32_t budget)
+{
+    cs_ent_t *const h = &cl_h;
+    uint8_t buf[256] __attribute__((aligned(4)));   /* (main RAM: a flash write's source never in the cache RAM) */
+    const uint32_t t0 = plat_cycles();
+    int rc = 0;
+    if (cl.j < 0)
+        return CS_E_IO;
+    const int j = cl.j, k = cl.k;
+    while (cl.erased < cl.nsec) {               /* (a sector a step: an erase holds the main loop ~40 ms) */
+        if (plat_data_erase(sec_off(k + cl.erased))) {
+            rc = CSE_E_FLASH;
+            break;
+        }
+        cl.erased++;
+        if (budget)
+            return 1;
+    }
+    /* the start, a buffer at a time (DD4: a sector, as the file has it; else int16 frames) */
+    const uint32_t per = h->src.fmt == CS_DD4 ? 256u : 256u / (2u * h->src.ch) * (2u * h->src.ch);
+    while (!rc && cl.b0 < cl.hb) {
+        const uint32_t bytes = cl.hb - cl.b0 < per ? cl.hb - cl.b0 : per;
+        if ((rc = head_put(&cl.f, &h->src, cl.b0, bytes, buf, cl.at)) != 0)   /* (DD4: one code a step) */
+            break;
+        cl.at += bytes;
+        cl.b0 += bytes;
+        if (budget && cl.b0 < cl.hb && plat_cycles() - t0 >= budget)
+            return 1;
+    }
+    if (rc) {
+        cl_drop();
+        return cl.rc = rc;
+    }
+    f_close(&cl.f);
+    h->seq = cse_seq++;
+    h->slot = (uint8_t)j;
+    h->nsec = cl.nsec;
+    h->root = h->src.root ? h->src.root : 60u;          /* (the file's own, else middle C) */
+    h->rsv = 0;
+    h->fsize = (uint32_t)cl.fi.fsize;
+    h->fdate = (uint32_t)cl.fi.fdate << 16 | cl.fi.ftime;
+    h->head_n = cl.head_n;
+    name_of(cl.orig, h->name);
+    memset(h->path, 0, sizeof h->path);
+    memcpy(h->path, cl.path, len_of(cl.path));
+    cl.j = -1;
+    if (plat_data_write(sec_off(k) + 4u, (const uint8_t *)h + 4, sizeof *h - 4u)) {
+        live_set(k, cl.nsec, 0);
+        return cl.rc = CSE_E_FLASH;
+    }
+    {
+        const uint32_t magic = CSE_MAGIC;
+        if (plat_data_write(sec_off(k), &magic, 4)) {
+            live_set(k, cl.nsec, 0);
+            return cl.rc = CSE_E_FLASH;
+        }
+    }
+    const cs_ent_t *e = (const cs_ent_t *)(const void *)plat_data(sec_off(k));
+    if (!e || e->magic != CSE_MAGIC || !ent_ok(e, k)) {
+        live_set(k, cl.nsec, 0);
+        return cl.rc = CSE_E_FLASH;
+    }
+    if (cse_slot[j])
+        kill(cse_slot[j], ent_sec(cse_slot[j]));
+    csc_drop(j);
+    csm_drop(j);
+    cse_slot[j] = e;
+    BSET(cse_here, j);
+    cse_in_ms[j] = plat_ms();
+    put(j);
+    return cl.rc = 0;
+}
+/* the file at path (or its packed copy, codec) into slot j: begun, and when bg is 0 finished here too */
+static int cse_load_as(int j, const char *path, int codec, int bg)
+{
+    static char packed[64];
+    const char *orig = path;
+    int rc;
+    if (j < 0 || j >= CS_NSLOT)
+        return CS_E_IO;
+    if (len_of(path) >= CS_PATH)
+        return CSE_E_PATH;
+    if (cl.j >= 0 && !bg)                       /* (one going in the background: finished first) */
+        while (cl_step(0) == 1)
+            ;
+    if (codec) {
+        FILINFO pi;
+        csm_halt();                             /* (a packed copy being made in the background shares cs_pack's file) */
+        if ((rc = pack_path(path, codec, packed)) != 0)
+            return rc;
+        if (f_stat(packed, &pi) != FR_OK) {     /* (not made yet) */
+            cs_mkdirs();
+            if ((rc = cs_pack(path, packed, codec, (uint8_t *)cs_work)) != 0)
+                return rc;
+        }
+        path = packed;
+    }
+    memcpy(cl.name, orig, len_of(orig) + 1u);
+    if ((rc = cl_begin(j, path)) != 0)
+        return cl.rc = rc;
+    cl.orig = cl.name;
+    if (bg)
+        return 0;
+    while ((rc = cl_step(0)) == 1)
+        ;
+    return rc;
+}
+int cse_load(int j, const char *path, int codec) { return cse_load_as(j, path, codec, 0); }
+int cse_load_bg(int j, const char *path) { return cse_load_as(j, path, 0, 1); }
+int cse_loading(int j) { return cl.j >= 0 && (j < 0 || cl.j == j); }
+int cse_load_rc(void) { return cl.rc; }
 
 /* user slot j emptied */
 void cse_clear(int j)
 {
+    if (j >= 0 && cl.j == j)                    /* (its load going: given up) */
+        cl_drop();
     if (j < 0 || j >= CS_NSLOT || !cse_slot[j])
         return;
     kill(cse_slot[j], ent_sec(cse_slot[j]));
@@ -685,6 +763,11 @@ static void csc_abort(void)                      /* the slice starts being writt
 /* the slice starts being written, a step: one sector erased, or up to 2 KB of the file copied in, or the table
  * written (the entry then found by the voices). Not while a card sample sounds (the card is theirs, and an erase holds
  * the main loop up 40 ms or so) */
+#ifndef CL_LEAD_ERASE
+#define CL_LEAD_ERASE 0.1f                       /* a load's erase step only with the streams this far ahead (s): it holds
+                                                  * the main loop ~40 ms */
+#endif
+static int csc_room(int erase);
 static void csc_step(void)
 {
     cs_chunks_t *const hp = &cse_stage.c;
@@ -695,7 +778,11 @@ static void csc_step(void)
         csc_abort();
         return;
     }
-    if (cs_streaming())
+    /* while samples play, only with the streams well ahead (an erase holds the main loop ~40 ms, a packed sector ~17):
+     * a sample taken during play gets its slice starts within a few seconds, not after the next stop (every hit on its
+     * slices from the card meanwhile, dry, 2026-12-07) */
+    const int busy = cs_streaming();
+    if (busy && (!CS_BG || !csc_room(cj.q < hp->nsec)))
         return;
     const int k = cj.k;
     int rc = 0;
@@ -708,7 +795,7 @@ static void csc_step(void)
         const cs_src_t *s = &e->src;
         uint8_t buf[256] __attribute__((aligned(4)));
         FIL f;
-        uint32_t budget = 2048u;
+        uint32_t budget = busy ? 1u : 2048u;   /* (one sector a pass while samples play) */
         if ((rc = cs_open(e->path, &o, &f)) == 0) {
             while (rc == 0 && budget && cj.i < hp->n) {
                 const cs_chunk_t *ch = &hp->c[cj.i];
@@ -765,6 +852,14 @@ static void csc_step(void)
 }
 /* slot j's slice starts as its slice tracks want them now: 1 already, 0 not (w, n: what they want, at the entry's
  * length; an entry with fewer than they want, for want of room, the same while it holds the first of them) */
+/* the sectors slot j's slice starts w (n of them) take */
+static uint32_t csc_need(int j, const csc_want_t *w, int n)
+{
+    uint32_t bytes = 0;
+    for (int i = 0; i < n; i++)
+        bytes += (csc_bytes(&cse_slot[j]->src, w[i].nf) + 3u) & ~3u;
+    return (CS_ENT_HEAD + bytes + CSE_SEC - 1u) / CSE_SEC;
+}
 static int csc_same(int j, const csc_want_t *w, int n)
 {
     const cs_chunks_t *c = csc_slot[j];
@@ -792,6 +887,7 @@ static int csm_wants(int j)
 {
     const cs_ent_t *e = cse_slot[j];
     return e && BIT(cse_here, j) && e->head_n < e->src.frames &&
+           plat_ms() - cse_in_ms[j] >= 1000u &&   /* (a sample just taken heard first: its copies a second after) */
            (e->src.fmt != CS_DD4 || (CS_LOWER_RATES && !(csm_slot(j) && csm_slot(j)->hseq == e->seq)));
 }
 /* the packed copy being made given up (begun again later, or found made) */
@@ -910,7 +1006,7 @@ static int csm_write(int j)
 #ifndef CSM_LEAD
 #define CSM_LEAD 0.05f
 #endif
-static int csm_room(void)
+static int csm_room_for(float lead)
 {
     cs_stream_t *l[32];
     const int n = cse_nst < 32 ? cse_nst : 32;
@@ -919,12 +1015,17 @@ static int csm_room(void)
             return 0;
         l[i] = &cse_st[i];
     }
-    return cs_lead(l, n, 0.0f) >= CSM_LEAD;
+    return cs_lead(l, n, 0.0f) >= lead;
 }
+static int csm_room(void) { return csm_room_for(CSM_LEAD); }
+static int csc_room(int erase) { return csm_room_for(erase ? CL_LEAD_ERASE : CSM_LEAD); }
 /* (main loop, every pass) the long slots' copies made, one slot at a time, a step (2 KB of the file) a pass; found on
  * the card already (made before, for this file), only entered. A copy begun goes on while card samples play, a step
  * whenever every stream is far enough ahead (csm_room), each step shorter; beginning one (its file's room taken on the
  * card) and finishing it (its start written to the flash, the slot switched to it) wait until no card sample sounds */
+#ifndef FM1B_SD_CHECK
+#define FM1B_SD_CHECK 0
+#endif
 static void csm_tick(void)
 {
     int rc;
@@ -941,10 +1042,12 @@ static void csm_tick(void)
         }
         return;
     }
-    if (cj.j >= 0)                               /* (a slice job shares cse_stage: first) */
+    if (cj.j >= 0 || FM1B_SD_CHECK)              /* (a slice job shares cse_stage: first; a check build streams the
+                                                  * file itself) */
         return;
     const int quiet = !cs_streaming();
-    if (!quiet && (csm_job < 0 || csm_done || !csm_room()))
+    if (!quiet && (csm_done || !csm_room()))     /* (a job begun or stepped while samples play only with the streams
+                                                  * ahead; what writes the flash waits for quiet) */
         return;
     if (csm_job >= 0 && (csm_job & CSM_PACK)) {  /* (the packed copy, written as .CS_, renamed once whole) */
         const int j = csm_job & ~CSM_PACK;
@@ -1008,6 +1111,8 @@ static void csm_tick(void)
                 return;
             }
             if (f_stat(csm_p[0], &fi) == FR_OK) {
+                if (!quiet)
+                    return;                      /* (the switch writes the flash: once no card sample sounds) */
                 if (csm_use_packed(j))
                     BSET(csm_fail, j);
                 return;
@@ -1029,6 +1134,8 @@ static void csm_tick(void)
             return;
         }
         if (f_stat(csm_p[0], &fi) == FR_OK && f_stat(csm_p[1], &fi) == FR_OK) {
+            if (!quiet)
+                return;                          /* (entering them writes the flash: once no card sample sounds) */
             if (csm_write(j))
                 BSET(csm_fail, j);
             return;
@@ -1060,6 +1167,8 @@ int cse_preparing(int j)
 }
 /* (main loop, every pass) the slots' slice starts kept as the slice tracks want them: looked at every 250 ms; a change
  * written once it has stood for a second and no card sample sounds (a flash write holds the pump up, as autosave's) */
+static uint32_t csc_tried[CS_NSLOT];            /* the free sectors (+1) when slot j's starts were last written or
+                                                  * found no room to grow: not tried again until that changes */
 void cse_tick(void)
 {
     static uint32_t last, since;
@@ -1067,6 +1176,14 @@ void cse_tick(void)
     csc_want_t *const w = (csc_want_t *)(void *)cs_work;   /* (main loop's, free now; read only, never a flash write's
                                                            * source) */
     const uint32_t now = plat_ms();
+    if (cl.j >= 0) {                             /* (a load in the background: a step a pass, first and alone) */
+        const int quiet = !cs_streaming();
+        if (plat_sd_state() != 1)
+            cl_drop();
+        else if (quiet || csm_room_for(cl.erased < cl.nsec ? CL_LEAD_ERASE : CSM_LEAD))
+            cl_step((quiet ? 8u : 3u) * 24000u);
+        return;
+    }
     csc_step();                                  /* (the slice starts being written: a step a pass) */
     csm_tick();                                  /* (the copies at lower rates: every pass) */
     if (now - last < 250u || plat_sd_state() != 1 || cj.j >= 0)
@@ -1079,8 +1196,19 @@ void cse_tick(void)
         int n;
         if (ms) {                                /* (the length it was written at) */
             n = csc_wants(j, w, ms);
-            if (csc_same(j, w, n))
-                continue;
+            if (csc_same(j, w, n)) {
+                /* written short or partly when the flash was full: made longer (or whole) once there is room again.
+                 * Tried again only after the free room changes, so a rewrite that gets no further isn't repeated */
+                const uint32_t free_now = (uint32_t)cse_free_sectors();
+                if (!(ms < CSE_SLICE_MS || (csc_slot[j]->rsv & CSC_PART)) || csc_tried[j] == free_now + 1u)
+                    continue;
+                const unsigned up = csc_slot[j]->rsv & CSC_PART ? ms : ms < CSE_SLICE_MIN_MS ? CSE_SLICE_MIN_MS : ms + 10u;
+                n = csc_wants(j, w, up);
+                if (csc_need(j, w, n) > free_now + csc_slot[j]->nsec) {
+                    csc_tried[j] = free_now + 1u;
+                    continue;
+                }
+            }
         } else {                                 /* (none yet, or written before the length was kept) */
             n = csc_wants(j, w, CSE_SLICE_MIN_MS);
             if (csc_same(j, w, n))
@@ -1092,11 +1220,15 @@ void cse_tick(void)
         if (which != j) {
             which = (int16_t)j;
             since = now;
-        } else if (now - since >= 1000u && !cs_streaming()) {
+        } else if (now - since >= 1000u) {
             /* the longest starts that find room; at the shortest, as many as do. A window is 27 sectors at most: a
              * long stereo file's 16 slices at 40 ms are 113 KB, past it (none were kept: every slice from the card,
              * 2026-12-06). 10 ms still covers a read's first block at a new place (1.5 to 5 ms) */
-            static const uint8_t MS[] = {CSE_SLICE_MS, 60, 50, CSE_SLICE_MIN_MS, 32, 26, 20, 16, 12, 10};
+            /* Never shorter than CSE_SLICE_MIN_MS: the main loop sees a new start only at its next pass (25-35 ms on the
+             * FM-1 under a heavy render) and the card's first block comes after that, so a shorter start runs dry at
+             * every hit (16 ms starts: 3-12 ms of silence each, 2026-12-07). Fewer starts kept whole rather than all of
+             * them too short to help */
+            static const uint8_t MS[] = {CSE_SLICE_MS, 70, 60, 50, CSE_SLICE_MIN_MS};
             for (unsigned k = 0; k < sizeof MS; k++) {
                 n = csc_wants(j, w, MS[k]);
                 if ((csc_rc = csc_write(j, w, n, MS[k])) != CSE_E_FULL)
@@ -1104,8 +1236,9 @@ void cse_tick(void)
             }
             while (csc_rc == CSE_E_FULL && n > 1) {
                 n = n * 3 / 4;
-                csc_rc = csc_write(j, w, n, 10u | CSC_PART);
+                csc_rc = csc_write(j, w, n, CSE_SLICE_MIN_MS | CSC_PART);
             }
+            csc_tried[j] = (uint32_t)cse_free_sectors() + 1u;
             which = -1;
         }
         return;                                  /* (one slot at a time) */

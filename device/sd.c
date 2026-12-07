@@ -537,6 +537,9 @@ static void sd_recover(int rc)
 static void sd_ahead_begin(uint32_t limit) { (void)limit; }
 static void sd_ahead_end(void) {}
 static int sd_ahead_take(uint8_t *p) { (void)p; return SD_E_STATE; }
+static int sd_ahead_stuck(void) { return 0; }
+static uint32_t sd_ahead_kept(void) { return 0; }
+static void sd_ahead_drop(void) {}
 #endif
 static int sd_stream_mode(void) { return sds.mode; }
 static uint32_t sd_rs_next(void) { return sds.next; }
@@ -897,17 +900,22 @@ static int sd_app_open(void)               /* the app's stream open (again) on t
     if (sda.mode == SDS_WRITE) {
         rc = sd_ws_open(sds.wnext);
     } else {
+        const uint32_t kept = sd_ahead_kept(), at = sda.next + kept;   /* (after the blocks read ahead and kept) */
+        if ((sda.planned && kept >= sda.left) || at >= sd.sectors) {
+            sd_due = old;
+            return 0;                      /* (all the run's blocks in the slots: nothing more to read) */
+        }
         sd_bus_release();
         sd_begin();
-        if (sd_cmd(18u, sd.hc ? sda.next : sda.next << 9)) {
+        if (sd_cmd(18u, sd.hc ? at : at << 9)) {
             sd_end();
             rc = SD_E_READ;
         } else {
             sds.mode = SDS_READ;
             sd_streams = sd_streams_end;
-            sds.next = sda.next;
+            sds.next = at;
             sds.dma = 0;
-            sd_ahead_begin(sda.planned ? sda.left : sd.sectors - sda.next);
+            sd_ahead_begin(sda.planned ? sda.left - kept : sd.sectors - at);
         }
     }
     sd_due = old;
@@ -917,6 +925,7 @@ static int sd_app_open(void)               /* the app's stream open (again) on t
 static int sd_app_fail(int rc)             /* the app's stream over (the card's side ended already): rc */
 {
     sd_bus_release();
+    sd_ahead_drop();
     sda.mode = SDS_NONE;
     return rc;
 }
@@ -930,6 +939,7 @@ int plat_sd_read_open(uint32_t sector, uint32_t n)
     if (sector >= sd.sectors || n > sd.sectors - sector)
         return SD_E_RANGE;
     sda.mode = SDS_READ;
+    sd_ahead_drop();                       /* (plat_sd_close stopped any run: what it read ahead is another place's) */
     sda.next = sector;
     sda.planned = n != 0;
     sda.left = n;
@@ -974,7 +984,7 @@ static int sd_ahead_next(uint8_t *p, uint32_t t0, uint32_t wait_us)   /* plat_sd
             return plat_ms() - sda.t0 >= SD_SILENT_MS ? sd_app_fail(SD_E_TIMEOUT) : sd_app_bad(SD_E_READ);
         SD_AHEAD_WAIT();
     } while (SD_TICKS() - t0 < wait_us * SD_TICKS_PER_US);
-    if (plat_ms() - sda.t0 >= SD_SILENT_MS + 20u) {   /* (the engine itself silent) */
+    if (sd_ahead_stuck()) {                /* (the engine itself silent) */
         sd.why[SD_WHY_SILENT]++;
         return sd_app_fail(SD_E_TIMEOUT);
     }
@@ -1074,6 +1084,7 @@ int plat_sd_close(void)
         rc = sd_stream_close();
     else if (mode == SDS_WRITE && sds.werr)
         rc = sd_ws_err();
+    sd_ahead_drop();
     return rc;
 }
 

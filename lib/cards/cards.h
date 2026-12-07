@@ -68,6 +68,14 @@ static void cse_check(void);                    /* (the card started) each numbe
 static void cse_gone(void);                     /* the card gone: every number silent */
 static int cse_load(int j, const char *path, int codec);   /* the file at path into number j (codec: 0, or CSP_DD4 packed
                                                      * first): 0 or CS_E_* / CSE_E_* */
+#ifndef CS_BG
+#define CS_BG 0                                  /* 1: loads and slice starts written while samples play (not yet
+                                                  * right: stalls and a full flash, 2026-12-07) */
+#endif
+static int cse_load_bg(int j, const char *path);   /* ... begun, made in the background (cse_tick, a step a pass):
+                                                 * 0 begun, or CS_E_* / CSE_E_*. Another begun drops the one going */
+static int cse_loading(int j);                  /* slot j's load still going (j -1: any) */
+static int cse_load_rc(void);                   /* the last load's answer, once it ended (0 done) */
 static void cse_clear(int j);                   /* number j emptied: its start, slice starts and copies freed */
 static void cse_tick(void);                     /* every main loop pass: slice starts, packing, copies */
 static int cse_free_sectors(void);
@@ -84,6 +92,9 @@ static int clib_scan(void);                     /* the list made again if the fo
 static uint32_t clib_count(void);
 static int clib_get(uint32_t i, clib_rec_t *r); /* the file at sorted position i: 0, or 1 */
 static int clib_name(uint32_t i, char *o);      /* its name for the screen (CS_NAME bytes): 0, or 1 */
+static int clib_take_bg(uint32_t i);            /* ... the same, loaded in the background (cse_load_bg): its number
+                                                 * at once, silent until in; its table entry then (clib_tick) */
+static void clib_tick(void);                    /* (main loop) a background take's table entry once it is in */
 static int clib_take(uint32_t i);               /* the file at position i as a number (one holding it, else a free one, else
                                           * one the app doesn't use): the number, or CS_E_* / CSE_E_* / CLIB_E_FULL */
 static int clib_pos(int j);                     /* number j's file's position in the list (the nearest), or -1 */

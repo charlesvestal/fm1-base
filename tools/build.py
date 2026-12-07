@@ -2087,6 +2087,8 @@ def opt_flags():
         if not 2 <= ahead <= 64:
             raise SystemExit("fm1.toml sd_read_ahead: 2 to 64 blocks (0: none)")
         flags.append(f"-DFM1B_SD_AHEAD={ahead}")
+    if CONF.get("sd") and os.environ.get("FM1B_SD_CHECK") == "1":   # (a test build: every block a read stream gives
+        flags.append("-DFM1B_SD_CHECK=1")                            # that starts SDCK + its number checked)
     if CONF.get("sd") and CONF.get("sd_clock_fine"):
         flags.append("-DFM1B_SD_FINE=1")
     if CONF.get("sd") and CONF.get("sd_sck_hd"):

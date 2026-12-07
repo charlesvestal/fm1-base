@@ -991,7 +991,8 @@ int plat_sd_close(void);                               /* the stream ended (a wr
                                                         * SD_E_* */
 /* fm1.toml sd_read_ahead = N: a read's blocks taken in SPI1's interrupt, up to N ahead of plat_sd_read_next, so the
  * card streams on while the render holds the main loop up (the calls above unchanged). For a console: */
-void plat_sd_ahead(uint32_t *c);                       /* c[4]: interrupts, blocks, runs, runs ended by an error */
+void plat_sd_ahead(uint32_t *c);                       /* c[5]: interrupts, blocks, runs, runs ended by an error,
+                                                        * stale interrupts dropped */
 /* the card as a USB drive (with fm1.toml msc = true: disk mode): plat_disk_mode(plat_sd_disk()) (0: not started), then
  * plat_sd_disk_poll() from the main loop (APP_LOOP) in place of plat_disk_poll, with the same answers. Its files are
  * unmounted meanwhile (the computer owns them): plat_disk_mode(0) and plat_sd_start() to have them back. Reads run

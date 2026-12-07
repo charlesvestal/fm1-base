@@ -892,7 +892,7 @@ static void run_end(void)
 int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
 {
     uint32_t done = 0, tried = 0;
-    int rc = 0;
+    int rc = 0, fresh = 0, waited = 0;
     if (n > 32)
         n = 32;
     while (done < max_sec) {
@@ -920,8 +920,14 @@ int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
             cs_run.lba = lba;
             cs_run.left = cs_run.k = (uint32_t)k;
             cs_run.t0 = plat_cycles();
+            fresh = 1;
         }
-        const int r = plat_sd_read_next(cs_blk, 0);
+        /* a run just opened: its first block waited for (the card answers in a ms or two), once a pass, so a start
+         * isn't left a whole main-loop pass more to its frames in flash (80 ms a slice's, 40 when short of room) */
+        const uint32_t wait = fresh && !waited ? CS_FIRST_WAIT_US : 0u;
+        waited |= fresh;
+        fresh = 0;
+        const int r = plat_sd_read_next(cs_blk, wait);
         if (r == SD_E_BUSY || r == SD_E_CRC)     /* (not in yet; a damaged block: the same block at the next call) */
             break;
         if (r) {

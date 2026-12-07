@@ -345,7 +345,10 @@ static int slot_holds(int j, const char *path)
 /* the file r names (a whole path) as a number: its number, or CS_E_* / CSE_E_* / CLIB_E_FULL. A number holding it
  * already, else an empty one, else one the app doesn't use (every one it doesn't use emptied when the flash has no
  * room) */
-static int clib_take_rec(clib_rec_t *r)
+/* a take in the background (clib_take with bg): its number and file, the table written once it is in (clib_tick) */
+static int16_t clib_pend_k = -1;
+static clib_rec_t clib_pend;
+static int clib_take_rec(clib_rec_t *r, int bg)
 {
     clib_rec_t *t = r + 1;
     uint32_t used[CS_NW];
@@ -360,17 +363,32 @@ static int clib_take_rec(clib_rec_t *r)
     }
     if (k < 0)
         return CLIB_E_FULL;
-    rc = cse_load(k, r->path, 0);
+    rc = bg ? cse_load_bg(k, r->path) : cse_load(k, r->path, 0);
     if (rc == CSE_E_FULL) {
         for (j = 0; j < CS_NSLOT; j++)
             if (!BIT(used, j) && j != k)
                 cse_clear(j);
-        rc = cse_load(k, r->path, 0);
+        rc = bg ? cse_load_bg(k, r->path) : cse_load(k, r->path, 0);
     }
     if (rc)
         return rc;
+    if (bg) {
+        clib_pend_k = (int16_t)k;
+        memcpy(&clib_pend, r, sizeof clib_pend);
+        return k;
+    }
     tab(CLIB_CUR, k, r, 1);
     return k;
+}
+/* (main loop) a take in the background ended: in, its table entry written */
+void clib_tick(void)
+{
+    if (clib_pend_k < 0 || cse_loading(clib_pend_k))
+        return;
+    const int k = clib_pend_k;
+    clib_pend_k = -1;
+    if (slot_holds(k, clib_pend.path))
+        tab(CLIB_CUR, k, &clib_pend, 1);
 }
 int clib_take(uint32_t i)
 {
@@ -378,7 +396,15 @@ int clib_take(uint32_t i)
     if (clib_get(i, r) || len_of(r->path) + sizeof CLIB_DIR + 1u > CLIB_PATH)
         return CS_E_IO;
     in_dir(r->path);
-    return clib_take_rec(r);
+    return clib_take_rec(r, 0);
+}
+int clib_take_bg(uint32_t i)
+{
+    clib_rec_t *r = CLIB_R;
+    if (clib_get(i, r) || len_of(r->path) + sizeof CLIB_DIR + 1u > CLIB_PATH)
+        return CS_E_IO;
+    in_dir(r->path);
+    return clib_take_rec(r, 1);
 }
 int clib_pos(int j)
 {
@@ -540,5 +566,5 @@ int clib_bring(int g, int q)
         return CLIB_E_NONE;
     if (file_at(CLIB_KEEP, (uint32_t)(g * CS_KEEP_G + q) * CLIB_REC, r, CLIB_REC, 0) || !r->path[0])
         return CLIB_E_NONE;
-    return clib_take_rec(r);
+    return clib_take_rec(r, 0);
 }

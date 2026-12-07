@@ -1869,15 +1869,20 @@ void plat_sd_info(plat_sd_info_t *i)
 static uint8_t host_sda;                        /* 1 a read, 2 a write */
 static uint32_t host_sda_next, host_sda_end;
 int plat_sd_close(void) { host_sda = 0; return 0; }
-/* FM1B_HOST_SD_LEND=1: the screen ends an app's read stream as the device's does (sd.c sd_bus_lend), each blit */
+static uint64_t host_sda_t0;                    /* (the read's open, in us; its blocks since: FM1B_HOST_SD_OPEN_US) */
+static uint32_t host_sda_k;
+/* FM1B_HOST_SD_LEND=1: the screen ends an app's read stream each blit, as the device's does (sd.c sd_bus_lend); the
+ * device opens it again at the next call, so here its next block waits the open's time again */
 static void host_sd_lend(void)
 {
     static int on = -1;
-    if (host_sda == 1 && host_env_n("FM1B_HOST_SD_LEND", &on) > 0)
-        host_sda = 0;
+    if (host_sda == 1 && host_env_n("FM1B_HOST_SD_LEND", &on) > 0) {
+        host_sda_t0 = (uint64_t)now_ms * 1000u;
+        host_sda_k = 0;
+    }
 }
 #if FM1B_SD_AHEAD
-void plat_sd_ahead(uint32_t *c) { c[0] = c[1] = c[2] = c[3] = 0; }   /* (no interrupt here: nothing read ahead) */
+void plat_sd_ahead(uint32_t *c) { c[0] = c[1] = c[2] = c[3] = c[4] = 0; }   /* (no interrupt here: nothing read ahead) */
 #endif
 int plat_sd_read_open(uint32_t sector, uint32_t n)
 {
@@ -1889,16 +1894,25 @@ int plat_sd_read_open(uint32_t sector, uint32_t n)
     host_sda = 1;
     host_sda_next = sector;
     host_sda_end = n ? sector + n : host_sd_n;
+    host_sda_t0 = (uint64_t)now_ms * 1000u;
+    host_sda_k = 0;
     return 0;
 }
+/* FM1B_HOST_SD_OPEN_US / FM1B_HOST_SD_BLOCK_US: a read's first block that long after its open, each block after it
+ * that long after the one before, as the FM-1's card (~2-5 ms, ~0.5 ms at 10 MHz); 0: at once (the default) */
 int plat_sd_read_next(void *buf, uint32_t wait_us)
 {
     int rc;
+    static int open_us = -1, block_us = -1;
     (void)wait_us;
     if (host_sda != 1)
         return SD_E_STATE;
     if (host_sda_next >= host_sda_end)
         return SD_E_RANGE;
+    if ((uint64_t)now_ms * 1000u < host_sda_t0 + (uint64_t)host_env_n("FM1B_HOST_SD_OPEN_US", &open_us) +
+                                       (uint64_t)host_sda_k * (uint64_t)host_env_n("FM1B_HOST_SD_BLOCK_US", &block_us))
+        return SD_E_BUSY;
+    host_sda_k++;
     rc = host_sd_io(host_sda_next, buf, 1, 0);
     if (rc)
         host_sda = 0;
@@ -2040,6 +2054,8 @@ static int sim_fls(const char *path)
     }
 }
 #endif
+#else
+static void host_sd_lend(void) {}
 #endif
 uint32_t plat_ticks24(void)                     /* the host's monotonic clock, at the device's rate */
 {
@@ -2710,7 +2726,18 @@ static void sim_ms_begin(uint32_t ms)
     app_tick();                                 /* 1 kHz, as the device's timer runs it */
 #endif
 #ifdef APP_LOOP
-    app_loop();
+    {                                           /* FM1B_HOST_LOOP_MS=N: the main loop's pass every N ms, as the
+                                                 * device's under a heavy render and screen (25-35 ms), not each ms */
+        static uint32_t every, next;
+        if (!every) {
+            int v = -1;
+            every = host_env_n("FM1B_HOST_LOOP_MS", &v) > 0 ? (uint32_t)v : 1u;
+        }
+        if (now_ms >= next) {
+            next = now_ms + every;
+            app_loop();
+        }
+    }
 #endif
 }
 
