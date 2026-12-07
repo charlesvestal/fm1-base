@@ -1317,6 +1317,10 @@ void cse_tick(void)
             hot_t = now;
         }
     }
+    if (CS_BG && cj.j >= 0 && cj.j == hot_j && !csc_job_hot && hot_n > hot_done && cs_busy())
+        csc_abort();                             /* (a new start hit while the whole set is being written: that one
+                                                  * first, in the short entry, the whole set again after; else it ran
+                                                  * dry at every hit until the end, 18 s on the FM-1, 2026-12-07) */
     if (now - last < 250u || plat_sd_state() != 1 || cj.j >= 0)
         return;
     last = now;
@@ -1361,9 +1365,9 @@ void cse_tick(void)
         if (CS_BG && !csc_slot[j] && cs_busy())
             continue;                            /* (while samples play, a sample with none waits for its first hits:
                                                   * the starts they hit written first, above, the whole set after) */
-        if (((csc_hot >> j) & 1u) && j == hot_j && cs_busy() && (now - hot_t < 2500u || hot_n > hot_done))
-            continue;                            /* (new starts still being hit: the whole set once a bar or so brings
-                                                  * none) */
+        if (((csc_hot >> j) & 1u) && j == hot_j && cs_busy() && (now - hot_t < 4500u || hot_n > hot_done))
+            continue;                            /* (new starts still being hit: the whole set once two bars or so
+                                                  * bring none) */
         if ((csc_hot >> j) & 1u)                 /* (only the starts hit first: the whole set next, while it plays) */
             n = 0;
         else if (ms) {                           /* (the length it was written at) */
