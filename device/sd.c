@@ -15,8 +15,11 @@
  * is not established (the card's DI wants 0xFF there; m-card pulls it up), so reads go by DMA only once 4 reads of
  * two sectors that way came in with good CRCs; else the card is started again and reads go byte by byte (~1 MB/s).
  *
- * A read or write that fails is tried again, up to SD_TRIES times; after each second failure the clock steps down
- * one (sd.step). Errors: plat.h SD_E_*. */
+ * A read or write that fails is tried again, up to SD_TRIES times; after a second damaged block in a row (a CRC
+ * error) the clock steps down one (sd.step). Other failures (the card busy past SD_SILENT_MS, an error token, a
+ * command refused) are tried again at the same clock: a slower clock doesn't help a busy card, and it halves what
+ * the card can stream until the next start (seen on the user's m-card, 2026-12-07: 139 retries, no CRC errors,
+ * stepped down to 5 MHz, the samples starved). Errors: plat.h SD_E_*. */
 
 #ifndef SD_TRIES
 #define SD_TRIES 4
@@ -49,7 +52,8 @@ static const uint16_t SD_BAUDS[] = {2u, 3u, 5u, 11u, SD_BAUD_SLOW};   /* LSB / (
 static struct {
     int8_t state;                          /* 1 started, 0 not, < 0 the last start's error */
     uint8_t hc, ver, dma, step, stepped;   /* block addressing (SDHC / SDXC); 1 / 2; reads by DMA; SD_BAUDS[step] */
-    uint32_t sectors, crc_errors, retries;
+    uint32_t sectors, crc_errors, retries, why[SD_NWHY];
+    uint8_t token;                         /* the last error token (plat_sd_info) */
 } sd;
 static uint8_t sd_blk[512] __attribute__((aligned(4))) PLAT_POOL;   /* a block when the caller's buffer can't take DMA */
 
@@ -213,15 +217,24 @@ static int sd_data_body(uint8_t *p, uint32_t n, int dma)
     return 0;
 }
 
+static int sd_token(uint8_t t)             /* an error token in place of a block's start: counted, kept */
+{
+    sd.why[SD_WHY_TOKEN]++;
+    sd.token = t;
+    return SD_E_READ;
+}
+
 static int sd_data_in(uint8_t *p, uint32_t n, int dma)   /* one data block in: its start token, then sd_data_body */
 {
     uint32_t t0 = plat_ms();
     uint8_t t;
     while ((t = fm1_sd_xfer(0xFFu)) == 0xFFu)
-        if (plat_ms() - t0 > 250u || sd_late())   /* (a read takes 100 ms at most) */
+        if (plat_ms() - t0 > 250u || sd_late()) {   /* (a read takes 100 ms at most) */
+            sd.why[SD_WHY_SILENT]++;
             return SD_E_TIMEOUT;
+        }
     if (t != 0xFEu)
-        return SD_E_READ;                  /* an error token */
+        return sd_token(t);                /* an error token */
     return sd_data_body(p, n, dma);
 }
 
@@ -299,8 +312,12 @@ static int sd_write_run(uint32_t lba, const uint8_t *p, uint32_t n)
     return 0;
 }
 
-static void sd_slower(void)                /* after a second failure in a row: the clock one step down */
+static void sd_slower(int rc)              /* after a second damaged block in a row: the clock one step down */
 {
+    if (rc != SD_E_CRC) {
+        sd.stepped = 0;
+        return;
+    }
     if (++sd.stepped < 2 || sd.step + 1u >= SD_NBAUDS)
         return;
     sd.stepped = 0;
@@ -494,9 +511,9 @@ static int sd_card_start(void)
 
 /* after a failed transfer: the card started again (it may still be sending or waiting for data it was asked for),
  * at the clock it ran at, one step down after a second failure in a row */
-static void sd_recover(void)
+static void sd_recover(int rc)
 {
-    sd_slower();
+    sd_slower(rc);
     if (!sd_init())
         fm1_sd_baud(SD_BAUDS[sd.step]);
 }
@@ -546,7 +563,7 @@ static int sd_stream_close(void)
         sds.dma = 0;
         if (sd_stop_bad(sd_cmd(12u, 0))) {  /* not stopped for sure: started again before the bus goes back */
             rc = SD_E_READ;
-            sd_recover();
+            sd_recover(rc);
         } else if (!sd_ready(500u))
             rc = SD_E_TIMEOUT;
     } else {
@@ -777,7 +794,7 @@ int plat_sd_read(uint32_t lba, void *buf, uint32_t n)
             break;
         }
         sd.retries++;
-        sd_recover();
+        sd_recover(rc);
     }
     if (rc && !t)
         rc = SD_E_TIMEOUT;                 /* (no time left to try at all) */
@@ -807,7 +824,7 @@ int plat_sd_write(uint32_t lba, const void *buf, uint32_t n)
             break;
         }
         sd.retries++;
-        sd_recover();
+        sd_recover(rc);
     }
     if (rc && !t)
         rc = SD_E_TIMEOUT;                 /* (no time left to try at all) */
@@ -939,7 +956,7 @@ static int sd_app_bad(int rc)              /* an app's read: its block damaged o
 {
     sda.waiting = 0;
     sd.retries++;
-    sd_slower();
+    sd_slower(rc);
     sd_bus_release();
     return rc;
 }
@@ -957,8 +974,10 @@ static int sd_ahead_next(uint8_t *p, uint32_t t0, uint32_t wait_us)   /* plat_sd
             return plat_ms() - sda.t0 >= SD_SILENT_MS ? sd_app_fail(SD_E_TIMEOUT) : sd_app_bad(SD_E_READ);
         SD_AHEAD_WAIT();
     } while (SD_TICKS() - t0 < wait_us * SD_TICKS_PER_US);
-    if (plat_ms() - sda.t0 >= SD_SILENT_MS + 20u)   /* (the engine itself silent) */
+    if (plat_ms() - sda.t0 >= SD_SILENT_MS + 20u) {   /* (the engine itself silent) */
+        sd.why[SD_WHY_SILENT]++;
         return sd_app_fail(SD_E_TIMEOUT);
+    }
     return SD_E_BUSY;
 }
 
@@ -988,10 +1007,11 @@ int plat_sd_read_next(void *buf, uint32_t wait_us)
             return rc ? sd_app_bad(rc) : sd_app_got();
         }
         if (t != 0xFFu)                    /* an error token */
-            return sd_app_bad(SD_E_READ);
+            return sd_app_bad(sd_token(t));
     } while (SD_TICKS() - t0 < wait_us * SD_TICKS_PER_US);
     if (plat_ms() - sda.t0 >= SD_SILENT_MS) {
         sda.waiting = 0;
+        sd.why[SD_WHY_SILENT]++;
         return sd_app_fail(SD_E_TIMEOUT);
     }
     return SD_E_BUSY;
@@ -1070,7 +1090,7 @@ static int sd_card_check(void)
     sd_begin();
     ok = !sd_cmd(13u, 0) && !fm1_sd_xfer(0xFFu);
     if (!ok) {
-        sd_recover();
+        sd_recover(SD_E_READ);
         ok = !sd_cmd(13u, 0) && !fm1_sd_xfer(0xFFu);
     }
     sd_end();
@@ -1089,6 +1109,9 @@ void plat_sd_info(plat_sd_info_t *i)
     i->crc_errors = sd.crc_errors;
     i->retries = sd.retries;
     i->timeouts = fm1_sd_timeouts;
+    for (int k = 0; k < SD_NWHY; k++)
+        i->why[k] = sd.why[k];
+    i->token = sd.token;
     i->hc = sd.hc;
     i->dma = sd.dma;
     i->ver = sd.ver;

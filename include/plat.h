@@ -958,9 +958,14 @@ int plat_sd_read(uint32_t sector, void *buf, uint32_t n);         /* n sectors i
                                                                     * plat_sd_write feed the watchdog: one FatFs call
                                                                     * may be thousands of them */
 int plat_sd_write(uint32_t sector, const void *buf, uint32_t n);  /* n sectors from buf: 0 or SD_E_* */
+/* the kinds of a failed transfer (plat_sd_info why[]): only a damaged block (a CRC error) steps the clock down */
+enum { SD_WHY_TOKEN, SD_WHY_SILENT, SD_NWHY };   /* an error token; no block within SD_SILENT_MS (the card
+                                    * busy). The rest of the retries: a command refused, a run's end refused */
 typedef struct {
     uint32_t sectors, khz;          /* the size; SPI1's clock for the card now (it steps down after errors) */
     uint32_t crc_errors, retries, timeouts;   /* since power-on: blocks damaged, transfers tried again, waits given up */
+    uint32_t why[SD_NWHY];          /* since power-on, each failure by its kind (SD_WHY_*; CRC errors above) */
+    uint8_t token;                  /* the last error token the card sent (0: none yet) */
     uint8_t hc, dma, ver;           /* SDHC / SDXC; reads by DMA (else byte by byte); the card's spec, 1 or 2 */
 } plat_sd_info_t;
 void plat_sd_info(plat_sd_info_t *i);

@@ -173,6 +173,19 @@ static void reads(void)
     CHECK(in.khz == 15000 && in.crc_errors >= 3);
     CHECK(plat_sd_close() == 0);
 
+    printf("sd stream: error tokens: read again at the same clock, counted with the token\n");
+    plat_sd_info(&in);
+    const uint32_t khz0 = in.khz, tok0 = in.why[SD_WHY_TOKEN];
+    for (int k = 0; k < 6; k++) {
+        sdm.tok_next = 1;
+        CHECK(plat_sd_read_open(5100 + (uint32_t)k, 0) == 0);
+        CHECK(next(b) == SD_E_READ);
+        CHECK(next(b) == 0 && same(b, 5100 + (uint32_t)k));
+        CHECK(plat_sd_close() == 0);
+    }
+    plat_sd_info(&in);
+    CHECK(in.khz == khz0 && in.why[SD_WHY_TOKEN] - tok0 == 6 && in.token == 0x01);
+
     printf("sd stream: the card's end\n");
     CHECK(plat_sd_read_open(131070, 0) == 0);
     CHECK(next(b) == 0 && same(b, 131070));

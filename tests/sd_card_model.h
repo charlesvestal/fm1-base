@@ -18,6 +18,7 @@ static struct {
     uint8_t *img;                       /* sectors x 512 */
     uint32_t sectors;
     int hc, v2, absent, dma_bad, flip_next, stuck;   /* stuck: DO held low, nothing heard (a wedged card) */
+    int tok_next;                       /* the next n blocks read come as an error token (0x01: a card error) */
     int wflip_next, rej12;              /* the next n written blocks arrive damaged; the next n CMD12s refused (the
                                          * stream goes on) */
     uint32_t wflips;                    /* written blocks damaged so far (their CRC16 refused on purpose) */
@@ -96,6 +97,13 @@ static void sdm_block(const uint8_t *d, int n)  /* a data block out: token, data
 
 static void sdm_read_next(void)
 {
+    if (sdm.tok_next > 0) {
+        sdm.tok_next--;
+        sdm_put(0xFF);
+        sdm_put(0x01);                  /* an error token: the card's own error */
+        sdm.phase = SDM_IDLE;
+        return;
+    }
     if (sdm.addr >= sdm.sectors) {
         sdm_put(0x08);                  /* an error token: out of range */
         sdm.phase = SDM_IDLE;

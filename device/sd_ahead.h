@@ -52,8 +52,14 @@ static void sdx_stop_hw(void)
     fm1_irq_mask(FM1_IRQ_SPI1);
 }
 
-static void sdx_fail(void)
+static void sdx_fail(uint8_t t)            /* the run ended: t the error token, or 0xFF the card silent */
 {
+    if (t == 0xFFu)
+        sd.why[SD_WHY_SILENT]++;
+    else {
+        sd.why[SD_WHY_TOKEN]++;
+        sd.token = t;
+    }
     sdx.state = SDA_ERR;
     sdx.errs++;
     sdx_stop_hw();
@@ -76,12 +82,12 @@ static void sdx_feed(const uint8_t *b, uint32_t n)
             return;
         }
         if (b[i] != 0xFFu) {
-            sdx_fail();
+            sdx_fail(b[i]);
             return;
         }
     }
     if (SD_TICKS() - sdx.t0 >= SD_SILENT_MS * 1000u * SD_TICKS_PER_US) {
-        sdx_fail();
+        sdx_fail(0xFFu);
         return;
     }
     fm1_sd_rx_irq_start(sda_hunt, SDA_HUNT);
