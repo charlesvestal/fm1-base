@@ -11,7 +11,44 @@
 // page's).
 
 import { pairs, IS_BLUETOOTH } from "./fm1ports.js";
-import { frame, parseFrame, crc32 } from "./fm1ota.js";
+
+// the update protocol's framing and zlib's CRC-32, its own (a page may inline this file alone, in a function)
+function cfFrame(cmd, body) {
+  let s = 0;
+  for (const b of body) s += b;
+  const m = [0x00, 0x59, cmd, body.length & 0xFF, body.length >> 8, 0, ...body, ~s & 0xFF], out = [0xF0];
+  let acc = 0, nb = 0;
+  for (const b of m) {
+    acc |= b << nb; nb += 8;
+    while (nb >= 7) { out.push(acc & 0x7F); acc >>= 7; nb -= 7; }
+  }
+  if (nb) out.push(acc & 0x7F);
+  out.push(0xF7);
+  return out;
+}
+function cfParse(pkt) {
+  if (pkt[0] !== 0xF0 || pkt[pkt.length - 1] !== 0xF7) return null;
+  const u = [];
+  let acc = 0, nb = 0;
+  for (let i = 1; i < pkt.length - 1; i++) {
+    acc |= (pkt[i] & 0x7F) << nb; nb += 7;
+    if (nb >= 8) { u.push(acc & 0xFF); acc >>= 8; nb -= 8; }
+  }
+  if (u.length < 7 || u[0] !== 0 || u[1] !== 0x59) return null;
+  const n = u[3] | (u[4] << 8) | (u[5] << 16);
+  if (u.length !== 7 + n) return null;
+  let s = 0;
+  for (let i = 6; i < 6 + n; i++) s += u[i];
+  return (~s & 0xFF) === u[6 + n] ? { cmd: u[2], body: u.slice(6, 6 + n) } : null;
+}
+export function cfCrc32(d) {
+  let c = 0xFFFFFFFF;
+  for (const b of d) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1;
+  }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
 
 export const CF = { LIST: 0x70, STAT: 0x71, READ: 0x72, WRITE: 0x73, DELETE: 0x74, RENAME: 0x75, MKDIR: 0x76 };
 export const CF_E = { CARD: 1, NONE: 2, IO: 3, BAD: 4, OFFSET: 5, EXISTS: 6 };
@@ -55,11 +92,11 @@ export class CardFiles {
   // one request -> its answer's body (status first); sent again once when no answer comes
   async ask(cmd, body) {
     for (let t = 0; t < 2; t++) {
-      this.link.send(frame(cmd, body));
+      this.link.send(cfFrame(cmd, body));
       for (const end = Date.now() + this.timeout; Date.now() < end;) {
         const p = await this.link.read(end - Date.now());
         if (!p) break;
-        const f = parseFrame(p);
+        const f = cfParse(p);
         if (f && f.cmd === cmd && f.body.length) return f.body;
       }
     }
@@ -103,7 +140,7 @@ export class CardFiles {
       if (onPart) onPart(at, st.size);
       if (a.length - 5 < 120) break;
     }
-    if (at !== st.size || crc32(out) !== st.crc) throw new CardError(-1, "The file arrived damaged. Try again.");
+    if (at !== st.size || cfCrc32(out) !== st.crc) throw new CardError(-1, "The file arrived damaged. Try again.");
     return out;
   }
   async write(path, data, onPart) {
@@ -118,7 +155,7 @@ export class CardFiles {
       if (off >= data.length) break;
     }
     const st = await this.stat(path + ".part");
-    if (!st || st.size !== data.length || st.crc !== crc32(data)) throw new CardError(-1, "The file on the card isn't what was sent. Try again.");
+    if (!st || st.size !== data.length || st.crc !== cfCrc32(data)) throw new CardError(-1, "The file on the card isn't what was sent. Try again.");
     await this.rename(path + ".part", path);
   }
   async delete(path) { this.ok(await this.ask(CF.DELETE, z(path))); }
@@ -132,7 +169,7 @@ export class CardFiles {
       const { name, data } = files[i], path = folder.replace(/\/$/, "") + "/" + name;
       if (onFile) onFile(name, i, files.length);
       const st = await this.stat(path);
-      if (st && !st.folder && st.size === data.length && st.crc === crc32(data)) continue;
+      if (st && !st.folder && st.size === data.length && st.crc === cfCrc32(data)) continue;
       await this.write(path, data);
       done.push(name);
     }
