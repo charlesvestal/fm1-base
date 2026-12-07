@@ -23,7 +23,9 @@
 #define CLIB_KB 14u                             /* keys a block (36 bytes each: 504 of its 512) */
 #define CLIB_RUN_B 7u                           /* blocks a first run */
 #define CLIB_RUN (CLIB_RUN_B * CLIB_KB)         /* keys a first run: 98, 3.5 KB of cs_work */
-#define CLIB_DEPTH 4                            /* folders inside CS_SAMPLES, at most */
+#define CLIB_DEPTH 8                            /* CS_SAMPLES and the folders inside it, at most: 7 folders deep (a
+                                                 * sample pack's folders nest; at 4 its files four folders in were left
+                                                 * off the list, 2026-12-07). A DIR (~48 B) and a word each, on the stack */
 
 typedef struct { uint8_t k[CLIB_KEY]; uint32_t i; } clib_key_t;
 typedef struct { uint32_t n, rsv; clib_key_t k[CLIB_KB]; } clib_blk_t;

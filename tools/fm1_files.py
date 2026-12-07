@@ -38,7 +38,9 @@ OK, E_CARD, E_NONE, E_IO, E_BAD, E_OFFSET, E_EXISTS = range(7)
 WHY = {E_CARD: "no card in the FM-1", E_NONE: "no such file or folder", E_IO: "the card could not be read or written",
        E_BAD: "the FM-1 did not understand the request (a firmware without card_files?)", E_OFFSET: "out of order",
        E_EXISTS: "it is in the way (a folder not empty, or a name taken)"}
-WRITE_MAX = 500                                   # (a write's bytes: its frame stays under the FM-1's 640)
+WRITE_MAX = 500                                   # (a write's bytes at most)
+BODY_MAX = 540                                    # (a request's body: its SysEx within the FM-1's 648 bytes, usb.c
+                                                  # FELUCCA_SX_IN; a longer one is dropped unanswered: fm1files.js)
 
 
 class FilesError(Exception):
@@ -127,7 +129,7 @@ class Card:
             raise FilesError(E_BAD, f"{path}: the name is too long")
         off = 0
         while True:
-            chunk = data[off:off + WRITE_MAX]
+            chunk = data[off:off + min(WRITE_MAX, BODY_MAX - 5 - len(p))]   # (a long path: shorter pieces)
             a = self.ask(WRITE, struct.pack("<IB", off, len(p)) + p + chunk)
             if a[0] == E_OFFSET and len(a) >= 5 and struct.unpack_from("<I", a, 1)[0] == off + len(chunk):
                 pass                              # (the answer was lost and the request sent again: it was written)

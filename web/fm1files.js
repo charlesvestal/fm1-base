@@ -56,6 +56,10 @@ const WHY = { 1: "There's no card in the FM-1.", 2: "No such file or folder on t
               3: "The FM-1 couldn't read or write its card.", 4: "The FM-1 didn't understand the request.",
               5: "A piece went missing.", 6: "A file or folder is in the way on the card." };
 const WRITE_MAX = 500;
+// a request's body, at most: the FM-1 takes a SysEx of up to 648 bytes (felucca-bsp usb.c FELUCCA_SX_IN, an M-UPGRADE
+// frame), 7-bit packed with 7 bytes of framing, so 640 * 7 / 8 - 7 = 553; 540 with room to spare. A longer one is
+// dropped without an answer (a long path's 500-byte writes timed out, 2026-12-07)
+const BODY_MAX = 540;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const z = (path) => [...enc.encode(path), 0];
 const le32 = (v) => [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
@@ -91,7 +95,9 @@ export class CardFiles {
 
   // one request -> its answer's body (status first); sent again once when no answer comes
   async ask(cmd, body) {
+    if (body.length > BODY_MAX) throw new CardError(CF_E.BAD, "The request is too long for the FM-1.");
     const sent = cfFrame(cmd, body), echo = (p) => p.length === sent.length && p.every((b, i) => b === sent[i]);
+    if (this.link.q) this.link.q.length = 0;   // (an earlier request's late answer: never taken for this one's)
     for (let t = 0; t < 2; t++) {
       this.link.send(sent);
       for (const end = Date.now() + this.timeout; Date.now() < end;) {
@@ -147,9 +153,10 @@ export class CardFiles {
   }
   async write(path, data, onPart) {
     const part = enc.encode(path + ".part");
-    if (part.length > 250) throw new CardError(CF_E.BAD, "The file's name is too long.");
+    const room = Math.min(WRITE_MAX, BODY_MAX - 5 - part.length);   // (a long path: shorter pieces)
+    if (part.length > 250 || room < 64) throw new CardError(CF_E.BAD, "The file's name and folders are too long.");
     for (let off = 0; ;) {
-      const chunk = data.subarray(off, off + WRITE_MAX);
+      const chunk = data.subarray(off, off + room);
       const a = await this.ask(CF.WRITE, [...le32(off), part.length, ...part, ...chunk]);
       if (!(a[0] === CF_E.OFFSET && a.length >= 5 && rd32(a, 1) === off + chunk.length)) this.ok(a);   // (an answer lost: written)
       off += chunk.length;
