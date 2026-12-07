@@ -1317,6 +1317,75 @@ int cse_preparing(int j)
 static uint32_t csc_tried[CS_NSLOT];            /* the free sectors (+1) when slot j's starts were last written or
                                                   * found no room to grow: not tried again until that changes */
 static int16_t cse_which = -1;                  /* (cse_tick's: kept for cse_jobs) */
+/* the flash short of room for slice starts: every number's copies at lower rates given up (and not made again), as a
+ * note pitched far up can stream from the file but a slice with no start runs dry at every hit (2026-12-07: a full
+ * flash kept 12 of a long file's 31 slice starts; two files' copies held the room for the rest). 1: some were */
+static int csm_give_up_all(void)
+{
+    int any = 0;
+#if CS_LOWER_RATES
+    if (csm_job >= 0 && !(csm_job & CSM_PACK)) {   /* (one being made: stopped, or it would take the room back) */
+        cs_mip_abort();
+        BSET(csm_fail, csm_job);
+        csm_job = -1;
+        any = 1;
+    }
+#endif
+    for (int j = 0; j < CS_NSLOT; j++)
+        if (csm_slot(j)) {
+            csm_drop(j);
+            BSET(csm_fail, j);
+            any = 1;
+        }
+    return any;
+}
+/* the longest free run of sectors in one window */
+static uint32_t free_run(void)
+{
+    uint32_t run = 0, best = 0;
+    for (int q = 0; q < (int)cse_nsec; q++) {
+        if (live_get(q))
+            run = 0;
+        else
+            run = q && sec_win(q) == sec_win(q - 1) && !live_get(q - 1) ? run + 1u : 1u;
+        best = run > best ? run : best;
+    }
+    return best;
+}
+/* (stopped, the flash's free room in pieces too short for slice starts that fit in all of it) every sample's start
+ * entry taken again from its file, the lowest first, each into the lowest room that holds it (alloc: first fit; a load
+ * writes its new entry before the old one goes), so the room left is one run at the top. Blocking: a second or two of
+ * card reads and flash writes, while nothing plays (2026-12-07: 14 sectors free, the longest run 6, so a long file's
+ * 31 slice starts at 40 ms, 16 sectors, kept only 12 and its other slices started dry) */
+static uint32_t cmp_t;
+static void cse_compact(void)
+{
+    for (int pass = 0; pass < CS_NSLOT; pass++) {
+        int best = -1, bk = 0x7FFF;              /* (the lowest entry that a lower room holds) */
+        for (int j = 0; j < CS_NSLOT; j++) {
+            const cs_ent_t *e = cse_slot[j];
+            if (!e || !BIT(cse_here, j))
+                continue;
+            const int k = ent_sec(e), lo = alloc(e->nsec);
+            if (lo >= 0 && lo < k && k < bk) {
+                best = j;
+                bk = k;
+            }
+        }
+        if (best < 0)
+            return;
+        const cs_ent_t *e = cse_slot[best];
+        const uint32_t n = len_of(e->path);
+        const int csp = n > 4u && (e->path[n - 1] | 32) == 'p' && (e->path[n - 2] | 32) == 's' &&
+                        (e->path[n - 3] | 32) == 'c' && e->path[n - 4] == '.';
+        const int codec = e->src.fmt == CS_DD4 && !csp ? CSP_DD4 : 0;
+        memcpy(cse_again, e->path, CS_PATH);
+        csc_drop(best);
+        csm_drop(best);
+        if (cse_load(best, cse_again, codec))
+            return;                              /* (not taken again: left as the load left it, cse_check's next) */
+    }
+}
 void cse_tick(void)
 {
     static uint32_t last, since;
@@ -1421,7 +1490,7 @@ void cse_tick(void)
                     continue;
                 const unsigned up = csc_slot[j]->rsv & CSC_PART ? ms : ms < CSE_SLICE_MIN_MS ? CSE_SLICE_MIN_MS : ms + 10u;
                 n = csc_wants(j, w, up);
-                if (csc_need(j, w, n) > free_now + csc_slot[j]->nsec) {
+                if (csc_need(j, w, n) > free_now + csc_slot[j]->nsec && !(csc_slot[j]->rsv & CSC_PART && csm_give_up_all())) {
                     csc_tried[j] = free_now + 1u;
                     continue;
                 }
@@ -1453,6 +1522,22 @@ void cse_tick(void)
                 if ((csc_rc = csc_write(j, w, n, MS[k])) != CSE_E_FULL)
                     break;
             }
+            if (csc_rc == CSE_E_FULL && !csc_keep && csm_give_up_all()) {   /* (the copies' room, then once more) */
+                n = csc_wants(j, w, CSE_SLICE_MIN_MS);
+                csc_rc = csc_write(j, w, n, CSE_SLICE_MIN_MS);
+            }
+            if (csc_rc == CSE_E_FULL && !csc_keep && !cs_busy() && (!cmp_t || now - cmp_t > 60000u)) {
+                n = csc_wants(j, w, CSE_SLICE_MIN_MS);   /* (room in all, not in one piece: the flash compacted) */
+                const uint32_t need = csc_need(j, w, n);
+                if (need <= (uint32_t)cse_free_sectors() && need > free_run()) {
+                    cmp_t = now ? now : 1u;
+                    cse_compact();
+                    if (cse_slot[j]) {
+                        n = csc_wants(j, w, CSE_SLICE_MIN_MS);
+                        csc_rc = csc_write(j, w, n, CSE_SLICE_MIN_MS);
+                    }
+                }
+            }
             while (csc_rc == CSE_E_FULL && n > 1 && !(csc_keep && cs_busy())) {
                 n = n * 3 / 4;
                 csc_rc = csc_write(j, w, n, CSE_SLICE_MIN_MS | CSC_PART);
@@ -1464,6 +1549,62 @@ void cse_tick(void)
         return;                                  /* (one slot at a time) */
     }
     cse_which = which = -1;
+}
+/* (measuring) slot j's starts as stored: o[0] its file's frames (0: no entry), o[1] its start's frames, o[2] its
+ * slice starts' entry for this sample (1) or a stale one (2) or none (0), o[3] their count, then each start's first
+ * frame and frames; with want, the starts the app wants at 40 ms instead (csc_wants). The values put, at most max */
+int cse_chunks_dump(int j, int want, uint32_t *o, int max)
+{
+    const cs_ent_t *e = j >= 0 && j < CS_NSLOT ? cse_slot[j] : 0;
+    const cs_chunks_t *c = e ? csc_slot[j] : 0;
+    int k;
+    if (max < 4)
+        return 0;
+    if (want == 2) {                             /* (the flash's use: each slot with any, its start's, its copies' and
+                                                  * its slice starts' sectors; then the free ones) */
+        k = 0;
+        for (int i = 0; i < CS_NSLOT && k + 4 <= max - 1; i++) {
+            const cs_ent_t *x = cse_slot[i];
+            const uint32_t a = x ? x->nsec : 0u, b = csm_slot(i) ? csm_slot(i)->nsec : 0u,
+                           d = csc_slot[i] ? csc_slot[i]->nsec : 0u;
+            if (a | b | d) {
+                o[k++] = (uint32_t)i;
+                o[k++] = a;
+                o[k++] = b;
+                o[k++] = d;
+            }
+        }
+        {                                        /* (and the longest free run in one window) */
+            uint32_t run = 0, best = 0;
+            for (int q = 0; q < (int)cse_nsec; q++) {
+                run = live_get(q) || (q && sec_win(q) != sec_win(q - 1)) ? (live_get(q) ? 0u : 1u) : run + 1u;
+                best = run > best ? run : best;
+            }
+            o[k++] = best | 0x40000000u;
+        }
+        o[k++] = (uint32_t)cse_free_sectors() | 0x80000000u;
+        return k;
+    }
+    o[0] = e ? e->src.frames : 0u;
+    o[1] = e ? e->head_n : 0u;
+    o[2] = !c ? 0u : c->hseq == e->seq ? 1u : 2u;
+    o[3] = 0;
+    k = 4;
+    if (!e)
+        return k;
+    if (want) {
+        csc_want_t *const w = (csc_want_t *)(void *)cs_work;
+        const int n = csc_wants(j, w, CSE_SLICE_MIN_MS);
+        for (int i = 0; i < n && k + 2 <= max; i++, o[3]++) {
+            o[k++] = w[i].f0;
+            o[k++] = w[i].nf;
+        }
+    } else if (c)
+        for (int i = 0; i < c->n && i < CS_NCH && k + 2 <= max; i++, o[3]++) {
+            o[k++] = c->c[i].f0;
+            o[k++] = c->c[i].nf;
+        }
+    return k;
 }
 /* (measuring) the store's jobs: the load going, the slice starts' job, the copies' job, the slot whose starts are
  * waited for (each -1: none) */
