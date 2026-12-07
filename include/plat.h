@@ -109,7 +109,8 @@ void plat_glow(int on);
  * backlight driver latches off when it is dark for over ~0.5 ms, until a power-off. It dims without a colour shift and
  * costs the keys nothing. For a GLOBAL setting such as 25 / 50 / 75 / 100 %, use 4, 8, 12, 16 and save it with the
  * app's settings: the platform keeps no level, and every start is full until the app sets one. The crash screen is
- * always full. The host simulator keeps it (expect backlight), the browser emulator dims its screen with it */
+ * always full. The host simulator keeps it (expect backlight), the browser emulator dims its screen with it. Only with
+ * fm1.toml backlight = true (FM1B_BACKLIGHT); without it the screen is always full and plat_backlight does nothing */
 #define PLAT_BACKLIGHT_MIN 4u
 #define PLAT_BACKLIGHT_FULL 16u
 void plat_backlight(uint32_t level);

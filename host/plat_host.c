@@ -294,6 +294,9 @@ int plat_battery_charging(void) { return 0; }   /* (the host and the emulator: o
 static uint32_t host_bl = PLAT_BACKLIGHT_FULL;   /* plat_backlight's level (expect backlight) */
 void plat_backlight(uint32_t level)
 {
+#if !FM1B_BACKLIGHT
+    return;                                      /* (fm1.toml backlight off: always full, as on the FM-1) */
+#endif
     host_bl = level > PLAT_BACKLIGHT_FULL ? PLAT_BACKLIGHT_FULL : level < PLAT_BACKLIGHT_MIN ? PLAT_BACKLIGHT_MIN : level;
 }
 uint32_t plat_backlight_level(void) { return host_bl; }

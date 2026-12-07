@@ -14,6 +14,7 @@ uint32_t plat_ms(void) { return fm1_ms; }
  * gaps did, on the user's unit, 2026-12-06), and only a power-off brings it back, not a restart or a panel init. So:
  * no level under PLAT_BACKLIGHT_MIN (4: gaps of 0.3 ms), and wherever the tick stops (a flash window, unity.c
  * FM1_FLASH_ENTER; the radio's start, radio.c; a crash) PA2 is lit first. */
+#if FM1B_BACKLIGHT
 static volatile uint8_t bl_level = PLAT_BACKLIGHT_FULL, bl_lit = 1;
 static uint8_t bl_ph;
 static const uint8_t bl_rev[16] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
@@ -35,6 +36,10 @@ static inline void bl_tick(void)                    /* TIMER5's ISR, every tick 
         bl_lit = (uint8_t)want;
     }
 }
+#else
+void plat_backlight(uint32_t level) { (void)level; }   /* (fm1.toml backlight off: always full) */
+uint32_t plat_backlight_level(void) { return PLAT_BACKLIGHT_FULL; }
+#endif
 
 /* remote control over USB-MIDI (main_fm1.c remote_frame, tools/fm1_remote.py): buttons and keys held, turns and
  * MASTER, added to the panel's own, so a program can drive the app as a player would */

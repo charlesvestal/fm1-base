@@ -4,6 +4,7 @@ name = "BLTEST"
 id_prefix = "FM-1_14"          # package identity: dev FM-1_1400
 usb_manufacturer = "fm1-base"
 usb_product = "BLTEST FM-1"
+backlight = true
 o2 = []
 words = "words.tsv"
 licence = "MPL-2.0"

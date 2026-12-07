@@ -375,7 +375,9 @@ static void radio_begin(const char *what)
 #if BLE_MASK_AT_START
     {
         uint32_t f = irq_save();
+#if FM1B_BACKLIGHT
         fm1_lcd_backlight(1);                     /* (the tick that dims it stops: plat_backlight) */
+#endif
         fm1_irq_mask(FM1_IRQ_TIMER5);
 #ifdef MASK_ALNK0_AT_START
         audio_silence();                          /* (the DMA loops the buffer meanwhile) */

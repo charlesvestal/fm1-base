@@ -125,9 +125,15 @@
 #define FL_ERASE_SLICED FM1B_ERASE_SLICED
 static uint32_t flash_held;               /* erases that held the sound for the whole erase (plat_flash_held) */
 #define FL_ERASE_HELD() (flash_held++)
+#ifndef FM1B_BACKLIGHT
+#define FM1B_BACKLIGHT 0          /* 1: the screen's brightness (fm1.toml backlight = true: plat_backlight); 0: always
+                                   * full, plat_backlight does nothing, and none of its code is built */
+#endif
+#if FM1B_BACKLIGHT
 /* the backlight lit in every flash window (interrupts off: the tick that dims it stops, perhaps with it dark, and a dark
  * spell of over ~0.5 ms latches the FM-1's backlight driver off until a power-off; plat_fm1.c plat_backlight) */
 #define FM1_FLASH_ENTER() fm1_lcd_backlight(1)
+#endif
 #include "fm1_flash.h"
 #include "fm1_xip.h"
 #include "fm1_perf.h"

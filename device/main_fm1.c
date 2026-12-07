@@ -258,7 +258,9 @@ void fm1_timer5_irq(void)
 #endif
         t5_prev = now;
     }
+#if FM1B_BACKLIGHT
     bl_tick();                                      /* the backlight's brightness (plat_fm1.c plat_backlight) */
+#endif
     fm1b_dbg.timer_irqs++;
     if (fm1b_dbg.in_audio)
         fm1b_dbg.nested++;
