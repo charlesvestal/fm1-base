@@ -991,11 +991,20 @@ static char csm_p[2][64];                        /* the copies' paths (pack_path
  * (DD4) copy first, which the slot then plays (2026-12-06, the user: a voice's ring 6 KB, not 16, and a third of the
  * card's reads, so poly from a long file fits; the user heard no difference on their own mixes, 31 to 55 dB); then the
  * copies at lower rates and the outline, made from the packed copy */
+/* number j ready to play: kept whole in the flash, or streamed from its packed copy (DD4, a quarter of 16-bit's reads),
+ * or one that can't be packed (as it is). A long file not packed yet waits, silent: the app says "preparing" (the
+ * streams of 16-bit stereo files ran dry while samples played, 2026-12-07) */
+int cse_ready(int j)
+{
+    const cs_ent_t *e = j >= 0 && j < CS_NSLOT ? cse_slot[j] : 0;
+    return e && (e->head_n >= e->src.frames || e->src.fmt == CS_DD4 || BIT(csm_fail, j));
+}
 static int csm_wants(int j)
 {
     const cs_ent_t *e = cse_slot[j];
     return e && BIT(cse_here, j) && e->head_n < e->src.frames &&
-           plat_ms() - cse_in_ms[j] >= 1000u &&   /* (a sample just taken heard first: its copies a second after) */
+           (plat_ms() - cse_in_ms[j] >= 1000u || !cse_ready(j)) &&   /* (one just taken that plays heard first: its
+                                                                     * copies a second after; one waiting at once) */
            (e->src.fmt != CS_DD4 || (CS_LOWER_RATES && !(csm_slot(j) && csm_slot(j)->hseq == e->seq)));
 }
 /* the packed copy being made given up (begun again later, or found made) */
@@ -1011,6 +1020,8 @@ static void csm_halt(void)
 static int csm_use_packed(int j)
 {
     memcpy(cse_again, cse_slot[j]->path, CS_PATH);
+    if (CS_BG && !cse_ready(j))                 /* (one waiting, silent: loaded a step a pass, the streams play on) */
+        return cse_load_as(j, cse_again, CSP_DD4, 1);
     return cse_load(j, cse_again, CSP_DD4);
 }
 
@@ -1156,9 +1167,11 @@ static void csm_tick(void)
                                                   * file itself) */
         return;
     const int quiet = !cs_busy();
-    if (!quiet) {                                /* (not while samples play or may: a step writes the card, and a write
-                                                  * holds the card's reads up for tens of ms, the streams dry in mid
-                                                  * note at every step, 2026-12-07) */
+    /* while samples play or may: only a waiting number's packed copy (it is silent till then), a step whenever the
+     * streams are well ahead (a step writes the card, and a write holds the reads up tens of ms: those streams are
+     * packed copies, a ring four times as long); the copies at lower rates and the rest at the stop */
+    const int urgent = csm_job >= 0 && (csm_job & CSM_PACK) && !cse_ready(csm_job & ~CSM_PACK);
+    if (!quiet && !urgent) {
         if (csm_job >= 0 && !csm_done) {         /* (one begun: given up, its files closed, begun again at the stop. A
                                                   * file left open meanwhile broke the takes, the simulator's bg.xy) */
             if (csm_job & CSM_PACK) {
@@ -1171,8 +1184,12 @@ static void csm_tick(void)
 #endif
             csm_job = -1;
         }
-        return;
+        if (csm_job >= 0)
+            return;
+        /* (no job: a waiting number's packed copy may begin, below) */
     }
+    if (!quiet && csm_job >= 0 && !csm_room())   /* (a waiting number's copy: a step with the streams ahead) */
+        return;
     if (csm_job >= 0 && (csm_job & CSM_PACK)) {  /* (the packed copy, written as .CS_, renamed once whole) */
         const int j = csm_job & ~CSM_PACK;
         const cs_ent_t *e = cse_slot[j];
@@ -1182,12 +1199,15 @@ static void csm_tick(void)
             csm_job = -1;
             return;
         }
-        rc = csm_done ? 0 : cs_pack_step(e->path, CSP_DD4, (uint8_t *)cs_work, (quiet ? 8u : 4u) * 24000u);
+        rc = csm_done ? 0 : cs_pack_step(e->path, CSP_DD4, (uint8_t *)cs_work,
+                                         (quiet ? (cse_ready(j) ? 8u : 20u) : 4u) * 24000u);
                                                  /* (8 ms a pass: the keys and screen hardly wait; a sector took
-                                                  * ~17 ms a pass, two at a time; 4 while samples play) */
+                                                  * ~17 ms a pass, two at a time; 4 while samples play; 20 for one
+                                                  * waiting to play, with nothing playing: it is ready sooner) */
         if (rc == 1)
             return;
-        if (!rc && !quiet) {                     /* (whole: switched to once no card sample sounds) */
+        if (!rc && !quiet && cse_ready(j)) {     /* (whole: switched to once no card sample sounds; one waiting, silent,
+                                                  * at once) */
             csm_done = 1;
             return;
         }
@@ -1225,8 +1245,8 @@ static void csm_tick(void)
     }
 #endif
     for (int j = 0; j < CS_NSLOT; j++) {
-        if (!csm_wants(j) || BIT(csm_fail, j))
-            continue;
+        if (!csm_wants(j) || BIT(csm_fail, j) || (!quiet && cse_ready(j)))
+            continue;                            /* (while samples play: only the waiting ones) */
         const cs_ent_t *e = cse_slot[j];
         FILINFO fi;
         if (e->src.fmt != CS_DD4) {              /* (its packed copy first: found, or begun) */
@@ -1235,8 +1255,9 @@ static void csm_tick(void)
                 return;
             }
             if (f_stat(csm_p[0], &fi) == FR_OK) {
-                if (!quiet)
-                    return;                      /* (the switch writes the flash: once no card sample sounds) */
+                if (!quiet && cse_ready(j))
+                    return;                      /* (the switch writes the flash: once no card sample sounds; a waiting
+                                                  * one, silent, at once) */
                 if (csm_use_packed(j))
                     BSET(csm_fail, j);
                 return;
@@ -1285,6 +1306,8 @@ int cse_preparing(int j)
     uint32_t pct = packed ? 50u : 0u;
     if (csm_job >= 0 && (csm_job & ~CSM_PACK) == j)
         pct += (csm_job & CSM_PACK ? cs_pack_pct() : cs_mip_pct()) / 2u;
+    if (!cse_ready(j))                           /* (waiting to play: its packed copy is the whole of it) */
+        pct = csm_job == (j | CSM_PACK) ? cs_pack_pct() : 0u;
     if (packed && !CS_LOWER_RATES)
         pct = 99u;
     return 1 + (int)(pct > 99u ? 99u : pct);

@@ -79,6 +79,7 @@ static int cse_load_rc(void);                   /* the last load's answer, once 
 static void cse_clear(int j);                   /* number j emptied: its start, slice starts and copies freed */
 static void cse_tick(void);                     /* every main loop pass: slice starts, packing, copies */
 static int cse_free_sectors(void);
+static int cse_ready(int j);                    /* number j ready to play (kept whole, or its packed copy in use) */
 static int cse_preparing(int j);                /* number j's packed copy or copies still to come: 1 + percent done, or 0 */
 static const char *cse_path(int j);
 static const cs_ent_t *cse_ent(int j);          /* number j's entry (its start in flash), or 0 */
@@ -92,6 +93,13 @@ static int clib_scan(void);                     /* the list made again if the fo
 static uint32_t clib_count(void);
 static int clib_get(uint32_t i, clib_rec_t *r); /* the file at sorted position i: 0, or 1 */
 static int clib_name(uint32_t i, char *o);      /* its name for the screen (CS_NAME bytes): 0, or 1 */
+/* a folder of the list for a file browser: dir "" (the samples folder) or "a/b/" (as the list's paths, case as they
+ * are). Its rows in the list's order, up to max: each a file (fold 0) or a folder (1) at list position pos (a folder:
+ * its first file's). The count. Reads the card: once when a folder is opened, not every frame */
+#define CLIB_ROWS_SEEN 64                        /* (a folder's subfolders told apart past CLIB_KEY bytes, at most) */
+static int clib_rows(const char *dir, uint32_t *pos, uint8_t *fold, int max);
+/* row (i, fold) of dir: its name (a folder's without its "/"), cut to max bytes with its 0: 0, or 1 */
+static int clib_row_name(const char *dir, uint32_t i, int fold, char *o, uint32_t max);
 static int clib_take_bg(uint32_t i);            /* ... the same, loaded in the background (cse_load_bg): its number
                                                  * at once, silent until in; its table entry then (clib_tick) */
 static void clib_tick(void);                    /* (main loop) a background take's table entry once it is in */

@@ -319,6 +319,161 @@ int clib_get(uint32_t i, clib_rec_t *r)
 #define CLIB_CUR CS_DIR "/TAB/CUR"
 #define CLIB_KEEP CS_DIR "/KEEP"
 #define CLIB_R ((clib_rec_t *)(void *)(cs_work + 1024))   /* (two records, staged in the work buffer) */
+
+/* ---- a folder's rows (an app's file browser) ---- */
+/* (clib_rows') the list read with its two files kept open: ORDER a block at a time (CLIB_KB keys, in cs_work + 2048:
+ * the main loop's, free during the call), LIST's records as wanted. Opening a file a key, as key_at and clib_get do,
+ * walked the card's folders each time: a folder of a few hundred files held the main loop seconds, 2026-12-07 */
+typedef struct { FIL o, l; uint32_t blk; uint8_t oo, lo; } kcur_t;
+static int kc_key(kcur_t *c, uint32_t i, clib_key_t *k)
+{
+    uint8_t *const b = cs_work + 2048;
+    const uint32_t blk = i / CLIB_KB;
+    UINT br;
+    if (!c->oo) {
+        if (f_open(&c->o, CLIB_ORDER, FA_READ) != FR_OK)
+            return 1;
+        c->oo = 1;
+        c->blk = 0xFFFFFFFFu;
+    }
+    if (blk != c->blk) {
+        if (f_lseek(&c->o, blk * 512u) != FR_OK || f_read(&c->o, b, 512, &br) != FR_OK || br != 512)
+            return 1;
+        c->blk = blk;
+    }
+    memcpy(k, b + 8u + i % CLIB_KB * sizeof *k, sizeof *k);
+    return 0;
+}
+static int kc_rec(kcur_t *c, const clib_key_t *k, clib_rec_t *r)
+{
+    UINT br;
+    if (!c->lo) {
+        if (f_open(&c->l, CLIB_LIST, FA_READ) != FR_OK)
+            return 1;
+        c->lo = 1;
+    }
+    return f_lseek(&c->l, sizeof(clib_hdr_t) + k->i * CLIB_REC) != FR_OK || f_read(&c->l, r, CLIB_REC, &br) != FR_OK ||
+           br != CLIB_REC;
+}
+static void kc_close(kcur_t *c)
+{
+    if (c->oo)
+        f_close(&c->o);
+    if (c->lo)
+        f_close(&c->l);
+    c->oo = c->lo = 0;
+}
+/* the list's positions [*lo, *hi) (within [a, b)) whose keys start as the n key bytes kp do: every file under the
+ * folder they name, and past CLIB_KEY bytes others sharing them */
+static void kc_range(kcur_t *c, const uint8_t *kp, uint32_t n, uint32_t a, uint32_t b, uint32_t *lo, uint32_t *hi)
+{
+    clib_key_t m;
+    const uint32_t end = b;
+    while (a < b) {                              /* (the first key not before kp's bytes) */
+        const uint32_t mid = (a + b) / 2u;
+        if (kc_key(c, mid, &m) || memcmp(m.k, kp, n) >= 0)
+            b = mid;
+        else
+            a = mid + 1u;
+    }
+    *lo = a;
+    b = end;
+    while (a < b) {                              /* (the first key past them) */
+        const uint32_t mid = (a + b) / 2u;
+        if (kc_key(c, mid, &m) || memcmp(m.k, kp, n) > 0)
+            b = mid;
+        else
+            a = mid + 1u;
+    }
+    *hi = a;
+}
+static int fold_eq(const char *a, const char *b, uint32_t n)   /* (n bytes alike, case folded) */
+{
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t x = (uint8_t)a[i], y = (uint8_t)b[i];
+        if ((x >= 'A' && x <= 'Z' ? x | 32 : x) != (y >= 'A' && y <= 'Z' ? y | 32 : y))
+            return 0;
+    }
+    return 1;
+}
+int clib_rows(const char *dir, uint32_t *pos, uint8_t *fold, int max)
+{
+    clib_rec_t *r = CLIB_R;
+    clib_key_t kd, k;
+    kcur_t c;
+    uint32_t lo, hi, seen[CLIB_ROWS_SEEN];
+    const uint32_t dl = len_of(dir), kn = dl < CLIB_KEY ? dl : CLIB_KEY;
+    int n = 0, ns = 0;
+    if (!clib_n || dl + 2u > CLIB_PATH)
+        return 0;
+    memset(&c, 0, sizeof c);
+    clib_key(&kd, dir, 0);
+    kc_range(&c, kd.k, kn, 0, clib_n, &lo, &hi);
+    for (uint32_t i = lo; i < hi && n < max;) {
+        if (kc_key(&c, i, &k))
+            break;
+        uint32_t p = dl;                         /* (where the key shows this one's next part ends: its 0, a file, or its
+                                                  * "/", a folder; CLIB_KEY: past the key, the record tells) */
+        while (p < CLIB_KEY && k.k[p] != 0 && k.k[p] != 1u)
+            p++;
+        if (dl < CLIB_KEY && p < CLIB_KEY) {     /* (the key alone) */
+            pos[n] = i;
+            if (k.k[p] == 0) {                   /* (a file here) */
+                fold[n++] = 0;
+                i++;
+                continue;
+            }
+            fold[n++] = 1;                       /* (a folder: its files all at once, their keys start as its path) */
+            uint32_t a, b;
+            kc_range(&c, k.k, p + 1u, i, hi, &a, &b);
+            i = b > i ? b : i + 1u;
+            continue;
+        }
+        if (kc_rec(&c, &k, r))                   /* (past the key: its record) */
+            break;
+        if (len_of(r->path) <= dl || !fold_eq(r->path, dir, dl)) {   /* (a file only sharing its first bytes) */
+            i++;
+            continue;
+        }
+        const char *cp = r->path + dl, *e = cp;
+        while (*e && *e != '/')
+            e++;
+        if (!*e) {
+            pos[n] = i++;
+            fold[n++] = 0;
+            continue;
+        }
+        const uint32_t h = fnv(2166136261u, cp, (uint32_t)(e - cp + 1)) | 1u;
+        int q = 0;
+        while (q < ns && seen[q] != h)
+            q++;
+        if (q == ns) {                           /* (a folder here, met first) */
+            if (ns < CLIB_ROWS_SEEN)
+                seen[ns++] = h;
+            pos[n] = i;
+            fold[n++] = 1;
+        }
+        i++;
+    }
+    kc_close(&c);
+    return n;
+}
+int clib_row_name(const char *dir, uint32_t i, int fold, char *o, uint32_t max)
+{
+    clib_rec_t *r = CLIB_R;
+    const uint32_t dl = len_of(dir);
+    if (!max || clib_get(i, r) || len_of(r->path) <= dl)
+        return 1;
+    const char *c = r->path + dl;
+    uint32_t k = 0;
+    while (c[k] && (fold ? c[k] != '/' : 1) && k + 1u < max) {
+        o[k] = c[k];
+        k++;
+    }
+    o[k] = 0;
+    return 0;
+}
+
 static char clib_tp[sizeof CS_DIR + 6 + CLIB_TAB_NAME];
 
 /* the current table's paths in RAM as hashes (0: empty), so a take looks for its file without opening the table once a
