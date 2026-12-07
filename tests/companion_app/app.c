@@ -61,6 +61,8 @@ int app_file_read(uint32_t i, uint32_t off, uint8_t *dst, uint32_t n)
 {
     uint32_t k;
     if (i == 2u) {                                   /* (the app's own: byte k is k * 7 + 3) */
+        if (playing)
+            return 1;                                /* (not while it plays: a failure, or busy with APP_FILE_READ_BUSY) */
         if (off > INFO_LEN || n > INFO_LEN - off)
             return -1;
         for (k = 0; k < n; k++)

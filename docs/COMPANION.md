@@ -89,9 +89,10 @@ knows and ignores the rest.
 A file is a named object the app exposes, by index 0 .. count - 1: the store objects it lists (`APP_FILE_OBJS`) first,
 in its order, then its own files (`APP_FILES`) (the name is what a computer keeps:
 an index may name another file after the app's list changed). The first body byte is the operation; every answer is
-`op, status, u16 index, ...`. Status: 0 ok, 1 busy (the app plays: stop first), 2 no such file, 3 not allowed (read
-only, not deletable), 4 out of range (offset, size above the file's room), 5 CRC-32 mismatch, 6 the flash refused, 7 out
-of order (no write begun for this file, or a gap), 8 a malformed request, 9 an unknown operation.
+`op, status, u16 index, ...`. Status: 0 ok, 1 busy (the app plays: stop first; a read too, if the app says so:
+`APP_FILE_READ_BUSY`), 2 no such file, 3 not allowed (read only, not deletable), 4 out of range (offset, size above
+the file's room), 5 CRC-32 mismatch, 6 the flash refused, 7 out of order (no write begun for this file, or a gap), 8 a
+malformed request, 9 an unknown operation.
 
 | op | request (after op) | answer (after op, status, index) |
 | --- | --- | --- |
@@ -177,7 +178,9 @@ the store objects in the list, and the two kinds may be used together:
 
 #define APP_FILES                                  /* files: */
 int app_file(uint32_t i, plat_file_info_t *f);     /* file i (0..): 0 = there (name, kind, flags, size, room); -1 past the last */
-int app_file_read(uint32_t i, uint32_t off, uint8_t *dst, uint32_t n);    /* 0 = read */
+int app_file_read(uint32_t i, uint32_t off, uint8_t *dst, uint32_t n);    /* 0 = read, else it failed; with */
+#define APP_FILE_READ_BUSY                         /* (optional) 1 = not now (the app plays: a read or a sum answers
+                                                      busy, as a write does), any other = it failed */
 int app_file_begin(uint32_t i, uint32_t size);     /* a new content of size bytes is coming: 0 = ready */
 int app_file_write(uint32_t i, uint32_t off, const uint8_t *src, uint32_t n);   /* in order; 0 = written */
 int app_file_commit(uint32_t i, uint32_t size, uint32_t crc);   /* all of it came, CRC-32 checked: make it current */

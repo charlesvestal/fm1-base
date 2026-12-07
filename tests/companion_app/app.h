@@ -45,6 +45,9 @@ int app_sysex(const uint8_t *p, uint32_t n);
 void app_file_changed(uint32_t obj);
 
 #define APP_FILES
+#ifdef CPTEST_READ_BUSY                               /* (tests/companion_busy_app: info's 1 while playing is busy) */
+#define APP_FILE_READ_BUSY
+#endif
 int app_file(uint32_t i, plat_file_info_t *f);
 int app_file_read(uint32_t i, uint32_t off, uint8_t *dst, uint32_t n);
 int app_file_begin(uint32_t i, uint32_t size);
