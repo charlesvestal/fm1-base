@@ -3528,9 +3528,9 @@ int main(int argc, char **argv)
         ann_frame(HELLO, sizeof HELLO, now_ms);
     }
     while (fgets(line, sizeof line, sc)) {
-        char cmd[32] = {0}, a[256] = {0}, b[64] = {0}, c[64] = {0}, d[64] = {0};
+        char cmd[32] = {0}, a[256] = {0}, b[256] = {0}, c[64] = {0}, d[64] = {0};   /* (b: a card path, fput's) */
         lineno++;
-        if (line[0] == '#' || sscanf(line, "%31s %255s %63s %63s %63s", cmd, a, b, c, d) < 1)
+        if (line[0] == '#' || sscanf(line, "%31s %255s %255s %63s %63s", cmd, a, b, c, d) < 1)
             continue;
         plat_host_line = line;
         host_stall_us = 0;                          /* (the script's own calls, as cardload's, cost the main loop nothing) */
