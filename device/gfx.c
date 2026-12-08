@@ -86,13 +86,26 @@ static void cv_band(int32_t y0, int32_t h)
     cv_y1 = y0 + h;
 }
 
-static void cv_blit(uint32_t x, uint32_t y) { lcd_blit(x, y, cv_w, cv_h, cv_px); }
+/* APP_BLIT_GAP (app.h): app_blit_gap() after each strip goes out, before the next is drawn: an app whose streams share
+ * the panel's bus (an SD card) refills them between the strips of a long frame */
+#ifdef APP_BLIT_GAP
+void app_blit_gap(void);
+#define CV_GAP() app_blit_gap()
+#else
+#define CV_GAP() ((void)0)
+#endif
+static void cv_blit(uint32_t x, uint32_t y)
+{
+    lcd_blit(x, y, cv_w, cv_h, cv_px);
+    CV_GAP();
+}
 
 /* canvas rows r0 .. cv_h-1 only, to screen row y + r0 */
 static void cv_blit_from(uint32_t x, uint32_t y, uint32_t r0)
 {
     if (r0 < cv_h)
         lcd_blit(x, y + r0, cv_w, cv_h - r0, cv_px + r0 * cv_w);
+    CV_GAP();
 }
 
 static inline void cv_pset(int32_t x, int32_t y, uint16_t c)
