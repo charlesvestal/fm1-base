@@ -557,7 +557,7 @@ void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
     cs_blk_t *bc = &own;
     uint32_t dry = 0;
     own.gen = st->gen - 1u;
-    if (dd4 && st->ring && st->cap)
+    if (dd4 && st->ring && st->cap && !st->scat)   /* (scat: read by several notes, on both cores: no shared block) */
         bc = &cs_tiles(st)->b;
     for (uint32_t k = 0; k < 33u;) {
         const uint32_t L = w + k;
