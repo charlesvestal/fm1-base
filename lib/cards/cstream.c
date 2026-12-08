@@ -58,6 +58,28 @@ int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n)
     }
     return 1;
 }
+uint32_t cs_scat_run(cs_stream_t *st, uint32_t f, int dir, uint32_t max)
+{
+    const cs_src_t *s = st->src;
+    if (!s || s->fmt != CS_DD4)
+        return 0;
+    const uint32_t fps = s->fps;
+    uint32_t got = 0;
+    if (dir > 0) {
+        for (uint32_t sec = f / fps; got < max && sec * fps < s->frames; sec++) {
+            if (!cs_scat_has(st, sec * fps, 1u))
+                break;
+            got = (sec + 1u) * fps - f;
+        }
+    } else {
+        for (int32_t sec = (int32_t)(f / fps); got < max && sec >= 0; sec--) {
+            if (!cs_scat_has(st, (uint32_t)sec * fps, 1u))
+                break;
+            got = f + 1u - (uint32_t)sec * fps;
+        }
+    }
+    return got < max ? got : max;
+}
 void cs_stop(cs_stream_t *st)
 {
     st->src = 0;

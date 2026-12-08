@@ -227,6 +227,8 @@ void cs_win(cs_stream_t *st, uint32_t w, int16_t *o);
 void cs_stop(cs_stream_t *st);
 /* (scat) frames f .. f + n - 1 of st's file all there (its start in flash, or the ring's tiles): 1 */
 int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n);
+/* (scat) the frames there in a row from f on (dir > 0) or down from f (dir < 0), up to max */
+uint32_t cs_scat_run(cs_stream_t *st, uint32_t f, int dir, uint32_t max);
 /* up to m frames from the way's frame *pos + *fr, inc frames a frame (inc > 0), linearly interpolated, into l and r
  * (a mono sample: the same into both; r 0: l alone, a stereo sample's two channels summed at half). Returns the frames
  * written: fewer than m at the way's end. Silence where a frame is not there yet (st->dry). peek: reads without
