@@ -54,6 +54,7 @@ static int bta_frame(const uint8_t *p, uint32_t n);
 #if FM1B_BLE_OWN && FM1B_BLE_CENTRAL
 static int dev_frame(const uint8_t *p, uint32_t n);   /* bt_own_central.c */
 #endif
+#include "batt_filter.h"                           /* the battery's slow average (plat_battery_raw) */
 #include "update_begin.h"                          /* the app's stop before an update, PLAT_UPDATE_BEGIN_MS at most */
 #if FM1B_BT_AUDIO
 static volatile uint8_t bta_streamed;               /* the last render went to Bluetooth (plat_bta_streams) */
@@ -1412,6 +1413,7 @@ static void fm1_main(void)
 {
     int32_t knob = 512 * 16;
     uint32_t batt_t = 0;                            /* (the battery's last reading, fm1_ms) */
+    int32_t batt_acc = 0;                           /* (batt_filter's sum) */
     uint32_t supply_t = 0;                          /* (the supply's: plat_battery_charging) */
     uint32_t last_frame = 0;
     int took;                                       /* a SysEx frame taken this pass (not the updater's) */
@@ -1605,7 +1607,7 @@ static void fm1_main(void)
 #endif
             batt_t = fm1_ms;
             if (b > 0)
-                batt_raw = batt_raw ? batt_raw + (b - batt_raw) / 16 : b;
+                batt_raw = batt_filter(&batt_acc, b);
         }
 #ifdef APP_BATTERY_RAW
         if (fm1_ms - supply_t >= 500u) {            /* the supply: 5 V and the charger (plat_battery_charging) */
