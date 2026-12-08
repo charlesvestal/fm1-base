@@ -879,6 +879,13 @@ static int urgent(cs_stream_t *const *st, int n, uint32_t tried)
         const cs_stream_t *t = st[i];
         if (!t->src || (tried >> i & 1u))
             continue;
+        if (t->scat) {                           /* (a cache of places: only a place asked for, and that at once) */
+            if (t->sw_n && (best < 0 || bt > -1.0f)) {
+                best = i;
+                bt = -1.0f;
+            }
+            continue;
+        }
         const uint32_t ahead = t->hi > t->rd ? t->hi - t->rd : 0u;
         const float fps = t->fps > 1.0f ? t->fps : 1.0f;
         /* a stream already dry (its ring empty past its head) last: past the card's speed the ones that can still
@@ -900,7 +907,8 @@ static void share(cs_stream_t *const *st, int n, int from, uint32_t lba, const u
     for (int i = 0; i < n; i++) {
         cs_plan_t pl;
         uint32_t at;
-        if (i != from && st[i]->src && plan(st[i], 1u, &at, &pl, 1) > 0 && at == lba && !take(st[i], &pl, b, 512u))
+        if (i != from && st[i]->src && !st[i]->scat && plan(st[i], 1u, &at, &pl, 1) > 0 && at == lba &&
+            !take(st[i], &pl, b, 512u))
             cs_stat.shared++;
     }
 }
@@ -1013,11 +1021,79 @@ int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
 #else
 /* one read for st[i], up to kmax sectors (shared with the others: share): the sectors read (0: nothing to do now), or
  * CS_E_IO */
+/* (scat) the place st's voice asks for: its first sectors not there read into the oldest tiles (up to kmax). The
+ * sectors read, 0 (all there: the ask done) or CS_E_IO */
+static int scat_fill(cs_stream_t *st, uint32_t kmax)
+{
+    const cs_src_t *s = st->src;
+    const uint32_t at = st->sw_at, n = st->sw_n;
+    if (!s || s->fmt != CS_DD4 || !st->ring || st->cap < 2u || !n)
+        return 0;
+    const uint32_t fps = s->fps, last = (at + n - 1u) / fps;
+    uint32_t sec = at / fps, room, lba;
+    while (sec <= last && cs_scat_has(st, sec * fps, 1u))
+        sec++;
+    if (sec > last) {
+        if (st->sw_at == at)
+            st->sw_n = 0;                        /* (all there) */
+        return 0;
+    }
+    uint32_t k = 1;                              /* (the run of sectors not there, from sec) */
+    while (sec + k <= last && !cs_scat_has(st, (sec + k) * fps, 1u))
+        k++;
+    if (k > kmax)
+        k = kmax;
+    if (k > CS_BOUNCE)
+        k = CS_BOUNCE;
+    if (k > st->cap / 2u)
+        k = st->cap / 2u;
+    if (cs_lba(s, s->data / 512u + sec, &lba, &room))
+        return CS_E_IO;
+    if (k > room)
+        k = room;
+    const uint32_t t0 = plat_cycles();
+    const int bad = plat_sd_read(lba, cs_buf, k);
+    read_t(t0, k);
+    if (bad)
+        return CS_E_IO;
+    cs_tiles_t *t = cs_tiles(st);
+    for (uint32_t q = 0; q < k; q++) {
+        const uint32_t f0 = (sec + q) * fps, nf = s->frames - f0 < fps ? s->frames - f0 : fps;
+        uint32_t sl = st->wq % st->cap;
+        if (st->wq >= st->cap) {                 /* (all tiles used: one no grain reads now, round the ring) */
+            uint32_t tries = 0;
+            for (; tries < st->cap; tries++) {
+                sl = (uint32_t)st->vic % st->cap;
+                st->vic = (uint8_t)((sl + 1u) % st->cap);
+                int used = 0;
+                for (uint32_t r = 0; r < st->nkeep && r < 8u && !used; r++)
+                    used = t->n[sl] && t->L0[sl] < st->keep_hi[r] && t->L0[sl] + t->n[sl] > st->keep_lo[r];
+                if (!used)
+                    break;
+            }
+            if (tries == st->cap)
+                return (int)q;                   /* (every tile in use: the place waits) */
+        }
+        const uint32_t f = plat_lock();
+        t->n[sl] = 0;                            /* (not found while it changes) */
+        memcpy((uint8_t *)st->ring + sl * 512u, cs_buf + q * 512u, 512u);
+        t->L0[sl] = f0;
+        t->skip[sl] = 0;
+        t->n[sl] = (uint16_t)nf;
+        t->b.gen = st->gen - 1u;                 /* (the voice's decoded block may have been this tile's) */
+        if (st->wq < st->cap)
+            st->wq = st->wq + 1u;                /* (filling: tile wq; after, any tile, the lookup scans them all) */
+        plat_unlock(f);
+    }
+    return (int)k;
+}
 static int fill(cs_stream_t *const *all, int n, int i, uint32_t kmax)
 {
     cs_stream_t *st = all[i];
     cs_plan_t pl;
     uint32_t lba;
+    if (st->scat)
+        return scat_fill(st, kmax);
     int k = plan(st, kmax < CS_BOUNCE ? kmax : CS_BOUNCE, &lba, &pl, 0);
     if (k <= 0)
         return k;
@@ -1063,8 +1139,9 @@ float cs_lead(cs_stream_t *const *st, int n, float lead)
     float best = 1e9f;
     for (int i = 0; i < n; i++) {
         const cs_stream_t *t = st[i];
-        if (!t->src || !t->cap || t->hi >= cs_way_end(t))
-            continue;                    /* (no ring: nothing the card could bring in time) */
+        if (!t->src || !t->cap || t->scat || t->hi >= cs_way_end(t))
+            continue;                    /* (no ring: nothing the card could bring in time; a cache of places: none
+                                          * ahead to keep) */
         uint32_t top = t->hi;
         const uint32_t he = t->h0 + t->head_n;
         if (t->rd >= t->h0 && t->rd < he && he > top)

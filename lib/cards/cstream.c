@@ -18,6 +18,10 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
     st->head = head;
     st->h0 = h0;
     st->rdv = 0;
+    st->scat = 0;                         /* (the caller's to set, after: tulle) */
+    st->sw_n = 0;
+    st->nkeep = 0;
+    st->vic = 0;
     st->hpk = 0;                          /* (the caller's to set, after) */
     st->head_n = head ? head_n : 0u;
     st->end = end;
@@ -35,6 +39,26 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
     st->src = src;
 }
 
+int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n)
+{
+    const cs_src_t *s = st->src;
+    if (!s || s->fmt != CS_DD4 || !n)
+        return 0;
+    const uint32_t fps = s->fps, he = st->h0 + st->head_n;
+    const cs_tiles_t *t = st->ring && st->cap ? cs_tiles(st) : 0;
+    const uint32_t wq = st->wq, ns = st->cap, q0 = wq > ns ? wq - ns : 0u;
+    for (uint32_t sec = f / fps; sec <= (f + n - 1u) / fps; sec++) {
+        const uint32_t a = sec * fps;
+        if (a >= st->h0 && (a + fps <= he || he >= s->frames))
+            continue;                            /* (its start in flash holds it) */
+        int got = 0;
+        for (uint32_t q = q0; t && q < wq && !got; q++)
+            got = t->L0[q % ns] == a && t->n[q % ns];
+        if (!got)
+            return 0;
+    }
+    return 1;
+}
 void cs_stop(cs_stream_t *st)
 {
     st->src = 0;
@@ -445,13 +469,13 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
         *top = *j + (t - f);
         return (const uint8_t *)(const void *)st->head + hf / fps * 512u;
     }
-    if ((st->hpk && st->src->fmt != CS_DD4) || L >= hi || L < st->base || !st->ring || !st->cap)
+    if ((st->hpk && st->src->fmt != CS_DD4) || (!st->scat && (L >= hi || L < st->base)) || !st->ring || !st->cap)
         return 0;                                /* (a packed start of a file not DD4: an int16 ring, cs_get's) */
     cs_tiles_t *t = cs_tiles(st);
     const uint32_t wq = st->wq, ns = st->cap;
     uint32_t q = wq > ns ? wq - ns : 0u;         /* (the oldest tile kept) */
-    const uint32_t qd = f / fps - t->sec0;       /* (no loop: the tile straight away) */
-    if (st->le == CS_NO_LOOP && wq && qd >= q && qd < wq && L - t->L0[qd % ns] < t->n[qd % ns])
+    const uint32_t qd = f / fps - t->sec0;       /* (no loop: the tile straight away; scattered: looked for) */
+    if (!st->scat && st->le == CS_NO_LOOP && wq && qd >= q && qd < wq && L - t->L0[qd % ns] < t->n[qd % ns])
         q = qd;
     else
         while (q < wq && L - t->L0[q % ns] >= t->n[q % ns])

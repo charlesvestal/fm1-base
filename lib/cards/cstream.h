@@ -69,6 +69,12 @@ typedef struct {
     uint8_t hpk;                         /* 1: the head packed (cs_pk_bytes: DD4 blocks from h0 on): a slice start kept
                                           * (cstore.c), read through the DD4 blocks; the ring as the file's (int16, or
                                           * DD4 tiles) */
+    uint8_t scat;                        /* 1: the ring a cache of places (DD4 only): the pump reads only the place the
+                                          * voice asks for (sw_at, sw_n), anywhere in the file (tulle's spray) */
+    volatile uint32_t sw_at, sw_n;       /* (scat) the frames the voice wants next (sw_n 0: none) */
+    uint32_t keep_lo[8], keep_hi[8];     /* (scat) the frames the voice reads now (its grains'): tiles there kept */
+    volatile uint8_t nkeep;
+    uint8_t vic;                         /* (scat) the pump's next tile to look at for one to replace */
     /* the ring */
     int16_t *ring;                       /* cap frames of ch int16 each (cap a power of two) */
     uint32_t cap;
@@ -220,6 +226,8 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
  * (rd). A sample engine's window (LOOM-8: sample.c smp_fill, slices streamed) */
 void cs_win(cs_stream_t *st, uint32_t w, int16_t *o);
 void cs_stop(cs_stream_t *st);
+/* (scat) frames f .. f + n - 1 of st's file all there (its start in flash, or the ring's tiles): 1 */
+int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n);
 /* up to m frames from the way's frame *pos + *fr, inc frames a frame (inc > 0), linearly interpolated, into l and r
  * (a mono sample: the same into both; r 0: l alone, a stereo sample's two channels summed at half). Returns the frames
  * written: fewer than m at the way's end. Silence where a frame is not there yet (st->dry). peek: reads without
