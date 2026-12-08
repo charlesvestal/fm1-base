@@ -174,6 +174,10 @@ typedef struct {
                                           * each tile's when last marked or loaded: one marked before the last pass
                                           * replaced, the longest ago first (not by reads since: several reads come
                                           * between two passes, 2026-12-08 dropouts) */
+    uint32_t rq_sec[8];                  /* (scat) the sectors the grains read next (their pass's list: rq_sec[i] ..
+                                          * + rq_n[i] - 1), read before new places, so a grain streams as it plays */
+    uint8_t rq_n[8];
+    volatile uint8_t nrq;
 } cs_tiles_t;
 _Static_assert(sizeof(cs_tiles_t) <= 512, "cs_tiles_t: one sector");
 static inline cs_tiles_t *cs_tiles(const cs_stream_t *st)

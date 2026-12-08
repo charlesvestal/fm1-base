@@ -879,10 +879,15 @@ static int urgent(cs_stream_t *const *st, int n, uint32_t tried)
         const cs_stream_t *t = st[i];
         if (!t->src || (tried >> i & 1u))
             continue;
-        if (t->scat) {                           /* (a cache of places: only a place asked for, and that at once) */
-            if (t->sw_n && (best < 0 || bt > -1.0f)) {
+        if (t->scat) {                           /* (a cache of places: the grains' next sectors first, then a place
+                                                  * asked for) */
+            void *const r = t->ring;
+            const uint32_t c = t->cap;
+            const int rq = r && c > 1u && ((const cs_tiles_t *)(const void *)((const uint8_t *)r + c * 512u))->nrq;
+            const float pr = rq ? -2.0f : -1.0f;
+            if ((rq || t->sw_n) && (best < 0 || bt > pr)) {
                 best = i;
-                bt = -1.0f;
+                bt = pr;
             }
             continue;
         }
@@ -1026,16 +1031,46 @@ int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
 static int scat_fill(cs_stream_t *st, uint32_t kmax)
 {
     const cs_src_t *s = st->src;
-    const uint32_t at = st->sw_at, n = st->sw_n;
-    if (!s || s->fmt != CS_DD4 || !st->ring || st->cap < 2u || !n)
+    uint32_t rs[9], rn[9], nr = 0;
+    {                                            /* (the grains' list, then the ask: copied under the lock, the ring
+                                                  * checked there) */
+        const uint32_t f = plat_lock();
+        if (s && s->fmt == CS_DD4 && st->ring && st->cap > 1u) {
+            const cs_tiles_t *t = cs_tiles(st);
+            const uint32_t m = t->nrq < 8u ? t->nrq : 8u;
+            for (uint32_t i = 0; i < m; i++, nr++) {
+                rs[nr] = t->rq_sec[i];
+                rn[nr] = t->rq_n[i];
+            }
+            if (st->sw_n) {
+                rs[nr] = st->sw_at / s->fps;
+                rn[nr] = (st->sw_at + st->sw_n - 1u) / s->fps - rs[nr] + 1u;
+                nr++;
+            }
+        }
+        plat_unlock(f);
+    }
+    if (!nr)
         return 0;
-    const uint32_t fps = s->fps, last = (at + n - 1u) / fps;
-    uint32_t sec = at / fps, room, lba;
-    while (sec <= last && cs_scat_has(st, sec * fps, 1u))
-        sec++;
-    if (sec > last) {
-        if (st->sw_at == at)
-            st->sw_n = 0;                        /* (all there) */
+    const uint32_t fps = s->fps, nsec = (s->frames + fps - 1u) / fps;
+    uint32_t sec = 0, last = 0, room, lba;
+    int found = 0;
+    for (uint32_t i = 0; i < nr && !found; i++) {   /* (the first sector not there, in the list's order) */
+        last = rs[i] + rn[i] - 1u;
+        if (last >= nsec)
+            last = nsec - 1u;
+        for (sec = rs[i]; sec <= last; sec++)
+            if (!cs_scat_has(st, sec * fps, 1u)) {
+                found = 1;
+                break;
+            }
+    }
+    if (!found) {
+        const uint32_t f = plat_lock();
+        if (st->ring && st->cap > 1u)
+            cs_tiles(st)->nrq = 0;               /* (all there: until the next pass) */
+        st->sw_n = 0;
+        plat_unlock(f);
         return 0;
     }
     uint32_t k = 1;                              /* (the run of sectors not there, from sec) */
