@@ -99,10 +99,19 @@ static int res_rx(uint32_t len, uint32_t crc, int *begun)
             uint32_t n = len - off > 512u ? 512u : len - off;
             if (rs_fetch(off, bu_buf, n))
                 rc = RS_E_FETCH;
-            else if (res_prog(off, bu_buf, n))
-                rc = RS_E_PROG;
-            else if (!(off & 0x1FFFu))
-                rs_show(off * 100u / len);
+            else {
+                /* (the driver wants RAM sources: an app's APP_BACKUP_BUF may lie in the cache's RAM, LOOM-8's, and
+                 * every write from it failed, 2026-12-08), through st_buf 256 bytes at a time (ST_BOUNCE) */
+                for (uint32_t q = 0; q < n && !rc; q += 256u) {
+                    const uint32_t k = n - q > 256u ? 256u : n - q;
+                    for (uint32_t i = 0; i < k; i++)
+                        st_buf[i] = bu_buf[q + i];
+                    if (res_prog(off + q, st_buf, k))
+                        rc = RS_E_PROG;
+                }
+                if (!rc && !(off & 0x1FFFu))
+                    rs_show(off * 100u / len);
+            }
         }
         if (!rc) {
             const uint8_t *p = plat_data(APP_RES_BASE + RES_HEAD);
