@@ -351,7 +351,12 @@ int plat_data_write(uint32_t off, const void *src, uint32_t n)   /* page program
                                                                  * clear in place, nothing erased, nothing read back
                                                                  * (plat.h's promise: keep it so) */
 {
+#if FM1B_ERASE_SLICED
+    return flash_ok && PLAT_DATA_OK(off, n) && !DATA_STORE_HIT(off, n) ? fl_write_sliced(off, src, n) : -1;   /* (the
+                                                                 * main loop's: in windows, USB audio kept up) */
+#else
     return flash_ok && PLAT_DATA_OK(off, n) && !DATA_STORE_HIT(off, n) ? fl_write(off, src, n) : -1;
+#endif
 }
 /* a pull from the host in the update's framing (ota.c ota_read), and how long it may take */
 int plat_host_read(uint32_t addr, uint8_t *dst, uint32_t n) { return n > 512u ? -1 : ota_read(addr, dst, n); }

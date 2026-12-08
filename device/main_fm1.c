@@ -229,7 +229,8 @@ static int data_erase(uint32_t off)
 
 /* ------------------------------------------------------------ timer --- */
 static uint8_t usb_due;
-static uint32_t t5_gap_max, t5_late, t5_run_max;                /* the longest gap between ticks (us), and gaps over 3 ticks
+static uint32_t t5_gap_max, t5_late, t5_run_max, t5_gap_pc;   /* (t5_gap_pc: where the longest gap ended, the code the
+                                                     * tick interrupted: just past what held the interrupts off) */                /* the longest gap between ticks (us), and gaps over 3 ticks
                                                      * (300 us at 10 kHz): the key and light scan held up (the log reads and clears) */
 void fm1_timer5_irq(void)
 {
@@ -238,8 +239,10 @@ void fm1_timer5_irq(void)
     {
         uint32_t now = fm1_ticks(), gap = (now - t5_prev) / FM1_TICKS_PER_US;
         if (t5_prev) {
-            if (gap > t5_gap_max)
+            if (gap > t5_gap_max) {
                 t5_gap_max = gap;
+                t5_gap_pc = fm1_reti();
+            }
             if (gap > FM1B_T5_LATE_US)
                 t5_late++;
         }
@@ -271,7 +274,12 @@ void fm1_timer5_irq(void)
     /* 2 kHz (2.5 at input_hz 5000): all USB SIE traffic lives here. This ISR now nests into the audio render (so the key
      * matrix keeps its rhythm, below); USB shares the MIDI queues with the audio ISR, so a poll that
      * falls inside the render waits for the first tick outside it, as it did before the nesting. */
-    if (sub % FM1B_T5_USB_DIV == 0u) {
+    static uint32_t usb_t;                          /* (when USB was last due) */
+    const uint32_t t_usb = fm1_ticks();
+    if (sub % FM1B_T5_USB_DIV == 0u || t_usb - usb_t >= 500u * FM1_TICKS_PER_US) {   /* (or 0.5 ms on: ticks held up
+                                                     * by a flash window come as one, and every 5th of them was 2 ms
+                                                     * and more apart, USB audio's packets missed, 2026-12-08) */
+        usb_t = t_usb;
         usb_due = 1;
 #if FELUCCA_UAC && FELUCCA_UAC_CH == 2
         /* the USB audio stream cannot wait for the render (one packet per 1 ms frame, a render takes
@@ -749,13 +757,13 @@ static int log_frame(const uint8_t *p, uint32_t n)
     }
     {
         extern uint32_t lock_max, lock_from;
-        static const char *const L[5] = {"gap ", " late ", " tick ", "lock ", " from "};
-        const uint32_t v[5] = {t5_gap_max, t5_late, t5_run_max, lock_max, lock_from};
+        static const char *const L[6] = {"gap ", " late ", " tick ", "lock ", " from ", " pc "};
+        const uint32_t v[6] = {t5_gap_max, t5_late, t5_run_max, lock_max, lock_from, t5_gap_pc};
         uint32_t i;
         q = b;
-        for (i = 0; i < 5u; i++) {
+        for (i = 0; i < 6u; i++) {
             const char *l = L[i];
-            if (i == 3u) {                           /* two lines: a frame holds ~40 characters */
+            if (i == 3u || i == 5u) {                           /* two lines: a frame holds ~40 characters */
                 *q = 0;
                 log_line_send(b);
                 q = b;
@@ -767,7 +775,7 @@ static int log_frame(const uint8_t *p, uint32_t n)
         }
         *q = 0;
         log_line_send(b);
-        t5_gap_max = t5_late = t5_run_max = lock_max = 0;
+        t5_gap_max = t5_late = t5_run_max = lock_max = t5_gap_pc = 0;
     }
 #if FM1B_BLE
     {

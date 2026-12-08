@@ -124,6 +124,15 @@
                                    * window, the sound silenced first */
 #endif
 #define FL_ERASE_SLICED FM1B_ERASE_SLICED
+#ifndef FLS_SLICE_US
+#define FLS_SLICE_US 200u                 /* an erase or a page program's own time in a window, the part's least (tERS):
+                                           * with the suspend, ~0.25 ms with the interrupts off. USB audio drops a packet
+                                           * past ~0.3 ms (2026-12-08, measured: 0.3 none, 0.4 some, 0.6 many; felucca-
+                                           * bsp's 1000 dropped many while a sample was written or the project saved) */
+#endif
+#ifndef FLS_SLICES_MAX
+#define FLS_SLICES_MAX 1000u              /* (windows before the rest is held in one: 200 ms of erasing at 200 us) */
+#endif
 static uint32_t flash_held;               /* erases that held the sound for the whole erase (plat_flash_held) */
 #define FL_ERASE_HELD() (flash_held++)
 #ifndef FM1B_BACKLIGHT
@@ -367,7 +376,12 @@ static int st_prog(uint32_t off, const void *src, uint32_t n)
 {
     if (!FL_STORE_OK(off, n))
         return -8;
+#if FM1B_ERASE_SLICED
+    return fl_write_sliced(off, src, n);   /* (the main loop's, as st_erase's windows: a save kept USB audio up; an
+                                            * update's writes stay one window a page, ota_prog) */
+#else
     return fl_write(off, src, n);
+#endif
 }
 #include "storage.c"
 

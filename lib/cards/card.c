@@ -1169,7 +1169,11 @@ static int fill(cs_stream_t *const *all, int n, int i, uint32_t kmax)
         return CS_E_IO;
     for (int s = 0; s < k; s++)
         share(all, n, i, lba + (uint32_t)s, cs_buf + s * 512);
-    take(st, &pl, cs_buf, (uint32_t)k * 512u);
+    for (int q = 0; q < k; q++)                  /* (a sector a lock: a 16-bit file's frames converted under it held
+                                                  * the interrupts 0.47 ms for a whole read; USB audio drops a packet past
+                                                  * ~0.3 ms, 2026-12-08) */
+        if (take(st, &pl, cs_buf + q * 512, 512u))
+            break;
     return k;
 }
 
