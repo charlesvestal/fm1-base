@@ -1069,6 +1069,12 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
     cs_tiles_t *t = cs_tiles(st);
     for (uint32_t q = 0; q < k; q++) {
         const uint32_t f0 = (sec + q) * fps, nf = s->frames - f0 < fps ? s->frames - f0 : fps;
+        const uint32_t f = plat_lock();          /* (the tile chosen and written at once: a grain begun between the
+                                                  * two read a tile being replaced, a click, 2026-12-08) */
+        if (st->gen != gen || !st->ring || st->cap < 2u) {   /* (ended meanwhile) */
+            plat_unlock(f);
+            return (int)q;
+        }
         uint32_t sl = st->wq % st->cap;
         if (st->wq >= st->cap) {                 /* (all tiles used: the one read longest ago, if not just now) */
             uint32_t best = 0, ba = 0;
@@ -1079,14 +1085,11 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
                     best = r;
                 }
             }
-            if (ba < 2u)
+            if (ba < 2u) {
+                plat_unlock(f);
                 return (int)q;                   /* (every tile read lately: the place waits) */
+            }
             sl = best;
-        }
-        const uint32_t f = plat_lock();
-        if (st->gen != gen || !st->ring || st->cap < 2u) {   /* (ended meanwhile) */
-            plat_unlock(f);
-            return (int)q;
         }
         t->n[sl] = 0;                            /* (not found while it changes) */
         memcpy((uint8_t *)st->ring + sl * 512u, cs_buf + q * 512u, 512u);
