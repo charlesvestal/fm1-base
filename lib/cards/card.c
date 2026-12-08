@@ -1051,8 +1051,20 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         return CS_E_IO;
     if (k > room)
         k = room;
-    cs_tiles(st)->clk++;                         /* (a read: the clock on, the tiles' ages from it) */
-    const uint32_t gen = st->gen;
+    uint32_t gen;
+    void *ring;
+    {                                            /* (a read: the clock on, the tiles' ages from it; under the lock, the
+                                                  * ring checked there: the render may have taken it, 2026-12-08 a crash) */
+        const uint32_t f = plat_lock();
+        gen = st->gen;
+        ring = st->ring;
+        const int gone = st->src != s || !st->ring || st->cap < 2u;
+        if (!gone)
+            cs_tiles(st)->clk++;
+        plat_unlock(f);
+        if (gone)
+            return 0;
+    }
     const uint32_t t0 = plat_cycles();
     const int bad = plat_sd_read(lba, cs_buf, k);
     read_t(t0, k);
@@ -1066,26 +1078,27 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         if (gone)
             return 0;
     }
-    cs_tiles_t *t = cs_tiles(st);
     for (uint32_t q = 0; q < k; q++) {
         const uint32_t f0 = (sec + q) * fps, nf = s->frames - f0 < fps ? s->frames - f0 : fps;
         const uint32_t f = plat_lock();          /* (the tile chosen and written at once: a grain begun between the
                                                   * two read a tile being replaced, a click, 2026-12-08) */
-        if (st->gen != gen || !st->ring || st->cap < 2u) {   /* (ended meanwhile) */
+        if (st->gen != gen || st->src != s || st->ring != ring || st->cap < 2u) {   /* (ended or moved meanwhile) */
             plat_unlock(f);
             return (int)q;
         }
+        cs_tiles_t *t = cs_tiles(st);
         uint32_t sl = st->wq % st->cap;
         if (st->wq >= st->cap) {                 /* (all tiles used: the one read longest ago, if not just now) */
-            uint32_t best = 0, ba = 0;
+            uint32_t best = 0;
+            int ba = 0;
             for (uint32_t r = 0; r < st->cap; r++) {
-                const uint32_t age = (uint8_t)(t->clk - t->use[r]);
+                const int age = (int16_t)(uint16_t)(t->mk - t->use[r]);   /* (> 0: not marked by the last pass) */
                 if (age > ba) {
                     ba = age;
                     best = r;
                 }
             }
-            if (ba < 2u) {
+            if (ba < 1) {
                 plat_unlock(f);
                 return (int)q;                   /* (every tile read lately: the place waits) */
             }

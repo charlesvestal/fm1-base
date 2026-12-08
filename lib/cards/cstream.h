@@ -170,8 +170,10 @@ typedef struct {
     cs_blk_t b;                          /* the voice's block */
     uint32_t steps;                      /* (the test's: frames decoded) */
     uint32_t sec0;                       /* the file's sector tile 0 holds (no loop: tile q holds sector sec0 + q) */
-    uint8_t clk, use[CS_TILES];          /* (scat) the pump's clock, each tile's when a voice last read it: the
-                                          * one read longest ago replaced */
+    uint16_t clk, mk, use[CS_TILES];     /* (scat) the pump's clock (a read), the voices' last marking pass's clock,
+                                          * each tile's when last marked or loaded: one marked before the last pass
+                                          * replaced, the longest ago first (not by reads since: several reads come
+                                          * between two passes, 2026-12-08 dropouts) */
 } cs_tiles_t;
 _Static_assert(sizeof(cs_tiles_t) <= 512, "cs_tiles_t: one sector");
 static inline cs_tiles_t *cs_tiles(const cs_stream_t *st)

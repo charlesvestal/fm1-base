@@ -44,8 +44,10 @@ int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n)
     if (!s || s->fmt != CS_DD4 || !n)
         return 0;
     const uint32_t fps = s->fps, he = st->h0 + st->head_n;
-    const cs_tiles_t *t = st->ring && st->cap ? cs_tiles(st) : 0;
-    const uint32_t wq = st->wq, ns = st->cap, q0 = wq > ns ? wq - ns : 0u;
+    void *const ring = st->ring;                 /* (each read once: the pump, in the main loop, is cut into by the
+                                                  * render, which may take the ring away, 2026-12-08 a crash) */
+    const uint32_t ns = st->cap, wq = st->wq, q0 = wq > ns ? wq - ns : 0u;
+    const cs_tiles_t *t = ring && ns ? (const cs_tiles_t *)(const void *)((const uint8_t *)ring + ns * 512u) : 0;
     for (uint32_t sec = f / fps; sec <= (f + n - 1u) / fps; sec++) {
         const uint32_t a = sec * fps;
         if (a >= st->h0 && (a + fps <= he || he >= s->frames))
