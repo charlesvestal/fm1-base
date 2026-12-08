@@ -1052,11 +1052,20 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
     if (k > room)
         k = room;
     cs_tiles(st)->clk++;                         /* (a read: the clock on, the tiles' ages from it) */
+    const uint32_t gen = st->gen;
     const uint32_t t0 = plat_cycles();
     const int bad = plat_sd_read(lba, cs_buf, k);
     read_t(t0, k);
     if (bad)
         return CS_E_IO;
+    {                                            /* (the voice may have ended during the read: its ring gone, 2026-12-08
+                                                  * a crash) */
+        const uint32_t f = plat_lock();
+        const int gone = st->gen != gen || st->src != s || !st->ring || st->cap < 2u;
+        plat_unlock(f);
+        if (gone)
+            return 0;
+    }
     cs_tiles_t *t = cs_tiles(st);
     for (uint32_t q = 0; q < k; q++) {
         const uint32_t f0 = (sec + q) * fps, nf = s->frames - f0 < fps ? s->frames - f0 : fps;
@@ -1075,6 +1084,10 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
             sl = best;
         }
         const uint32_t f = plat_lock();
+        if (st->gen != gen || !st->ring || st->cap < 2u) {   /* (ended meanwhile) */
+            plat_unlock(f);
+            return (int)q;
+        }
         t->n[sl] = 0;                            /* (not found while it changes) */
         memcpy((uint8_t *)st->ring + sl * 512u, cs_buf + q * 512u, 512u);
         t->L0[sl] = f0;
