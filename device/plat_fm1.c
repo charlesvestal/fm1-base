@@ -80,6 +80,7 @@ uint32_t plat_master(void) { return master_pos; }
 
 /* the battery: ADC ch3 (its divider), a slow average by the main loop. The stock firmware's thresholds, as X0X, melodee
  * and dxsloop use them, give 0-3 bars; there is no charger line, so a USB host means power */
+#include "batt_volts.h"                         /* its volts (plat_battery_mv) */
 static int32_t batt_raw;
 static int8_t batt_bars = -1;
 int plat_battery(void)                           /* (a level moves once the reading is 4 past its threshold) */
@@ -99,6 +100,7 @@ int plat_battery(void)                           /* (a level moves once the read
 }
 #ifdef APP_BATTERY_RAW
 int32_t plat_battery_raw(void) { return batt_raw; }
+int32_t plat_battery_mv(void) { return batt_mv(batt_raw); }
 /* the supply (plat_battery_charging): the chip's P33 power registers, read by the main loop (device/main_fm1.c, twice a second,
  * interrupts off: the P33 bus is shared). JieLi AC79 SDK include_lib/driver/cpu/wl82/asm/p33.h: LDO5V_DET_GET = P3_LDO5V_CON
  * (0xA1) bit 5, IS_CHARGE_EN = P3_CHG_CON0 (0x1A) bit 0, CHARGE_FULL_FLAG_GET = P3_CHG_READ (0x19) bit 0 */

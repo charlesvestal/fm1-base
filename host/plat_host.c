@@ -230,6 +230,7 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 #ifdef APP_TOUCH
 #include "touch.h"                     /* velocity and pressure from the keys (lib/touch.c) */
 #endif
+#include "batt_volts.h"                  /* the battery's volts and charge (plat_battery_mv) */
 #include "fm1b_config.h"
 static const uint8_t HOST_WHITE_K[16] = PLAT_WHITE_KEYS, HOST_BLACK_K[11] = PLAT_BLACK_KEYS;
 /* "spin": encoder steps exactly as given; an app that accelerates its knobs reads this (#ifdef PLAT_HOST) */
@@ -342,6 +343,7 @@ int32_t plat_battery_raw(void) { return 620; }   /* (full: over the third bar's 
 #endif
 #endif
 #ifdef APP_BATTERY_RAW
+int32_t plat_battery_mv(void) { return batt_mv(plat_battery_raw()); }
 int plat_battery_charging(void) { return 0; }   /* (the host and the emulator: on the cell) */
 #endif
 static uint32_t host_bl = PLAT_BACKLIGHT_FULL;   /* plat_backlight's level (expect backlight) */
@@ -3134,6 +3136,8 @@ static int expect(const char *what, const char *val)
 #ifdef APP_BATTERY_RAW
     else if (!strcmp(what, "battery_raw"))          /* plat_battery_raw: the battery's reading (the host's: full) */
         got = (int)plat_battery_raw();
+    else if (!strcmp(what, "battery_mv"))           /* plat_battery_mv (the host's full cell: 620 counts) */
+        got = (int)plat_battery_mv();
 #endif
     else if (!strcmp(what, "backlight"))            /* plat_backlight's level, 0 .. 16 */
         got = (int)host_bl;
