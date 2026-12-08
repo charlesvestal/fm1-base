@@ -72,9 +72,6 @@ typedef struct {
     uint8_t scat;                        /* 1: the ring a cache of places (DD4 only): the pump reads only the place the
                                           * voice asks for (sw_at, sw_n), anywhere in the file (tulle's spray) */
     volatile uint32_t sw_at, sw_n;       /* (scat) the frames the voice wants next (sw_n 0: none) */
-    uint32_t keep_lo[8], keep_hi[8];     /* (scat) the frames the voice reads now (its grains'): tiles there kept */
-    volatile uint8_t nkeep;
-    uint8_t vic;                         /* (scat) the pump's next tile to look at for one to replace */
     /* the ring */
     int16_t *ring;                       /* cap frames of ch int16 each (cap a power of two) */
     uint32_t cap;
@@ -173,6 +170,8 @@ typedef struct {
     cs_blk_t b;                          /* the voice's block */
     uint32_t steps;                      /* (the test's: frames decoded) */
     uint32_t sec0;                       /* the file's sector tile 0 holds (no loop: tile q holds sector sec0 + q) */
+    uint8_t clk, use[CS_TILES];          /* (scat) the pump's clock, each tile's when a voice last read it: the
+                                          * one read longest ago replaced */
 } cs_tiles_t;
 _Static_assert(sizeof(cs_tiles_t) <= 512, "cs_tiles_t: one sector");
 static inline cs_tiles_t *cs_tiles(const cs_stream_t *st)

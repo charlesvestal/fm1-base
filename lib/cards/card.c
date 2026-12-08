@@ -1051,6 +1051,7 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         return CS_E_IO;
     if (k > room)
         k = room;
+    cs_tiles(st)->clk++;                         /* (a read: the clock on, the tiles' ages from it) */
     const uint32_t t0 = plat_cycles();
     const int bad = plat_sd_read(lba, cs_buf, k);
     read_t(t0, k);
@@ -1060,19 +1061,18 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
     for (uint32_t q = 0; q < k; q++) {
         const uint32_t f0 = (sec + q) * fps, nf = s->frames - f0 < fps ? s->frames - f0 : fps;
         uint32_t sl = st->wq % st->cap;
-        if (st->wq >= st->cap) {                 /* (all tiles used: one no grain reads now, round the ring) */
-            uint32_t tries = 0;
-            for (; tries < st->cap; tries++) {
-                sl = (uint32_t)st->vic % st->cap;
-                st->vic = (uint8_t)((sl + 1u) % st->cap);
-                int used = 0;
-                for (uint32_t r = 0; r < st->nkeep && r < 8u && !used; r++)
-                    used = t->n[sl] && t->L0[sl] < st->keep_hi[r] && t->L0[sl] + t->n[sl] > st->keep_lo[r];
-                if (!used)
-                    break;
+        if (st->wq >= st->cap) {                 /* (all tiles used: the one read longest ago, if not just now) */
+            uint32_t best = 0, ba = 0;
+            for (uint32_t r = 0; r < st->cap; r++) {
+                const uint32_t age = (uint8_t)(t->clk - t->use[r]);
+                if (age > ba) {
+                    ba = age;
+                    best = r;
+                }
             }
-            if (tries == st->cap)
-                return (int)q;                   /* (every tile in use: the place waits) */
+            if (ba < 2u)
+                return (int)q;                   /* (every tile read lately: the place waits) */
+            sl = best;
         }
         const uint32_t f = plat_lock();
         t->n[sl] = 0;                            /* (not found while it changes) */
@@ -1081,6 +1081,7 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         t->skip[sl] = 0;
         t->n[sl] = (uint16_t)nf;
         t->b.gen = st->gen - 1u;                 /* (the voice's decoded block may have been this tile's) */
+        t->use[sl] = t->clk;                     /* (new: not replaced before it is read) */
         if (st->wq < st->cap)
             st->wq = st->wq + 1u;                /* (filling: tile wq; after, any tile, the lookup scans them all) */
         plat_unlock(f);

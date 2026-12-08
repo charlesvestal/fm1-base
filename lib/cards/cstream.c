@@ -20,8 +20,7 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
     st->rdv = 0;
     st->scat = 0;                         /* (the caller's to set, after: tulle) */
     st->sw_n = 0;
-    st->nkeep = 0;
-    st->vic = 0;
+
     st->hpk = 0;                          /* (the caller's to set, after) */
     st->head_n = head ? head_n : 0u;
     st->end = end;
@@ -483,6 +482,8 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
     if (q >= wq || L < t->L0[q % ns])
         return 0;
     const uint32_t sl = q % ns, end = t->skip[sl] + t->n[sl];
+    if (st->scat)
+        t->use[sl] = t->clk;                     /* (read now: kept) */
     *j = t->skip[sl] + (L - t->L0[sl]);
     const uint32_t j0 = *j & ~31u;
     *lo = j0 > t->skip[sl] ? j0 : t->skip[sl];
