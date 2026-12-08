@@ -628,6 +628,60 @@ void cs_head_win(const cs_src_t *s, const int16_t *head, uint32_t head_n, uint32
         o[k] = 0;
 }
 
+int cs_play_back(cs_stream_t *st, int32_t *pos, float *fr, float inc, int32_t lo, float *l, float *r, int m)
+{
+    if (!st->src || !(inc > 0.0f))
+        return 0;
+    const uint32_t hi = st->hi;
+    const int32_t end = (int32_t)cs_way_end(st);
+    int32_t p = *pos, ap = -1;
+    uint32_t dry = 0;
+    float f = *fr;
+    int k = 0;
+    int16_t a[2] = {0, 0}, b[2] = {0, 0};     /* a: frame p, b: the one before it (p - 1) */
+    const int dd4 = st->src->fmt == CS_DD4;
+    cs_blk_t own;                             /* (the call's block: a scattered stream keeps no shared one) */
+    cs_blk_t *bc = &own;
+    own.gen = st->gen - 1u;
+    if (dd4 && st->ring && st->cap && !st->scat)
+        bc = &cs_tiles(st)->b;
+    for (; k < m && p >= lo && p < end; k++) {
+        if (ap != p) {
+            if (ap == p + 1) {                    /* (a step of one: the frame before is now this one) */
+                a[0] = b[0];
+                a[1] = b[1];
+            } else if (!cs_get_any(st, bc, (uint32_t)p, hi, a, dd4)) {
+                a[0] = a[1] = 0;
+                dry++;
+            }
+            ap = p;
+            if (p - 1 < lo) {
+                b[0] = a[0];
+                b[1] = a[1];
+            } else if (!cs_get_any(st, bc, (uint32_t)(p - 1), hi, b, dd4)) {
+                b[0] = b[1] = 0;
+            }
+        }
+        const float x0 = (float)a[0] + (float)(b[0] - a[0]) * f;
+        const float x1 = (float)a[1] + (float)(b[1] - a[1]) * f;
+        if (r) {
+            l[k] = x0 * (1.0f / 32768.0f);
+            r[k] = x1 * (1.0f / 32768.0f);
+        } else {
+            l[k] = (x0 + x1) * (0.5f / 32768.0f);
+        }
+        f += inc;
+        const int32_t step = (int32_t)f;
+        f -= (float)step;
+        p -= step;
+    }
+    st->fps = inc * CS_SR;
+    st->dry += dry;
+    *pos = p;
+    *fr = f;
+    return k;
+}
+
 int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, float *r, int m, int peek)
 {
     if (!st->src || !(inc > 0.0f))

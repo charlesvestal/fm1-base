@@ -240,3 +240,7 @@ uint32_t cs_scat_run(cs_stream_t *st, uint32_t f, int dir, uint32_t max);
  * written: fewer than m at the way's end. Silence where a frame is not there yet (st->dry). peek: reads without
  * telling the pump it moved on (a second read position, ahead of the voice's: a loop's crossfade) */
 int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, float *r, int m, int peek);
+/* (the render) the same backwards: from *pos (less *fr) down, a frame at a time, interpolated between a frame and the one
+ * before it, to frame lo at the least; the frames played (fewer: *pos went below lo). No loop (a scattered
+ * stream's, or a sample kept whole in flash) */
+int cs_play_back(cs_stream_t *st, int32_t *pos, float *fr, float inc, int32_t lo, float *l, float *r, int m);
