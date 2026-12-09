@@ -221,7 +221,20 @@ static void dd_sector(const uint8_t *b, int ch, uint32_t skip, uint32_t n, int16
 
 /* ---- opening a file ---- */
 cs_stat_t cs_stat;
-static uint8_t cs_buf[CS_BOUNCE * 512] __attribute__((aligned(4)));   /* the pump's reads (DMA: aligned, main RAM) */
+static uint8_t cs_buf0[CS_BOUNCE * 512] __attribute__((aligned(4)));   /* the pump's reads (DMA: aligned, main RAM) */
+static uint8_t *cs_buf = cs_buf0;
+static uint32_t cs_bn = CS_BOUNCE;               /* (its sectors: the app's bigger one, cs_bounce) */
+#define CS_BUF_BYTES (cs_bn * 512u)
+/* a bigger buffer for the pump's reads (main RAM, aligned, n sectors): a read up to n sectors at once, each card
+ * command's 1-5 ms shared by more (4 a read kept the user's card at ~330-400 KB/s: three high notes on a long file ran
+ * dry, 2026-12-09) */
+void cs_bounce(uint8_t *b, uint32_t n)
+{
+    if (b && n >= CS_BOUNCE) {
+        cs_buf = b;
+        cs_bn = n;
+    }
+}
 static int fil_rd(void *ctx, uint32_t off, void *buf, uint32_t n)
 {
     FIL *f = (FIL *)ctx;
@@ -311,7 +324,7 @@ int cs_read(FIL *f, const cs_src_t *s, uint32_t f0, uint32_t n, int16_t *out)
     if (f_lseek(f, s->data + f0 * s->bpf) != FR_OK)
         return CS_E_IO;
     while (n) {
-        uint32_t k = (uint32_t)sizeof cs_buf / s->bpf;
+        uint32_t k = CS_BUF_BYTES / s->bpf;
         UINT got = 0;
         if (k > n)
             k = n;
@@ -338,7 +351,7 @@ int cs_head_get(FIL *f, const cs_src_t *s, uint32_t off, uint32_t n, void *out)
         if (f_lseek(f, s->data + off) != FR_OK)
             return CS_E_IO;
         while (n) {
-            const uint32_t k = n < sizeof cs_buf ? n : (uint32_t)sizeof cs_buf;
+            const uint32_t k = n < CS_BUF_BYTES ? n : CS_BUF_BYTES;
             UINT got = 0;
             if (f_read(f, cs_buf, k, &got) != FR_OK)
                 return CS_E_IO;
@@ -1097,8 +1110,8 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         k++;
     if (k > kmax)
         k = kmax;
-    if (k > CS_BOUNCE)
-        k = CS_BOUNCE;
+    if (k > cs_bn)
+        k = cs_bn;
     if (k > st->cap / 2u)
         k = st->cap / 2u;
     if (cs_lba(s, s->data / 512u + sec, &lba, &room))
@@ -1181,7 +1194,7 @@ static int fill(cs_stream_t *const *all, int n, int i, uint32_t kmax)
     uint32_t lba;
     if (st->scat)
         return scat_fill(st, kmax);
-    int k = plan(st, kmax < CS_BOUNCE ? kmax : CS_BOUNCE, &lba, &pl, 0);
+    int k = plan(st, kmax < cs_bn ? kmax : cs_bn, &lba, &pl, 0);
     if (k <= 0)
         return k;
     const uint32_t t0 = plat_cycles();

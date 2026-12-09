@@ -61,6 +61,14 @@ static void palette_set(uint32_t i)
 
 static inline uint16_t swap16(uint32_t c) { return (uint16_t)(((c >> 8) & 0xFFu) | ((c & 0xFFu) << 8)); }
 
+/* APP_BLIT_GAP (app.h): app_blit_gap() after each strip goes out, before the next is drawn: an app whose streams share
+ * the panel's bus (an SD card) refills them between the strips of a long frame */
+#ifdef APP_BLIT_GAP
+void app_blit_gap(void);
+#define CV_GAP() app_blit_gap()
+#else
+#define CV_GAP() ((void)0)
+#endif
 static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
 {
     uint32_t i, n;
@@ -69,6 +77,8 @@ static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
         cv_cuts++;                  /* (asked taller than the canvas: its foot missing; the host run expects none) */
     }
     lcd_sync();                     /* the last blit may still read cv_px */
+    CV_GAP();                       /* (before a strip is drawn too: drawing one takes 20-40 ms under a heavy render, a new
+                                     * note's first card read waited it out, 2026-12-09) */
     cv_w = w;
     cv_h = h;
     cv_oy = cv_y0 = 0;
@@ -86,14 +96,6 @@ static void cv_band(int32_t y0, int32_t h)
     cv_y1 = y0 + h;
 }
 
-/* APP_BLIT_GAP (app.h): app_blit_gap() after each strip goes out, before the next is drawn: an app whose streams share
- * the panel's bus (an SD card) refills them between the strips of a long frame */
-#ifdef APP_BLIT_GAP
-void app_blit_gap(void);
-#define CV_GAP() app_blit_gap()
-#else
-#define CV_GAP() ((void)0)
-#endif
 static void cv_blit(uint32_t x, uint32_t y)
 {
     lcd_blit(x, y, cv_w, cv_h, cv_px);
