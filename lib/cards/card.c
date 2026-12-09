@@ -901,7 +901,8 @@ static int urgent(cs_stream_t *const *st, int n, uint32_t tried)
                                                   * asked for) */
             void *const r = t->ring;
             const uint32_t c = t->cap;
-            const int rq = r && c > 1u && ((const cs_tiles_t *)(const void *)((const uint8_t *)r + c * 512u))->nrq;
+            const cs_src_t *const s = t->src;
+            const int rq = s && s->fmt == CS_DD4 && r && c > 1u && ((const cs_tiles_t *)(const void *)((const uint8_t *)r + c * 512u))->nrq;
             const float pr = rq ? 0.0f : 1.0f;
             if ((rq || t->sw_n) && (bs < 0 || bst > pr)) {
                 bs = i;
