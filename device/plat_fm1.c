@@ -331,8 +331,67 @@ int plat_boot_read(uint32_t off, void *dst, uint32_t n)   /* (unity.c st_read: t
 {
     return flash_ok && plat_in(off, n, 0u, 0x4000u) ? st_read(off, dst, n) : -1;
 }
+#if FM1B_ERASE_SLICED
+/* an erase stepped from the main loop (plat_data_erase_begin / _more): a window a call, suspended between them. Any
+ * other flash call here finishes it first (pe_finish): nothing is programmed or erased while one is suspended */
+static fls_job_t pe_job;
+static uint32_t pe_off;
+static uint8_t pe_on;
+int plat_data_erase_more(void)
+{
+    if (!pe_on)
+        return 0;
+    fm1_wdt_feed();
+    int rc;
+    const uint32_t t0 = fm1_ticks();
+    do {                                          /* (windows for ~3 ms a call: one a call made a sector's erase take
+                                                   * seconds of passes, slice starts written late, dry starts,
+                                                   * 2026-12-09; the interrupts run between windows) */
+        if (pe_job.windows >= FLS_SLICES_MAX)
+            pe_job.slice_us = 0;                  /* (no progress: the rest in one window) */
+        rc = fl_erase_window(pe_off, FLS_RESUME, &pe_job);
+    } while (rc == FLS_SUSPENDED && fm1_ticks() - t0 < 3000u * FM1_TICKS_PER_US);
+    if (rc == FLS_SUSPENDED)
+        return 1;
+    pe_on = 0;
+    if (pe_job.held)
+        FL_ERASE_HELD();
+    if (rc >= 0)
+        rc = fl_erase_stepped_end(pe_off, &pe_job);   /* (not seen blank: erased again whole) */
+    return rc < 0 ? rc : 0;
+}
+static int pe_finish(void)
+{
+    int rc = 0;
+    while (pe_on)
+        rc = plat_data_erase_more();
+    return rc;
+}
+int plat_data_erase_begin(uint32_t off)
+{
+    if (pe_finish() < 0 || !flash_ok || (off & 0xFFFu) || !PLAT_DATA_OK(off, 0x1000u) || DATA_STORE_HIT(off, 0x1000u))
+        return -1;
+    fm1_wdt_feed();
+    fls_job_t z = {0};
+    pe_job = z;
+    pe_job.slice_us = FLS_SLICE_NOW();
+    const int rc = fl_erase_window(off, FLS_START, &pe_job);
+    if (rc == FLS_SUSPENDED) {
+        pe_off = off;
+        pe_on = 1;
+        return 1;
+    }
+    return rc < 0 ? rc : 0;
+}
+#else
+static int pe_finish(void) { return 0; }
+int plat_data_erase_begin(uint32_t off) { return plat_data_erase(off) ? -1 : 0; }
+int plat_data_erase_more(void) { return 0; }
+#endif
 int plat_data_erase(uint32_t off)
 {
+    if (pe_finish() < 0)
+        return -1;
 #if !FM1B_ERASE_SLICED
     uint32_t took;
 #endif
@@ -351,9 +410,12 @@ int plat_data_write(uint32_t off, const void *src, uint32_t n)   /* page program
                                                                  * clear in place, nothing erased, nothing read back
                                                                  * (plat.h's promise: keep it so) */
 {
+    if (pe_finish() < 0)
+        return -1;
 #if FM1B_ERASE_SLICED
-    return flash_ok && PLAT_DATA_OK(off, n) && !DATA_STORE_HIT(off, n) ? fl_write_sliced(off, src, n) : -1;   /* (the
-                                                                 * main loop's: in windows, USB audio kept up) */
+    if (usb_audio_taken())                                      /* (in windows while USB audio is taken) */
+        return flash_ok && PLAT_DATA_OK(off, n) && !DATA_STORE_HIT(off, n) ? fl_write_sliced(off, src, n) : -1;
+    return flash_ok && PLAT_DATA_OK(off, n) && !DATA_STORE_HIT(off, n) ? fl_write(off, src, n) : -1;
 #else
     return flash_ok && PLAT_DATA_OK(off, n) && !DATA_STORE_HIT(off, n) ? fl_write(off, src, n) : -1;
 #endif

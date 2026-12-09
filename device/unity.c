@@ -124,11 +124,12 @@
                                    * window, the sound silenced first */
 #endif
 #define FL_ERASE_SLICED FM1B_ERASE_SLICED
-#ifndef FLS_SLICE_US
-#define FLS_SLICE_US 200u                 /* an erase or a page program's own time in a window, the part's least (tERS):
-                                           * with the suspend, ~0.25 ms with the interrupts off. USB audio drops a packet
-                                           * past ~0.3 ms (2026-12-08, measured: 0.3 none, 0.4 some, 0.6 many; felucca-
-                                           * bsp's 1000 dropped many while a sample was written or the project saved) */
+#if FM1B_ERASE_SLICED
+static int usb_audio_taken(void);          /* (below, after usb.c) */
+#define FLS_SLICE_NOW() (usb_audio_taken() ? 200u : 1000u)   /* an erase or program window's own time: 0.2 ms while a
+                                           * computer takes USB audio (it drops a packet past ~0.3 ms with the interrupts
+                                           * off, 2026-12-08), else 1 ms: at 0.2 an erase barely progresses, ~60 ms a
+                                           * sector, the main loop held up and the card's streams run dry, 2026-12-09 */
 #endif
 #ifndef FLS_SLICES_MAX
 #define FLS_SLICES_MAX 1000u              /* (windows before the rest is held in one: 200 ms of erasing at 200 us) */
@@ -309,6 +310,16 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #define FELUCCA_SYSEX_BYTE(b) app_sysex_byte(b)   /* the app's, every SysEx byte from USB (plat.h APP_SYSEX_BYTE) */
 #endif
 #include "usb.c"
+#if FM1B_ERASE_SLICED
+static int usb_audio_taken(void)
+{
+#if FELUCCA_UAC
+    return usb.up && usb.config && uac.alt;
+#else
+    return 0;
+#endif
+}
+#endif
 #include "console.c"              /* the USB serial console's bytes for the app (plat_console_*, FM1B_CDC) */
 #ifndef FM1B_TRS
 #define FM1B_TRS 1
@@ -358,8 +369,11 @@ static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off wi
     }
     return 0;
 }
+static int pe_finish(void);               /* (plat_fm1.c: an erase stepped by the main loop, finished first) */
 static int st_erase(uint32_t off)
 {
+    if (pe_finish() < 0)
+        return -8;
 #if !FM1B_ERASE_SLICED
     uint32_t took;
 #endif
@@ -374,14 +388,14 @@ static int st_erase(uint32_t off)
 }
 static int st_prog(uint32_t off, const void *src, uint32_t n)
 {
-    if (!FL_STORE_OK(off, n))
+    if (!FL_STORE_OK(off, n) || pe_finish() < 0)
         return -8;
 #if FM1B_ERASE_SLICED
-    return fl_write_sliced(off, src, n);   /* (the main loop's, as st_erase's windows: a save kept USB audio up; an
-                                            * update's writes stay one window a page, ota_prog) */
-#else
-    return fl_write(off, src, n);
+    if (usb_audio_taken())
+        return fl_write_sliced(off, src, n);   /* (the main loop's, as st_erase's windows: a save kept USB audio up;
+                                            * an update's writes stay one window a page, ota_prog) */
 #endif
+    return fl_write(off, src, n);
 }
 #include "storage.c"
 
@@ -395,6 +409,7 @@ static void ota_idle(void) { fm1_wdt_feed(); }
 static int ota_in_area(uint32_t off, uint32_t n) { return FL_IN(off, n, OTA_AREA, OTA_AREA + OTA_AREA_LEN); }
 static int ota_erase(uint32_t off)
 {
+    (void)pe_finish();
     uint32_t took;
     if (!ota_in_area(off, 0x1000u) || (off & 0xFFFu))
         return -8;
@@ -403,6 +418,7 @@ static int ota_erase(uint32_t off)
 }
 static int ota_prog(uint32_t off, const void *p, uint32_t n)
 {
+    (void)pe_finish();
     if (!ota_in_area(off, n))
         return -8;
     return fl_write(off, p, n);

@@ -150,6 +150,8 @@ static inline const int8_t *cs_mips_outline(const cs_mips_t *m)
  * two codes each, high nibble first. A sample: the prediction plus cs_dd4_lut[map][code], clamped. A sector holds 14
  * stereo block pairs (448 frames, L then R) or 28 mono blocks (896) */
 extern const int16_t cs_dd4_lut[64][16];
+/* frames j .. j + 31 (j a multiple of 32) of a DD4 sector into blk: both channels (a mono one twice) */
+void cs_dd4_block(const uint8_t *sec, uint32_t j, int ch, int16_t *blk);
 #define CS_DD4_FPS(ch) ((ch) == 1 ? 896u : 448u)
 
 /* A CS_DD4 stream's ring holds the DD4 as the card has it: cap tiles of one sector each, then a sector that says

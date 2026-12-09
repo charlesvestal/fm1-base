@@ -873,8 +873,13 @@ static void read_t(uint32_t t0, uint32_t k)   /* (cs_stat: a read's time) */
 /* the most urgent stream not tried yet (the least time to its ring's end at the speed it plays): its index, or -1 */
 static int urgent(cs_stream_t *const *st, int n, uint32_t tried)
 {
-    int best = -1;
-    float bt = 0.0f;
+    /* the streams that play straight from the card (a note, a slice, the kits) first while one has less than 200 ms
+     * or has run dry; then the caches of places (tulle's grains, a backwards voice: they fade or take a place already
+     * in when theirs is late, a gap in a note is heard); then the rest by the time they have left. Tulle's asks went
+     * first always (2026-12-08) and a slice's 80 ms start waited till it ran dry, then a dry slice stayed dry behind
+     * them (2026-12-09) */
+    int best = -1, bs = -1;
+    float bt = 0.0f, bst = 0.0f;
     for (int i = 0; i < n; i++) {
         const cs_stream_t *t = st[i];
         if (!t->src || (tried >> i & 1u))
@@ -884,24 +889,25 @@ static int urgent(cs_stream_t *const *st, int n, uint32_t tried)
             void *const r = t->ring;
             const uint32_t c = t->cap;
             const int rq = r && c > 1u && ((const cs_tiles_t *)(const void *)((const uint8_t *)r + c * 512u))->nrq;
-            const float pr = rq ? -2.0f : -1.0f;
-            if ((rq || t->sw_n) && (best < 0 || bt > pr)) {
-                best = i;
-                bt = pr;
+            const float pr = rq ? 0.0f : 1.0f;
+            if ((rq || t->sw_n) && (bs < 0 || bst > pr)) {
+                bs = i;
+                bst = pr;
             }
             continue;
         }
         const uint32_t ahead = t->hi > t->rd ? t->hi - t->rd : 0u;
         const float fps = t->fps > 1.0f ? t->fps : 1.0f;
-        /* a stream already dry (its ring empty past its head) last: past the card's speed the ones that can still
-         * be kept go first, so that one voice runs dry and not all of them in turn */
+        /* a stream already dry (its ring empty past its head): among those, the least dry first */
         const float left = ahead == 0u && t->dry ? 1e6f + (float)t->dry : (float)ahead / fps;
         if (best < 0 || left < bt) {
             best = i;
             bt = left;
         }
     }
-    return best;
+    if (best >= 0 && (bt < 0.2f || bt >= 1e6f))
+        return best;
+    return bs >= 0 ? bs : best;
 }
 
 /* the sector at lba (b), read for st[from], also into every other stream whose next read starts with it: notes on the
@@ -952,6 +958,7 @@ static float left_of(const cs_stream_t *t)
  * so a new note's first read doesn't wait behind a long one (a quarter-rate copy's start in flash lasts 29 ms played
  * fast; docs/card/MIPS.md). Not before the read has brought CS_BOUNCE sectors: streams taking turns in smaller reads
  * than that fall behind (measured) */
+static int scat_fill(cs_stream_t *st, uint32_t kmax);   /* (below) */
 static int run_yields(cs_stream_t *const *st, int n)
 {
     if (cs_run.k - cs_run.left < CS_BOUNCE || left_of(cs_run.st) < 2.0f * CS_URGENT_MS * 0.001f)
@@ -983,6 +990,20 @@ int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
             const int best = urgent(st, n, tried);
             if (best < 0)
                 break;
+            if (st[best]->scat) {                /* (a cache of places, tulle's or a backwards voice's: a plain read of
+                                                  * the places asked for; no run open here. Never served before:
+                                                  * grains had only the start in flash, 2026-12-09) */
+                if (cs_run.st)
+                    run_end();                   /* (the open run ended first: a plain read needs the bus) */
+                const int ks = scat_fill(st[best], max_sec - done);
+                if (ks <= 0) {
+                    if (ks < 0)
+                        rc = CS_E_IO;
+                    tried |= 1u << best;
+                } else
+                    done += (uint32_t)ks;
+                continue;
+            }
             const int k = plan(st[best], CS_RUN, &lba, &cs_run.pl, 0);
             if (k <= 0) {
                 if (k < 0)
@@ -1023,9 +1044,7 @@ int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
     }
     return done ? (int)done : rc;
 }
-#else
-/* one read for st[i], up to kmax sectors (shared with the others: share): the sectors read (0: nothing to do now), or
- * CS_E_IO */
+#endif
 /* (scat) the place st's voice asks for: its first sectors not there read into the oldest tiles (up to kmax). The
  * sectors read, 0 (all there: the ask done) or CS_E_IO */
 static int scat_fill(cs_stream_t *st, uint32_t kmax)
@@ -1152,6 +1171,9 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
     }
     return (int)k;
 }
+#if !FM1B_SD_AHEAD
+/* one read for st[i], up to kmax sectors (shared with the others: share): the sectors read (0: nothing to do now), or
+ * CS_E_IO */
 static int fill(cs_stream_t *const *all, int n, int i, uint32_t kmax)
 {
     cs_stream_t *st = all[i];
@@ -1208,7 +1230,10 @@ float cs_lead(cs_stream_t *const *st, int n, float lead)
     float best = 1e9f;
     for (int i = 0; i < n; i++) {
         const cs_stream_t *t = st[i];
-        if (!t->src || !t->cap || t->scat || t->hi >= cs_way_end(t))
+        const cs_src_t *const s = t->src;        /* (read once: the render may stop the stream meanwhile, src then 0;
+                                                  * read twice, a crash, 2026-12-09) */
+        const uint32_t cap = t->cap;
+        if (!s || !cap || t->scat || t->hi >= cs_way_end(t))
             continue;                    /* (no ring: nothing the card could bring in time; a cache of places: none
                                           * ahead to keep) */
         uint32_t top = t->hi;
@@ -1217,7 +1242,7 @@ float cs_lead(cs_stream_t *const *st, int n, float lead)
             top = he;                    /* (the head's frames too) */
         const uint32_t ahead = top > t->rd ? top - t->rd : 0u;
         const float fps = t->fps > 1.0f ? t->fps : 1.0f;
-        const uint32_t ring = t->src->fmt == CS_DD4 ? t->cap * t->src->fps : t->cap;
+        const uint32_t ring = s->fmt == CS_DD4 ? cap * s->fps : cap;
         const float rs = 0.75f * (float)ring / fps, want = lead < rs ? lead : rs, left = (float)ahead / fps;
         if (left - want < best)
             best = left - want;

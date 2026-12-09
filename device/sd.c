@@ -534,9 +534,9 @@ static void sd_recover(int rc)
 #include "sd_ahead.h"                      /* an app's read read ahead in SPI1's interrupt (fm1.toml sd_read_ahead) */
 #else
 #define sd_ahead_on() 0
-static void sd_ahead_begin(uint32_t limit) { (void)limit; }
-static void sd_ahead_end(void) {}
-static int sd_ahead_take(uint8_t *p) { (void)p; return SD_E_STATE; }
+static void sd_ahead_begin(uint32_t limit, uint32_t tag) { (void)limit; (void)tag; }
+static int sd_ahead_end(void) { return 0; }
+static int sd_ahead_take(uint8_t *p, uint32_t *tag, int keep) { (void)p; (void)tag; (void)keep; return SD_E_STATE; }
 static int sd_ahead_stuck(void) { return 0; }
 static uint32_t sd_ahead_kept(void) { return 0; }
 static void sd_ahead_drop(void) {}
@@ -915,7 +915,7 @@ static int sd_app_open(void)               /* the app's stream open (again) on t
             sd_streams = sd_streams_end;
             sds.next = at;
             sds.dma = 0;
-            sd_ahead_begin(sda.planned ? sda.left - kept : sd.sectors - at);
+            sd_ahead_begin(sda.planned ? sda.left - kept : sd.sectors - at, 0u);
         }
     }
     sd_due = old;
@@ -973,9 +973,10 @@ static int sd_app_bad(int rc)              /* an app's read: its block damaged o
 
 static int sd_ahead_next(uint8_t *p, uint32_t t0, uint32_t wait_us)   /* plat_sd_read_next, read ahead */
 {
+    uint32_t sda_tag_;
     int rc;
     do {
-        rc = sd_ahead_take(p);
+        rc = sd_ahead_take(p, &sda_tag_, 0);
         if (!rc)
             return sd_app_got();
         if (rc == SD_E_CRC)

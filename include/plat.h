@@ -641,6 +641,10 @@ const uint8_t *plat_data(uint32_t off);   /* read in place; 0 = outside the wind
  * that tells the installers which bootloader the FM-1 has. Read only; main loop; 0 = read */
 int plat_boot_read(uint32_t off, void *dst, uint32_t n);
 int plat_data_erase(uint32_t off);        /* the 4 KiB sector at off (aligned); 0 = done */
+/* the same a window at a time, the erase suspended between calls (main loop: a pass is never held up by it): begin, then
+ * more until 0; each 1 still erasing, 0 done, < 0 failed. Any other flash call finishes it first */
+int plat_data_erase_begin(uint32_t off);
+int plat_data_erase_more(void);
 uint32_t plat_flash_held(void);           /* erases since boot that held the sound for the whole erase (above) */
 /* fn called (main loop) in the pauses of an erase in windows (FM1B_ERASE_SLICED), every 4 ms at most: work that must
  * not wait out the whole erase, such as the card streams' reads (an erase holds the main loop 40 to 90 ms while the

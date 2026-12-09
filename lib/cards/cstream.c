@@ -465,6 +465,8 @@ static inline void cs_dd4_dec(const uint8_t *in, int16_t *o)
     }
 }
 /* the block of sector sec's frame j (from the sector's start) into blk, both channels (a mono one twice) */
+static void cs_dd4_blk(const uint8_t *sec, uint32_t j, int ch, int16_t *blk);
+void cs_dd4_block(const uint8_t *sec, uint32_t j, int ch, int16_t *blk) { cs_dd4_blk(sec, j, ch, blk); }
 static void cs_dd4_blk(const uint8_t *sec, uint32_t j, int ch, int16_t *blk)
 {
     for (int c = 0; c < ch; c++)
