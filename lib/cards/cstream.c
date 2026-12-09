@@ -49,7 +49,7 @@ int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n)
     void *const ring = st->ring;                 /* (each read once: the pump, in the main loop, is cut into by the
                                                   * render, which may take the ring away, 2026-12-08 a crash) */
     const uint32_t ns = st->cap, wq = st->wq, q0 = wq > ns ? wq - ns : 0u;
-    const cs_tiles_t *t = ring && ns ? (const cs_tiles_t *)(const void *)((const uint8_t *)ring + ns * 512u) : 0;
+    const cs_tiles_t *t = ring && CS_TILES_OK(ns) ? (const cs_tiles_t *)(const void *)((const uint8_t *)ring + ns * 512u) : 0;
     for (uint32_t sec = f / fps; sec <= (f + n - 1u) / fps; sec++) {
         const uint32_t a = sec * fps;
         if (a >= st->h0 && (a + fps <= he || he >= s->frames))
@@ -496,7 +496,8 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
         *top = *j + (t - f);
         return (const uint8_t *)(const void *)st->head + hf / fps * 512u;
     }
-    if ((st->hpk && st->src->fmt != CS_DD4) || (!st->scat && (L >= hi || L < st->base)) || !st->ring || !st->cap)
+    if ((st->hpk && st->src->fmt != CS_DD4) || (!st->scat && (L >= hi || L < st->base)) || !st->ring ||
+        !CS_TILES_OK(st->cap))
         return 0;                                /* (a packed start of a file not DD4: an int16 ring, cs_get's) */
     cs_tiles_t *t = cs_tiles(st);
     const uint32_t wq = st->wq, ns = st->cap;
@@ -563,7 +564,7 @@ void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
     cs_blk_t *bc = &own;
     uint32_t dry = 0;
     own.gen = st->gen - 1u;
-    if (dd4 && st->ring && st->cap && !st->scat)   /* (scat: read by several notes, on both cores: no shared block) */
+    if (dd4 && st->ring && CS_TILES_OK(st->cap) && !st->scat)   /* (scat: read by several notes, on both cores: no shared block) */
         bc = &cs_tiles(st)->b;
     for (uint32_t k = 0; k < 33u;) {
         const uint32_t L = w + k;
@@ -651,7 +652,7 @@ int cs_play_back(cs_stream_t *st, int32_t *pos, float *fr, float inc, int32_t lo
     cs_blk_t own;                             /* (the call's block: a scattered stream keeps no shared one) */
     cs_blk_t *bc = &own;
     own.gen = st->gen - 1u;
-    if (dd4 && st->ring && st->cap && !st->scat)
+    if (dd4 && st->ring && CS_TILES_OK(st->cap) && !st->scat)
         bc = &cs_tiles(st)->b;
     for (; k < m && p >= lo && p < end; k++) {
         if (ap != p) {
@@ -711,7 +712,7 @@ int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, floa
     cs_blk_t own;                         /* (no ring: the voice's block for this call, from the head) */
     cs_blk_t *bc = &own;
     own.gen = st->gen - 1u;
-    if (dd4 && st->ring && st->cap)
+    if (dd4 && st->ring && CS_TILES_OK(st->cap))
         bc = &cs_tiles(st)->b;
     for (; k < m && p < end; k++) {
         if (blk) {                                       /* (DD4: straight from the block decoded, while it lasts) */

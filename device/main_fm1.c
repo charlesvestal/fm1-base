@@ -595,9 +595,9 @@ static int log_frame(const uint8_t *p, uint32_t n)
     if (n < 3u || p[0] != 0x7Du || p[1] != 0x4Cu || p[2] != 0x47u)
         return 0;
     if (fm1_crash.magic == FM1_CRASH_MAGIC) {
-        const uint32_t v[6] = {fm1_crash.count, fm1_crash.vec, fm1_crash.pc, fm1_crash.rets, fm1_crash.sp,
-                               fm1_crash.uptime_ms};
-        static const char *const L[6] = {"crash n ", " vec ", " pc ", " rets ", " sp ", " ms "};
+        const uint32_t v[9] = {fm1_crash.count, fm1_crash.vec, fm1_crash.pc, fm1_crash.rets, fm1_crash.sp,
+                               fm1_crash.uptime_ms, fm1_crash.emu, fm1_crash.dbg, fm1_crash.psr};
+        static const char *const L[9] = {"crash n ", " vec ", " pc ", " rets ", " sp ", " ms ", " emu ", " dbg ", " psr "};
         uint32_t i;
         q = b;
         for (i = 0; i < 3u; i++) {
@@ -611,6 +611,17 @@ static int log_frame(const uint8_t *p, uint32_t n)
         log_line_send(b);
         q = b;
         for (i = 3; i < 6u; i++) {
+            const char *l = L[i] + 1;
+            while (*l)
+                *q++ = *l++;
+            hexs(q, v[i]);
+            q += 8;
+            *q++ = ' ';
+        }
+        *q = 0;
+        log_line_send(b);
+        q = b;
+        for (i = 6; i < 9u; i++) {            /* (the cause: emu dbg psr, a line of their own) */
             const char *l = L[i] + 1;
             while (*l)
                 *q++ = *l++;

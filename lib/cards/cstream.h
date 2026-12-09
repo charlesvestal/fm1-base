@@ -184,7 +184,11 @@ typedef struct {
     volatile uint8_t nrq;
 } cs_tiles_t;
 _Static_assert(sizeof(cs_tiles_t) <= 512, "cs_tiles_t: one sector");
-static inline cs_tiles_t *cs_tiles(const cs_stream_t *st)
+/* (a packed ring's cap: 2 .. CS_TILES tiles. A cap counted for another file (frames: a 16-bit one's, the stream
+ * restarted on the other core meanwhile) put the tiles megabytes past the ring, in the chip's registers: writes there
+ * crashed the FM-1 later, anywhere, 2026-12-09) */
+#define CS_TILES_OK(cap) ((uint32_t)(cap) - 2u <= CS_TILES - 2u)
+static inline cs_tiles_t *cs_tiles(const cs_stream_t *st)   /* (its callers check CS_TILES_OK first) */
 {
     return (cs_tiles_t *)(void *)((uint8_t *)st->ring + st->cap * 512u);
 }
