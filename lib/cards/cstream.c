@@ -19,6 +19,8 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
     st->h0 = h0;
     st->rdv = 0;
     st->scat = 0;                         /* (the caller's to set, after: tulle) */
+    st->hold[0] = st->hold[1] = 0;
+    st->hold_n = 0;
     st->sw_n = 0;
 
     st->hpk = 0;                          /* (the caller's to set, after) */
@@ -684,6 +686,11 @@ int cs_play_back(cs_stream_t *st, int32_t *pos, float *fr, float inc, int32_t lo
     return k;
 }
 
+volatile uint32_t cs_held_frames;        /* output frames held waiting for the card (cs_play), since the start */
+#ifndef CS_HOLD_MAX
+#define CS_HOLD_MAX 2205u                /* output frames a voice waits for a frame not there yet (50 ms); then
+                                          * silence and on, as before (a card stalled: the voice is not held for good) */
+#endif
 int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, float *r, int m, int peek)
 {
     if (!st->src || !(inc > 0.0f))
@@ -718,6 +725,9 @@ int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, floa
                     } else {
                         l[k] = (x0 + x1) * (0.5f / 32768.0f);
                     }
+                    st->hold[0] = (int16_t)x0;
+                    st->hold[1] = (int16_t)x1;
+                    st->hold_n = 0;
                     f += inc;
                     const uint32_t step = (uint32_t)f;
                     p += step;
@@ -735,9 +745,24 @@ int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, floa
                 a[0] = b[0];
                 a[1] = b[1];
             } else if (!cs_get_any(st, bc, p, hi, a, dd4)) {
+                if (st->hold_n < CS_HOLD_MAX) {  /* (not there yet: the last frame held and the voice waits, not a
+                                                  * frame of silence, a click; a high note's first read landed ~1 ms
+                                                  * past its start in flash, 2026-12-09) */
+                    st->hold_n++;
+                    cs_held_frames++;            /* (counted apart: dry is the silence given) */
+                    if (r) {
+                        l[k] = (float)st->hold[0] * (1.0f / 32768.0f);
+                        r[k] = (float)st->hold[1] * (1.0f / 32768.0f);
+                    } else
+                        l[k] = ((float)st->hold[0] + (float)st->hold[1]) * (0.5f / 32768.0f);
+                    ap = have = 0xFFFFFFFFu;
+                    continue;
+                }
                 a[0] = a[1] = 0;
                 adry = 1;
             }
+            if (!adry)
+                st->hold_n = 0;
             ap = p;
             have = p + 1u;
             if (p + 1u >= end) {
@@ -756,6 +781,8 @@ int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, floa
         } else {
             l[k] = (x0 + x1) * (0.5f / 32768.0f);
         }
+        st->hold[0] = (int16_t)x0;
+        st->hold[1] = (int16_t)x1;
         f += inc;
         const uint32_t step = (uint32_t)f;
         p += step;

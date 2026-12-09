@@ -81,6 +81,8 @@ typedef struct {
     volatile uint32_t gen;               /* moves at each start and stop */
     volatile float fps;                  /* the way's frames a second the voice reads now (the pump's urgency) */
     volatile uint32_t dry;               /* frames the voice wanted that were not there (silence), since the start */
+    int16_t hold[2];                     /* (cs_play) the last frame given, held while the next is not there yet */
+    uint16_t hold_n;                     /* (cs_play) output frames held in a row: the voice waits, up to CS_HOLD_MAX */
     volatile uint32_t wq;                /* CS_DD4: the ring's tiles written since the start (the pump's) */
     /* the pump's own (the main loop's): the start it fills for, the frame it fills next, a frame's first bytes it has
      * (a frame that straddles two reads) */
