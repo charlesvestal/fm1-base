@@ -594,12 +594,16 @@ void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
             o[k++] = (int16_t)((f[0] + f[1]) >> 1);
             continue;
         }
-        o[k] = 0;
-        dry += L >= st->base && L < end && k < 32u;
+        {                                        /* (not there: the last value held, not silence: a click, 2026-12-09) */
+            const int miss = L >= st->base && L < end && k < 32u;
+            o[k] = miss ? (k ? o[k - 1] : (int16_t)(((int32_t)st->hold[0] + st->hold[1]) >> 1)) : 0;
+            dry += (uint32_t)miss;
+        }
         k++;
     }
     if (!st->rdv && w > st->rd)
         st->rd = w;
+    st->hold[0] = st->hold[1] = o[31];           /* (the last value given: held if the next window starts dry) */
     st->dry += dry;
 }
 
