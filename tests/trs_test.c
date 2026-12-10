@@ -8,6 +8,11 @@
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #include "fm1_time.h"            /* fm1_delay_ms (not called here), FM1_TICKS_PER_US (FELUCCA_MIDI_STAMP) */
 #include "usb.c"
+#include "fm1_uart.h"
+static uint32_t dma_cnt;         /* the bytes the DMA has counted since the last poll */
+static uint32_t rx_take(void) { uint32_t n = dma_cnt; dma_cnt = 0; return n; }
+#define fm1_uart1_midi_init(ring, len) ((void)(ring), (void)(len))
+#define fm1_uart1_rx_take rx_take
 #include "midi_uart.c"
 
 static int fails;
@@ -17,6 +22,15 @@ static void feed(const uint8_t *b, uint32_t n)
     for (i = 0; i < n; i++)
         um_ring[(w + i) & (UM_RING - 1u)] = b[i];
     uart_midi_take(n);
+}
+/* bytes land in the ring and are counted, but for `missed` of them; then polls */
+static uint32_t dma_w;
+static void land(const uint8_t *b, uint32_t n, uint32_t missed)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        um_ring[dma_w++ & (UM_RING - 1u)] = b[i];
+    dma_cnt += n - missed;
 }
 static void want(const char *what, const uint32_t *pk, uint32_t n)
 {
@@ -72,6 +86,48 @@ int main(void)
         memcpy(b + sizeof b - 3, "\xB0\x4A\x63", 3);
         feed(b, sizeof b);
         want("overrun: resync on the next status", p, 1);
+    }
+    {   /* the DMA's count misses a byte: found at the second poll that counts nothing, the stream in step again */
+        static const uint8_t on[] = {0x90, 60, 100}, off[] = {0x80, 60, 0}, stop[] = {0xFC};
+        static const uint32_t p_on[] = {PK(0x90, 60, 100)}, p_off[] = {PK(0x80, 60, 0)}, p_stop[] = {RT(0xFC)};
+        uint32_t i;
+        memset(&um, 0, sizeof um);
+        uart_midi_init();
+        land(on, 3, 0);
+        uart_midi_poll();
+        want("a note on, every byte counted", p_on, 1);
+        land(off, 3, 1);
+        uart_midi_poll();
+        uart_midi_poll();
+        want("a note off, a byte missed by the count: not taken at the first poll without one", p_off, 0);
+        uart_midi_poll();
+        want("taken at the second", p_off, 1);
+        land(stop, 1, 0);
+        uart_midi_poll();
+        want("a Stop after it, in step again", p_stop, 1);
+        for (i = 0; i < 400; i++)
+            uart_midi_poll();
+        want("an idle line: nothing more", p_stop, 0);
+        land(on, 3, 2);
+        uart_midi_poll();
+        land(off, 3, 0);
+        for (i = 0; i < 5; i++)
+            uart_midi_poll();
+        {
+            static const uint32_t p[] = {PK(0x90, 60, 100), PK(0x80, 60, 0)};
+            want("two bytes missed on a busy line: all there after a pause", p, 2);
+        }
+        dma_w++;                                         /* (a byte landed just after the count was read) */
+        um_ring[(dma_w - 1u) & (UM_RING - 1u)] = 0xF8;
+        uart_midi_poll();
+        dma_cnt = 1;
+        uart_midi_poll();
+        for (i = 0; i < 5; i++)
+            uart_midi_poll();
+        {
+            static const uint32_t p[] = {RT(0xF8)};
+            want("a byte counted a poll late is taken once", p, 1);
+        }
     }
     printf(fails ? "trs: %d FAILED\n" : "trs: ok\n", fails);
     return fails != 0;

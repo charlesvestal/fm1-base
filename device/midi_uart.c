@@ -6,22 +6,24 @@
  * same context as usb_poll. Channel messages and Clock / Start / Continue / Stop go into midi_in_q
  * beside USB's, as USB-MIDI packets (CIN = status >> 4) on cable 1, which tells them apart from USB's
  * (plat_midi_in's port); other system messages and SysEx are ignored (no SysEx -> UBOOT from the jack).
+ * The slots the parser has taken hold UM_MARK, so a slot that does not is a byte come in: um_lost finds the bytes the
+ * DMA's count missed by it.
  * FELUCCA_MIDI_STAMP (usb.c): each message's landing time in midi_in_t24. uart_midi_peek(t), from the same fast tick as
- * usb_midi_peek (10 kHz, the ticks inside the render too), looks for bytes the DMA has written since: the slots the
- * parser has taken hold UM_MARK, so a slot that does not is a byte come in since the last peek, at about t (bytes found
- * together are spread back a byte time each, 0.32 ms at 31250 baud). A message takes its last byte's time. The take
- * still goes by the DMA's count; a byte it takes that no peek saw gets the last peek's t. */
+ * usb_midi_peek (10 kHz, the ticks inside the render too), looks for bytes the DMA has written since the last peek:
+ * they came in at about t (bytes found together are spread back a byte time each, 0.32 ms at 31250 baud). A message
+ * takes its last byte's time. The take still goes by the DMA's count; a byte it takes that no peek saw gets the last
+ * peek's t. */
 #include "fm1_uart.h"           /* registers (felucca-bsp chip/; the host test adds it to its include path) */
 
 #define UM_RING 128u
+#define UM_MARK 0xFDu           /* an undefined real-time byte, never sent: a slot the parser has taken */
 static volatile uint8_t um_ring[UM_RING] __attribute__((aligned(16)));
 static struct {
     uint32_t rd, pend;
-    uint32_t bytes, drops, msgs;
+    uint32_t bytes, drops, msgs, missed;           /* missed: bytes the DMA's count left out (um_lost) */
     uint8_t st, need, got, d0, sysex;
 } um;
 #if FELUCCA_MIDI_STAMP
-#define UM_MARK 0xFDu           /* an undefined real-time byte, never sent: a slot the parser has taken */
 #define UM_TQ 32u               /* the bytes stamped ahead of the parser (10 ms of a full line; older: the peek's t) */
 #define UM_BYTE_T (320u * FM1_TICKS_PER_US)   /* a byte at 31250 baud (10 bits) */
 static uint32_t um_t[UM_TQ];    /* byte n's landing time (n counted as um.bytes) at n % UM_TQ */
@@ -44,11 +46,9 @@ static int um_put(uint32_t pkt)                    /* into midi_in_q (usb.c): 0 
 
 static void uart_midi_init(void)                   /* before TIMER5 starts: PORTH read-modify-write */
 {
-#if FELUCCA_MIDI_STAMP
     uint32_t i;
     for (i = 0; i < UM_RING; i++)
         um_ring[i] = UM_MARK;
-#endif
     fm1_uart1_midi_init(um_ring, UM_RING);
 }
 
@@ -125,15 +125,31 @@ static void uart_midi_take(uint32_t n)
         um_now = um_ahead && um_ahead <= UM_TQ ? um_t[um.bytes % UM_TQ] : um_peek_t;
         if (um_ahead)
             um_ahead--;
+#endif
         um_byte(um_ring[um.rd]);
         um_ring[um.rd] = UM_MARK;
-#else
-        um_byte(um_ring[um.rd]);
-#endif
         um.rd = (um.rd + 1u) & (UM_RING - 1u);
         um.pend--;
         um.bytes++;
     }
 }
 
-static void uart_midi_poll(void) { uart_midi_take(fm1_uart1_rx_take()); }   /* TIMER5, outside the render */
+/* The DMA's count can miss a byte (seen on an FM-1). From then on the parser ran a byte behind: a message's last byte
+ * came out only with the next byte on the line, so a last note-off or Stop hung. n = the poll's count. A slot written
+ * with nothing counted, at two polls in a row (at one it may have landed just after the count was read), is such a byte:
+ * take it. A busy line puts that off to its first pause of two polls */
+static uint32_t um_lost(uint32_t n)
+{
+    static uint8_t seen;
+    if (n || um_ring[um.rd] == UM_MARK) {
+        seen = 0;
+        return n;
+    }
+    seen ^= 1u;
+    if (seen)
+        return 0;
+    um.missed++;
+    return 1;
+}
+
+static void uart_midi_poll(void) { uart_midi_take(um_lost(fm1_uart1_rx_take())); }   /* TIMER5, outside the render */
