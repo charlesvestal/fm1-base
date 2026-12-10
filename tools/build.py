@@ -141,6 +141,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   usb_host = true            the USB port as a MIDI host when the app asks (FM1B_USB_HOST: felucca-bsp's
                              FELUCCA_USB_HOST, docs/USB_HOST.md; plat_usb_host in plat.h): a USB-MIDI controller or
                              synth, directly or behind one powered hub (the FM-1 gives no power). Boot is a device
+  net_sysex = true           with wifi: the app's SysEx over the Wi-Fi too (FM1B_NET_SYSEX: device/net_sysex.c, UDP
+                             21928): a computer on the network talks to the app as over USB-MIDI while no computer
+                             has it on USB
   conf_gen = "x.py args"     a script of the app (cwd APP_DIR) whose output, fm1.toml lines (ble = false), replaces the
                              file's own before the build: a setting the app's configuration chooses
   app_end = 0xCE000          a bigger app slot (FM1B_APP_END; FM1B_APP_END=0x... in the environment for one build): the
@@ -2110,6 +2113,8 @@ def opt_flags():
                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"),
                                            ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"))
             if (CONF.get(key, key in OPT_ON) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
+    if CONF.get("net_sysex") and CONF.get("wifi"):
+        flags.append("-DFM1B_NET_SYSEX=1")        # (the app's SysEx over the Wi-Fi: device/net_sysex.c)
     if cache_ram_ways():
         flags.append(f"-DFM1B_CACHE_RAM={cache_ram_ways()}")   # (the host and the web: plat_cache_ram's stand-in)
     ahead = int(CONF.get("sd_read_ahead", 0))

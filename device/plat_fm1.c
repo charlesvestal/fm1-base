@@ -230,21 +230,48 @@ static volatile uint8_t in_tick;
 #include "plat_lock.c"
 #ifdef APP_SYSEX
 /* (built for an app that talks SysEx, APP_SYSEX: another's image stays as it was, byte for byte) */
-int plat_sysex_send(const uint8_t *frame, uint32_t n) { return usb.config ? ota_wire_send(frame, n) : -1; }
+#if FM1B_NET_SYSEX
+#include "net_sysex.c"                          /* the app's SysEx over the Wi-Fi (nx_on: a peer, no computer on USB) */
+#define NX_ON() nx_on()
+#else
+#define NX_ON() 0
+#endif
+int plat_sysex_send(const uint8_t *frame, uint32_t n)
+{
+#if FM1B_NET_SYSEX
+    if (NX_ON())
+        return nx_out(frame, n) | nx_flush();
+#endif
+    return usb.config ? ota_wire_send(frame, n) : -1;
+}
 uint32_t plat_sysex_room(void)
 {
+    if (NX_ON())
+        return 600u;                            /* (the peer's datagrams: no ring to wait for) */
     return !usb.config || usb.suspended || sx_busy ? 0u : (SXQ - (so_w - so_r)) * 3u;   /* (3 bytes a USB-MIDI packet) */
 }
-uint32_t plat_sysex_queued(void) { return (so_w - so_r) * 3u; }
-uint32_t plat_usb_session(void) { return usb.config ? usb.resets + 1u : 0u; }   /* (usb.c counts the bus resets) */
+uint32_t plat_sysex_queued(void) { return NX_ON() ? 0u : (so_w - so_r) * 3u; }
+uint32_t plat_usb_session(void)                 /* (usb.c counts the bus resets; a network peer's sessions apart from them) */
+{
+#if FM1B_NET_SYSEX
+    if (NX_ON())
+        return 0x80000000u | nx.session;
+#endif
+    return usb.config ? usb.resets + 1u : 0u;
+}
 /* a stream: usb.c's SysEx ring held (sx_busy: ep1_tx sends no note, ann_wire_send waits) from begin to end, a USB-MIDI
  * packet into it each 3 bytes (CIN 4: more follow; 5..7: the last, with F7) */
 static struct {
-    uint8_t on, cut, k, acc[3];
+    uint8_t on, cut, k, acc[3], net;            /* net: the stream goes to the network peer (net_sysex.c) */
     uint32_t ms, held;                          /* the last begin or put (fm1_ms); streams let go (plat_sysex_hold) */
 } sxs;
 int plat_sysex_begin(void)
 {
+    sxs.net = (uint8_t)NX_ON();
+    if (sxs.net) {
+        sxs.on = 1, sxs.cut = 0, sxs.k = 0, sxs.ms = fm1_ms;
+        return 0;
+    }
     if (!usb.config || sx_busy)
         return -1;
     sx_busy = 1;
@@ -281,6 +308,13 @@ int plat_sysex_put(const uint8_t *p, uint32_t n)
     if (!sxs.on || sxs.cut)
         return -1;
     sxs.ms = fm1_ms;
+#if FM1B_NET_SYSEX
+    if (sxs.net) {
+        if (nx_out(p, n))
+            sxs.cut = 1;
+        return sxs.cut ? -1 : 0;
+    }
+#endif
     for (i = 0; i < n; i++) {
         if (sxs.k == 3u && sxs_pkt(4u)) {       /* (a full packet goes when the next byte comes: the last carries F7) */
             sxs.cut = 1;
@@ -293,6 +327,13 @@ int plat_sysex_put(const uint8_t *p, uint32_t n)
 int plat_sysex_end(void)
 {
     int rc = -1;
+#if FM1B_NET_SYSEX
+    if (sxs.net) {
+        rc = sxs.on && !sxs.cut ? nx_flush() : (nx_flush(), -1);
+        sxs.on = 0, sxs.net = 0;
+        return rc;
+    }
+#endif
     if (sxs.on && !sxs.cut && sxs.k) {
         if (sxs.k < 3u)
             sxs.acc[2] = 0;
