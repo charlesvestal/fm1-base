@@ -183,6 +183,8 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   card_fixed = 17            with card_samples: numbers after card_slots that are the app's own (CS_NFIX): no table holds
                              them and no pick gives one out; the app loads its own files into them (cse_load), and base
                              frees their starts like any number's when the app doesn't use them (0 by default)
+  card_lean = 48             with card_fixed: the last N of the app's own numbers lean (CS_NLEAN): only their start in
+                             flash, never kept whole, no copies at lower rates (an SFZ region's sample; 0 by default)
   card_lower_rates = true    with card_samples: copies at half and a quarter of the rate, for samples pitched far up
                              (CS_LOWER_RATES)
   sd_read_ahead = 16         with sd: an app's read stream (plat_sd_read_open) read ahead in SPI1's interrupt, up to this many
@@ -1927,11 +1929,14 @@ def card_flags():
     slots, fixed = int(CONF.get("card_slots", 32)), int(CONF.get("card_fixed", 0))
     if not 1 <= slots or not 0 <= fixed or slots + fixed > 255:
         raise SystemExit("fm1.toml card_slots + card_fixed: 1 to 255")
+    lean = int(CONF.get("card_lean", 0))
+    if not 0 <= lean <= fixed:
+        raise SystemExit("fm1.toml card_lean: 0 to card_fixed (the last of the app's own numbers)")
     folder = CONF.get("card_samples_dir", "/samples")
     if not re.fullmatch(r"/[A-Za-z0-9_\-/]{1,30}", folder) or folder.endswith("/"):
         raise SystemExit("fm1.toml card_samples_dir: a folder from the card's root, as \"/samples\"")
     ident = re.sub(r"[^A-Za-z0-9_\-]", "_", CONF.get("id_prefix", NAME))
-    return ["-DFM1B_CARDS=1", f"-DCS_NSLOT={slots + fixed}", f"-DCS_NFIX={fixed}", f'-DCS_SAMPLES="{folder}"', f'-DCS_DIR="/FM1/{ident}"',
+    return ["-DFM1B_CARDS=1", f"-DCS_NSLOT={slots + fixed}", f"-DCS_NFIX={fixed}", f"-DCS_NLEAN={lean}", f'-DCS_SAMPLES="{folder}"', f'-DCS_DIR="/FM1/{ident}"',
             *(["-DCS_LOWER_RATES=1"] if CONF.get("card_lower_rates") else []),
             *(["-DCS_BG=1"] if CONF.get("card_bg") else [])]
 

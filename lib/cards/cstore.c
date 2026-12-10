@@ -465,7 +465,8 @@ static struct {
     const char *orig;
     char path[CS_PATH], name[CS_PATH];
 } cl = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, {0}, {0}};
-static uint32_t cse_in_ms[CS_NSLOT];            /* plat_ms() when each slot's sample came in (cl_step) */
+static uint32_t cse_in_ms[CS_NSLOT - CS_NLEAN];   /* plat_ms() when each slot's sample came in (cl_step; a lean
+                                                   * number's not kept: it has no copies to wait for) */
 static cs_ent_t cl_h;                            /* (the header, staged: RAM for the flash write) */
 static void cl_drop(void)                        /* the job given up: its file closed, its sectors free */
 {
@@ -504,8 +505,8 @@ static int cl_begin(int j, const char *path)
         want = h->src.frames;
     nmin = (CS_ENT_HEAD + cs_head_bytes(&h->src, want) + CSE_SEC - 1u) / CSE_SEC;
     nsec = (CS_ENT_HEAD + cs_head_bytes(&h->src, h->src.frames) + CSE_SEC - 1u) / CSE_SEC;
-    if (cs_head_bytes(&h->src, h->src.frames) > CSE_WHOLE_KB * 1024u)
-        nsec = nmin;                            /* (a long one: its start) */
+    if (cs_head_bytes(&h->src, h->src.frames) > CSE_WHOLE_KB * 1024u || cs_lean(j))
+        nsec = nmin;                            /* (a long one, or a lean number: its start) */
     k = alloc((int)nsec);
     if (k < 0 && cse_slot[j]) {                 /* (no room beside the slot's own: it goes first) */
         kill(cse_slot[j], ent_sec(cse_slot[j]));
@@ -605,7 +606,8 @@ static int cl_step(uint32_t budget)
     csm_drop(j);
     cse_slot[j] = e;
     BSET(cse_here, j);
-    cse_in_ms[j] = plat_ms();
+    if (!cs_lean(j))
+        cse_in_ms[j] = plat_ms();
     put(j);
     return cl.rc = 0;
 }
@@ -1003,9 +1005,9 @@ static int csm_wants(int j)
 {
     const cs_ent_t *e = cse_slot[j];
     return e && BIT(cse_here, j) && e->head_n < e->src.frames &&
-           (plat_ms() - cse_in_ms[j] >= 1000u || !cse_ready(j)) &&   /* (one just taken that plays heard first: its
+           (cs_lean(j) || plat_ms() - cse_in_ms[j] >= 1000u || !cse_ready(j)) &&   /* (one just taken that plays heard first: its
                                                                      * copies a second after; one waiting at once) */
-           (e->src.fmt != CS_DD4 || (CS_LOWER_RATES && !(csm_slot(j) && csm_slot(j)->hseq == e->seq)));
+           (e->src.fmt != CS_DD4 || (CS_LOWER_RATES && !cs_lean(j) && !(csm_slot(j) && csm_slot(j)->hseq == e->seq)));
 }
 /* the packed copy being made given up (begun again later, or found made) */
 static void csm_halt(void)
@@ -1314,8 +1316,9 @@ int cse_preparing(int j)
 }
 /* (main loop, every pass) the slots' slice starts kept as the slice tracks want them: looked at every 250 ms; a change
  * written once it has stood for a second and no card sample sounds (a flash write holds the pump up, as autosave's) */
-static uint32_t csc_tried[CS_NSLOT];            /* the free sectors (+1) when slot j's starts were last written or
-                                                  * found no room to grow: not tried again until that changes */
+static uint32_t csc_tried[CS_NSLOT - CS_NLEAN];   /* the free sectors (+1) when slot j's starts were last written
+                                                   * or found no room to grow: not tried again until that changes (a
+                                                   * lean number has none) */
 static int16_t cse_which = -1;                  /* (cse_tick's: kept for cse_jobs) */
 /* the flash short of room for slice starts: every number's copies at lower rates given up (and not made again), as a
  * note pitched far up can stream from the file but a slice with no start runs dry at every hit (2026-12-07: a full
@@ -1469,7 +1472,7 @@ void cse_tick(void)
     if (CS_BG && cs_busy())
         return;                                  /* (while samples play: the starts the notes hit only, above; the
                                                   * whole sets at the stop) */
-    for (int j = 0; j < CS_NSLOT; j++) {
+    for (int j = 0; j < CS_NSLOT - CS_NLEAN; j++) {   /* (a lean number has no slice starts) */
         if (!cse_slot[j] || !BIT(cse_here, j))
             continue;
         const unsigned ms = csc_slot[j] ? csc_slot[j]->rsv & ~CSC_PART : 0u;

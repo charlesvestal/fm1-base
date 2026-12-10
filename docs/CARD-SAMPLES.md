@@ -13,6 +13,8 @@ Samples played from the SD card, for any firmware: `card_samples = true` in fm1.
 - Numbers of the firmware's own (`card_fixed`): after the table's, for files the firmware names itself (its built-in
   sounds on the card, for example). No table holds them and picking a file never gives one out; the firmware loads
   them with `cse_load`, and base frees them like any number the firmware doesn't use.
+- Lean numbers (`card_lean = N`: the last N of `card_fixed`): only their start in flash, never the whole sample and no
+  copies at lower rates, so each costs one entry. For a multisample's regions, which play near their own root.
 - Notes that start at once: each number's first 30 ms (or the whole sample, up to 48 KB) is kept in flash windows
   the firmware gives, and the rest streams from the card into rings.
 - Long files packed in the background as DD4 (4-bit, about a quarter of 16-bit), so more voices stream at once.

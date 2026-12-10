@@ -45,7 +45,14 @@
 #define CS_NFIX 0                        /* the last CS_NFIX numbers: the app's own (fm1.toml card_fixed), not the tables' */
 #endif
 #define CS_NTAB (CS_NSLOT - CS_NFIX)     /* the numbers the tables hold */
-typedef char cs_nslot_ok[CS_NSLOT > 0 && CS_NSLOT <= 255 && CS_NFIX >= 0 && CS_NTAB > 0 ? 1 : -1];
+#ifndef CS_NLEAN
+#define CS_NLEAN 0                       /* the last CS_NLEAN numbers (of the app's own) lean (fm1.toml card_lean): only
+                                          * their start in flash, never kept whole, no copies at lower rates (an SFZ
+                                          * region: played near its root, one of many) */
+#endif
+static inline int cs_lean(int j) { return j >= CS_NSLOT - CS_NLEAN; }
+typedef char cs_nslot_ok[CS_NSLOT > 0 && CS_NSLOT <= 255 && CS_NFIX >= 0 && CS_NTAB > 0 && CS_NLEAN >= 0 &&
+                         CS_NLEAN <= CS_NFIX ? 1 : -1];
 
 enum { CSE_E_FULL = -8,                  /* no room in the flash windows for the start */
        CSE_E_RATE = -9,                  /* its rate outside 4000 .. 65535 Hz */
