@@ -550,7 +550,7 @@ $("backup").addEventListener("click", async () => {
     const sections = [];
     for (const ex of EXTRAS) {
       if (!ex.backup) continue;                 // (a section the firmware only restores)
-      say(`Receiving ${esc(ex.what)} from ${esc(FW.name)}&hellip;`);
+      if (ex.what) say(`Receiving ${esc(ex.what)} from ${esc(FW.name)}&hellip;`);   // (none: a mark, not said)
       lastPct = -100;
       progress(0);
       const data = await ex.backup(dev.link, (f) => { sayProgress(`Receiving ${esc(ex.what)}: ${Math.floor(f * 100)} percent`, Math.floor(f * 100)); progress(f * 100); });
@@ -596,7 +596,7 @@ $("file").addEventListener("change", async (e) => {
       const checked = known.map((s) => ({ s, c: s.ex.check(s.data) }));   // (a {said, note}: left out, said why)
       const said = checked.map(({ c }) => `, and ${typeof c === "string" ? c : c.said}`).join("");
       const notes = checked.filter(({ c }) => typeof c !== "string").map(({ c }) => c.note);
-      const missing = EXTRAS.filter((ex) => !known.some((s) => s.ex === ex));
+      const missing = EXTRAS.filter((ex) => ex.what && !known.some((s) => s.ex === ex));   // (a mark: not missed)
       picked = { image, sections: checked.filter(({ c }) => typeof c === "string").map(({ s }) => s), notes, name: f.name };
       info.innerHTML = `<b>${esc(f.name)}</b>: ${esc(PB.summary(objs))}${esc(said)}${flags & 1 ? `, taken while ${esc(FW.name)} was playing` : ""}.` +
         (missing.length ? ` It doesn't hold ${esc(missing.map((ex) => ex.what).join(" or "))}, so ${missing.length > 1 ? "those stay" : "they stay"} as they are.` : "") +
