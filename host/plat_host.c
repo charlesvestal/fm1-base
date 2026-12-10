@@ -2040,8 +2040,11 @@ static int sim_fput(const char *local, const char *path)
         return -1;
     snprintf(part, sizeof part, "%s.part", path);
     const uint32_t pl = (uint32_t)strlen(part);
+    /* (a request's body 540 bytes at most, as fm1_files.py's BODY_MAX: a long path, shorter pieces; a 255-byte path
+     * and 500 bytes ran past b, 2026-12-10) */
+    const size_t piece = 540u - 5u - pl < sizeof data ? 540u - 5u - pl : sizeof data;
     do {
-        got = fread(data, 1, sizeof data, f);
+        got = fread(data, 1, piece, f);
         cf_put32(b, off);
         b[4] = (uint8_t)pl;
         memcpy(b + 5, part, pl);
@@ -2051,7 +2054,7 @@ static int sim_fput(const char *local, const char *path)
             return cf_out[0] ? cf_out[0] : -2;
         }
         off += (uint32_t)got;
-    } while (got == sizeof data);
+    } while (got == piece);
     const uint32_t want = sim_cf_crc(f);
     fclose(f);
     if (sim_cf_stat(part, &size, &crc) || size != off || crc != want)
