@@ -65,7 +65,9 @@
 #ifdef APP_KEY_SENSE              /* the keys' readings (plat_sense) to the app, by key: 0..26 */
 #define FM1_KEY_OF(col, rowbit) ((uint32_t)FM1_KEYMAP[rowbit][col] - 14u)
 #define FM1_INPUT_ANALOG(col, rowbit, v, driven) \
-    (FM1_KEYMAP[rowbit][col] >= 14 ? app_key_sample(FM1_KEY_OF(col, rowbit), (v), fm1_ticks(), (int)(driven)) : (void)0)
+    (FM1_KEYMAP[rowbit][col] >= 14 ? app_key_sample_lit(FM1_KEY_OF(col, rowbit), (v), fm1_ticks(), (int)(driven), \
+                                                       FM1_LIT_N(fm1_an.lit)) : (void)0)
+#define FM1_LIT_N(m) ((((m) >> 1) & 1u) + (((m) >> 2) & 1u) + (((m) >> 3) & 1u) + (((m) >> 4) & 1u))   /* LEDs lit */
 #define FM1_INPUT_DRIVE(col, rowbit) (FM1_KEYMAP[rowbit][col] >= 14 && app_key_drive(FM1_KEY_OF(col, rowbit)))
 #define FM1_INPUT_PROBE(col, rowbit, v, pressed) \
     (FM1_KEYMAP[rowbit][col] >= 14 ? app_key_probe(FM1_KEY_OF(col, rowbit), (v), (pressed)) : (void)0)
