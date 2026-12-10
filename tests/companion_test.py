@@ -31,8 +31,8 @@ def check(what, ok, got=""):
     fails += not ok
 
 
-def serve(out):
-    link = C.ServeLink([str(HOST), "--serve", str(out)])
+def serve(out, host=HOST):
+    link = C.ServeLink([str(host), "--serve", str(out)])
     link.run(300)
     return link, C.Client(link, tries=1)
 
@@ -155,6 +155,8 @@ def test_files(out):
     c.write(1, b"while playing")
     check("playing: notes.txt (written while playing too) taken", c.read(1) == b"while playing")
     check("playing: reads go on", c.read(2) == sample)
+    st, _ = c.file_op(C.OP_READ, 3, struct.pack("<IH", 0, 16))   # (info: app_file_read's 1 while it plays)
+    check("playing: a read the app fails with 1, no APP_FILE_READ_BUSY: the flash refused, as ever", st == 6, st)
     link.send(bytes([0xF0, 0x7D, 0x43, 0x50, 0x03, 0xF7]))
     link.run(5)
     c.write(2, b"stopped")
@@ -194,6 +196,27 @@ def test_store_files(out):
     check("deleted: empty, the app told", c.files()[0]["size"] == 0 and c.read(0) == b"" and
           link.cmd("expect changed 3")[-1].startswith("  ok"))
     check("the app's own files after it, as they were", c.files()[1]["name"] == "notes.txt")
+    link.close()
+
+
+def test_file_read_busy(out):
+    """APP_FILE_READ_BUSY (tests/companion_busy_app): the info file's app_file_read answers 1 while the app plays, and
+    a read or a sum of it answers busy, as a write does; stopped, it reads again"""
+    app = ROOT / "tests" / "companion_busy_app"
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "build.py"), str(app), "--host"], capture_output=True,
+                       text=True)
+    if r.returncode:
+        check("tests/companion_busy_app builds", False, r.stdout[-2000:] + r.stderr[-2000:])
+        return
+    link, c = serve(out, app / "build" / "host" / "cpbusy_host")
+    link.send(bytes([0xF0, 0x7D, 0x43, 0x50, 0x02, 0xF7]))   # (it plays)
+    link.run(5)
+    for what, op, body in (("read", C.OP_READ, struct.pack("<IH", 0, 16)), ("sum", C.OP_SUM, b"")):
+        st, _ = c.file_op(op, 3, body)
+        check(f"playing, the app says not now (1): its {what} busy", st == C.ST_BUSY, st)
+    link.send(bytes([0xF0, 0x7D, 0x43, 0x50, 0x03, 0xF7]))   # (it stops)
+    link.run(5)
+    check("stopped: read whole again", c.read(3) == bytes((k * 7 + 3) & 255 for k in range(300)))
     link.close()
 
 
@@ -332,6 +355,7 @@ def main():
     test_hello(out)
     test_files(out)
     test_store_files(out)
+    test_file_read_busy(out)
     test_tool(out)
     test_params(out)
     test_watch_script(out)

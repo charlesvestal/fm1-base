@@ -301,6 +301,11 @@ static int cf_info(uint32_t i, plat_file_info_t *f)
     return -1;
 #endif
 }
+#ifdef APP_FILE_READ_BUSY
+#define CF_READ_BUSY 1                                /* app_file_read: 1 = not now (the app plays), nothing read */
+#else
+#define CF_READ_BUSY 0                                /* (none: any answer but 0 is a failure, the flash's) */
+#endif
 static int cf_read(uint32_t i, uint32_t off, uint8_t *dst, uint32_t n)
 {
 #ifdef APP_FILE_OBJS
@@ -388,6 +393,7 @@ static uint32_t cp_file_op(uint32_t op, uint32_t i, const uint8_t *b, uint32_t n
     switch (op) {
     case CF_READ: {                                   /* u32 offset, u16 n -> u32 offset, the bytes */
         uint32_t off, k;
+        int r;
         if (n < 6u)
             return CP_BAD;
         if (!(f->flags & PLAT_FF_READ))
@@ -398,8 +404,8 @@ static uint32_t cp_file_op(uint32_t op, uint32_t i, const uint8_t *b, uint32_t n
         k = k > CP_READ_MAX ? CP_READ_MAX : k;
         k = k > f->size - off ? f->size - off : k;
         cp_u32(off);
-        if (k && cf_read(i, off, cp_msg + 6u + cp_n, k))
-            return CP_FLASH;
+        if (k && (r = cf_read(i, off, cp_msg + 6u + cp_n, k)) != 0)
+            return r == CF_READ_BUSY ? CP_BUSY : CP_FLASH;
         cp_n += k;
         return CP_OK;
     }
@@ -409,8 +415,9 @@ static uint32_t cp_file_op(uint32_t op, uint32_t i, const uint8_t *b, uint32_t n
             return CP_DENIED;
         for (off = 0; off < f->size; off += CP_READ_MAX) {
             uint32_t k = f->size - off > CP_READ_MAX ? CP_READ_MAX : f->size - off;
-            if (cf_read(i, off, cp_wire, k))   /* (cp_wire: free until the answer is framed) */
-                return CP_FLASH;
+            int r = cf_read(i, off, cp_wire, k);   /* (cp_wire: free until the answer is framed) */
+            if (r)
+                return r == CF_READ_BUSY ? CP_BUSY : CP_FLASH;
             c = cp_crc(c, cp_wire, k);
         }
         cp_u32(f->size);
