@@ -25,8 +25,6 @@
   `chip/fm1_rf_cal.h` rewrites in C, and the radio's start-up tables (`chip/ble_rf_tables_v15.h`, as M-VAVE's stock
   firmware runs them).
 - Android's Bluetooth stack (AOSP, Broadcom): the SBC encoder that Bluetooth audio sends (Apache-2.0).
-- **Marcus Geelnard** ([libsac](https://gitlab.com/mbitsnbites/libsac), zlib licence): DDPCM 4-bit, the packed
-  format of card samples (`lib/cards/cstream.c`: its quantization table, notice kept, marked as altered).
 - **Kenneth MacKay**: micro-ecc, the elliptic-curve keys of Bluetooth pairing (BSD-2-Clause).
 - **Chris Farrell** ([@seajaysec](https://github.com/seajaysec)): from [fm-static](https://github.com/seajaysec/fm-static),
   the web installer's finding of an FM-1 under any port name, M-VAVE's Open firmware's identities, the package

@@ -17,7 +17,7 @@ Samples played from the SD card, for any firmware: `card_samples = true` in fm1.
   copies at lower rates, so each costs one entry. For a multisample's regions, which play near their own root.
 - Notes that start at once: each number's first 30 ms (or the whole sample, up to 48 KB) is kept in flash windows
   the firmware gives, and the rest streams from the card into rings.
-- Long files packed in the background as DD4 (4-bit, about a quarter of 16-bit), so more voices stream at once.
+- Long files packed in the background (4-bit, about a quarter of 16-bit: `cdd.h`), so more voices stream at once.
 - Slice starts: where the firmware says notes start inside a sample (slices, kit hits), those places are kept in
   flash too.
 - With `card_lower_rates = true`, copies at half and a quarter of the rate, for notes pitched far up (they read a
@@ -32,7 +32,8 @@ Base knows files and numbers, nothing of the firmware's tracks or sounds.
 |---|---|
 | `cstream.h`, `cstream.c` | the audio side: a voice's frames from the start in flash or the ring (built at -O2) |
 | `card.h`, `card.c` | WAV files (8, 16, 24, 32-bit, float; mono, stereo; any rate), the pump that fills the rings, packing, lower-rate copies |
-| `dd4enc.c` | the DD4 encoder (built at -O2) |
+| `cdd.h` | the packed format's decoder |
+| `dd4enc.c` | its encoder (built at -O2) |
 | `cstore.c` | the start store: entries in the flash windows, slice starts, packing and copies in the background |
 | `clib.c` | the folder's list, the tables, and kept groups (a preset's or a kit's samples) |
 | `cards.h`, `cards.c` | the calls, and the unity build's entry (before `app.c`) |
@@ -108,11 +109,22 @@ card_lower_rates = false       # half and quarter-rate copies, for samples pitch
 LOOM-8's card build, with lower-rate copies: about 28 KB of flash for all of it. RAM: about 13 bytes a number, the
 rings from the firmware's own memory.
 
-## DD4
+## The packed format
 
-DD4 is the 4-bit DDPCM of libsac (Marcus Geelnard, zlib licence, gitlab.com/mbitsnbites/libsac): its quantization
-table, with libsac's notice kept and marked as altered, as the zlib licence asks. The decoder and encoder are
-fm1-base's own, written for LOOM-8, after libsac's format.
+A packed file (`.csp`) starts with a 512-byte header: `CSP1`, the codec (3), the channels, the root note, the format's
+version (1), the rate, the frames, the loop and the slice points. Its frames follow in 512-byte sectors that each
+decode alone: 896 mono frames or 448 stereo ones. The code is `cdd.h` (decoder) and `dd4enc.c` (encoder); the samples
+page's packer is LOOM-8's `app/web/card_samples/csp.js`, and gives the same bytes.
+
+A sector holds units: 7 mono units of 128 frames, or 2 stereo pairs of 224 (left, then right). A unit keeps its first
+3 samples whole, then a byte a block of 32 (a step, 2^(k/4), and one of three fixed predictors), then 4-bit codes. The
+prediction carries on from block to block within a unit, so a block's first samples are predicted as well as its
+others. A sample is the prediction plus the code times the step, clamped. Against the 4-bit DDPCM used before
+(libsac's, which began every block of 32 afresh) it is about 20 dB cleaner at the same size, with no tone at the
+block rate (an electric piano's tail: 78 dB against 57).
+
+A player decoding blocks in order carries the decoder from the block before (`cs_blk_t`'s file frame); a start inside
+a unit decodes from the unit's start. Slice starts kept in flash begin on a unit.
 
 ## Tests
 
