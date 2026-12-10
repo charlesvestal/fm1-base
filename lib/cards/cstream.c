@@ -570,6 +570,8 @@ static inline int cs_get_any(cs_stream_t *st, cs_blk_t *bc, uint32_t L, uint32_t
     return cs_get(st, L, hi, o);
 }
 
+#define CS_HOLD_MAX 2205u                /* output frames a voice waits for a frame not there yet (50 ms); then
+                                          * silence and on, as before (a card stalled: the voice is not held for good) */
 void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
 {
     const uint32_t hi = st->hi, end = cs_way_end(st);
@@ -614,15 +616,24 @@ void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
             o[k++] = (int16_t)((f[0] + f[1]) >> 1);
             continue;
         }
-        {                                        /* (not there: the last value held, not silence: a click, 2026-12-09) */
+        {                                        /* (not there: the last value held, not silence: a click, 2026-12-09;
+                                                  * held CS_HOLD_MAX frames at most, then faded to silence: a value held
+                                                  * on through a long wait, the frames trickling in, buzzed, 2026-12-10) */
             const int miss = L >= st->base && L < end && k < 32u;
-            o[k] = miss ? (k ? o[k - 1] : (int16_t)(((int32_t)st->hold[0] + st->hold[1]) >> 1)) : 0;
+            int32_t x = miss ? (k ? o[k - 1] : (((int32_t)st->hold[0] + st->hold[1]) >> 1)) : 0;
+            if (miss && st->hold_n >= CS_HOLD_MAX)
+                x = x * 31 / 32;                 /* (~3 ms to silence) */
+            else if (miss)
+                st->hold_n++;
+            o[k] = (int16_t)x;
             dry += (uint32_t)miss;
         }
         k++;
     }
     if (!st->rdv && w > st->rd)
         st->rd = w;
+    if (!dry)
+        st->hold_n = 0;                          /* (a window whole: the next miss held afresh) */
     st->hold[0] = st->hold[1] = o[31];           /* (the last value given: held if the next window starts dry) */
     st->dry += dry;
 }
@@ -717,8 +728,6 @@ int cs_play_back(cs_stream_t *st, int32_t *pos, float *fr, float inc, int32_t lo
 
 volatile uint32_t cs_held_frames;        /* output frames held waiting for the card (cs_play), since the start */
 #ifndef CS_HOLD_MAX
-#define CS_HOLD_MAX 2205u                /* output frames a voice waits for a frame not there yet (50 ms); then
-                                          * silence and on, as before (a card stalled: the voice is not held for good) */
 #endif
 int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, float *r, int m, int peek)
 {
