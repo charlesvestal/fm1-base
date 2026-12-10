@@ -59,7 +59,7 @@ uint32_t plat_buttons(void)
 }
 
 uint32_t plat_keys(void) { return (fm1_in.notes | remote.keys | mirror_in_keys()) & ((1u << NKEYS) - 1u); }
-static uint32_t plat_remote_keys(void) { return remote.keys; }
+static uint32_t plat_remote_keys(void) { return remote.keys | mirror_in_keys(); }   /* both remotes (lib/touch.c: kept on touch-read keys) */
 
 int32_t plat_enc(int role)
 {
