@@ -109,6 +109,7 @@ static int clib_name(uint32_t i, char *o);      /* its name for the screen (CS_N
 static int clib_rows(const char *dir, uint32_t *pos, uint8_t *fold, int max);
 /* row (i, fold) of dir: its name (a folder's without its "/"), cut to max bytes with its 0: 0, or 1 */
 static int clib_row_name(const char *dir, uint32_t i, int fold, char *o, uint32_t max);
+static void clib_rows_done(void);                 /* the browser shut: the list's files clib_row_name kept open closed */
 static int clib_take_bg(uint32_t i);            /* ... the same, loaded in the background (cse_load_bg): its number
                                                  * at once, silent until in; its table entry then (clib_tick) */
 static void clib_tick(void);                    /* (main loop) a background take's table entry once it is in */

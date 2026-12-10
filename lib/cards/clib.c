@@ -228,6 +228,7 @@ int clib_scan(void)
     clib_hdr_t h = {0, 0, 0, 0};
     uint32_t sig, nb = 0, n;
     UINT br;
+    clib_rows_done();                            /* (the list made again: the browser's cursor closed first) */
     clib_n = 0;
     n = walk(0, 0, &sig, &nb);
     if (f_open(&l, CLIB_LIST, FA_READ) == FR_OK) {
@@ -463,12 +464,21 @@ int clib_rows(const char *dir, uint32_t *pos, uint8_t *fold, int max)
     kc_close(&c);
     return n;
 }
+/* the browser's cursor: the list's two files kept open while it shows them (clib_rows_done; the list made again: closed
+ * first), so a row's name is a seek and a read, not two opens (each walked CS_DIR's folders: a screen of rows held the
+ * main loop ~0.3 s and the streams ran dry, 2026-12-10) */
+static kcur_t kb_cur;
+void clib_rows_done(void) { kc_close(&kb_cur); }
 int clib_row_name(const char *dir, uint32_t i, int fold, char *o, uint32_t max)
 {
     clib_rec_t *r = CLIB_R;
+    clib_key_t kk;
     const uint32_t dl = len_of(dir);
-    if (!max || clib_get(i, r) || len_of(r->path) <= dl)
+    kb_cur.blk = 0xFFFFFFFFu;                    /* (its block read again: cs_work is others' between calls) */
+    if (!max || i >= clib_n || kc_key(&kb_cur, i, &kk) || kc_rec(&kb_cur, &kk, r) || len_of(r->path) <= dl) {
+        kc_close(&kb_cur);                       /* (a read gone wrong: opened afresh next time) */
         return 1;
+    }
     const char *c = r->path + dl;
     uint32_t k = 0;
     while (c[k] && (fold ? c[k] != '/' : 1) && k + 1u < max) {
