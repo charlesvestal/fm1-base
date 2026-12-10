@@ -64,3 +64,35 @@ uint32_t jn_count(const struct jn_net *n, uint32_t now_ms)
         c += n->peer[i].used && now_ms - n->peer[i].t_heard < JN_HEARD_MS;
     return c;
 }
+
+uint32_t jn_lock_build(uint8_t f[JN_LOCK_LEN], const uint8_t mac[6], const uint8_t bssid[6], uint32_t flags, uint32_t ch, uint32_t group,
+                       uint32_t counter)
+{
+    memset(f, 0, JN_LOCK_LEN);
+    f[0] = 0x08u;                                     /* data, ToDS = FromDS = 0 */
+    memset(f + 4, 0xFF, 6);
+    memcpy(f + 10, mac, 6);
+    memcpy(f + 16, bssid, 6);
+    f[24] = f[25] = 0xAAu, f[26] = 0x03u;             /* LLC / SNAP, no OUI */
+    f[30] = 0x88u, f[31] = 0xB5u;
+    f[32] = 'J', f[33] = 'L', f[34] = 'K';
+    f[35] = 1u;
+    f[36] = (uint8_t)flags;
+    f[37] = (uint8_t)ch;
+    f[38] = (uint8_t)group;
+    f[40] = (uint8_t)(counter >> 8);
+    f[41] = (uint8_t)counter;
+    return JN_LOCK_LEN;
+}
+
+int jn_lock_parse(const uint8_t *f, uint32_t len, const uint8_t bssid[6], struct jn_lock *out)
+{
+    if (len < JN_LOCK_LEN || f[0] != 0x08u || (f[1] & 0x43u) || memcmp(f + 16, bssid, 6) || f[24] != 0xAAu || f[25] != 0xAAu || f[30] != 0x88u ||
+        f[31] != 0xB5u || f[32] != 'J' || f[33] != 'L' || f[34] != 'K' || f[35] != 1u)
+        return 0;
+    out->flags = f[36];
+    out->ch = f[37];
+    out->group = f[38];
+    out->counter = (uint16_t)((uint32_t)f[40] << 8 | f[41]);
+    return out->ch >= 1u && out->ch <= 13u && out->group >= 1u && out->group <= 9u;
+}

@@ -55,4 +55,7 @@ uint32_t un_usb_to_local(struct un_hub *h, const uint8_t *eth, uint32_t len, uin
 uint32_t un_usb_to_air(struct un_hub *h, const uint8_t *eth, uint32_t len, uint16_t *seq, uint8_t *air, uint32_t cap);
 /* the IPv4 source of an Ethernet frame (host order; 0: none) */
 uint32_t un_eth_src_ip(const uint8_t *eth, uint32_t len);
+/* jank's mark on the air (03:6a:6b.. / 07:6a:6b..: a unicast sent group-addressed by a jank beside a router) cleared */
+void un_air_unmark(uint8_t dst[6]);
+
 #endif

@@ -61,9 +61,33 @@ uint32_t plat_link_t24(int64_t us)                /* plat_ticks24 at Link time u
 #endif
 }
 
+#if OWN_LEGS
+/* a state message ends with its measurement endpoint ("mep4", 6 bytes: the node's address and port): on the router leg the address is the router's */
+static const uint8_t *own_with_endpoint(uint8_t *patch, uint32_t cap, const uint8_t *p, uint32_t n, uint32_t ip)   /* (patch: the caller's, on its stack) */
+{
+    if (n > cap || n < 14u || memcmp(p + n - 14u, "mep4", 4) || p[n - 10u] || p[n - 9u] || p[n - 8u] || p[n - 7u] != 6u)
+        return p;
+    memcpy(patch, p, n);
+    patch[n - 6u] = (uint8_t)(ip >> 24), patch[n - 5u] = (uint8_t)(ip >> 16), patch[n - 4u] = (uint8_t)(ip >> 8), patch[n - 3u] = (uint8_t)ip;
+    return patch;
+}
+#endif
 static int own_link_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, uint32_t n)
 {
     (void)ctx;
+#if OWN_LEGS
+    if (LG_ON) {                                  /* one node, an address on each leg (netsplit decision 1): nothing is relayed */
+        uint8_t patch[160];                       /* (a state message is at most 128 bytes: link.c send_state) */
+        if (ip == LK_MCAST_IP) {
+            int a = own_udp_on(&lg.ip, lg_send, LK_MCAST_PORT, ip, port, p, n);
+            int b = own_udp_on(&wl.ip, wl_send, LK_MCAST_PORT, ip, port, own_with_endpoint(patch, sizeof patch, p, n, wl.ip.ip), n);
+            return a && b ? -1 : 0;
+        }
+        if ((ip & 0xFFFF0000u) == 0xA9FE0000u)
+            return own_udp_on(&lg.ip, lg_send, LK_MCAST_PORT, ip, port, p, n);
+        return own_udp_on(&wl.ip, wl_send, LK_MCAST_PORT, ip, port, own_with_endpoint(patch, sizeof patch, p, n, wl.ip.ip), n);
+    }
+#endif
     return plat_net_udp_send(LK_MCAST_PORT, ip, port, p, n);
 }
 static void own_link_rx(void *ctx, uint32_t src_ip, uint16_t src_port, const uint8_t *p, uint32_t n, int64_t at_us)
@@ -118,7 +142,7 @@ static void own_link_poll(int64_t now)
 #endif
 #if FM1B_WIFI_MEM
     if (lko.want && !lko.on && own_lkp && wl.on && wl.ip.ip)
-        own_link_start(wl.ip.ip);                 /* (the node lent after the address came) */
+        own_link_start(LG_ON ? LG_IP : wl.ip.ip);   /* (the node lent after the address came) */
 #endif
     if (lko.on)
         lk_poll(OWN_LK, now);
@@ -143,7 +167,7 @@ void plat_link_enable(int on)
         (void)plat_net_udp_open(LK_MCAST_PORT, own_link_rx, 0);
         plat_net_join(LK_MCAST_IP);
         if (wl.on && wl.ip.ip)
-            own_link_start(wl.ip.ip);
+            own_link_start(LG_ON ? LG_IP : wl.ip.ip);
     } else if (!on && lko.want) {
         own_link_stop();
         lko.want = 0;
