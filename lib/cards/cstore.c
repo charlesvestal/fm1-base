@@ -460,13 +460,14 @@ static struct {
     uint8_t nsec, erased;
     uint32_t hb, b0, at, head_n, fsize, fdate;
     uint32_t from;                               /* (cse_load_bg_from) a lean number's start from this frame */
+    uint8_t whole;                               /* ... or the whole sample, when it takes this many sectors at most */
     uint8_t h0u;                                 /* ... where it begins, in CS_H0_UNITs */
     int rc;                                      /* the last one's answer (cse_load_rc) */
     FIL f;
     FILINFO fi;
     const char *orig;
     char path[CS_PATH], name[CS_PATH];
-} cl = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, {0}, {0}};
+} cl = {.j = -1};
 static uint32_t cse_in_ms[CS_NSLOT - CS_NLEAN];   /* plat_ms() when each slot's sample came in (cl_step; a lean
                                                    * number's not kept: it has no copies to wait for) */
 static cs_ent_t cl_h;                            /* (the header, staged: RAM for the flash write) */
@@ -502,8 +503,11 @@ static int cl_begin(int j, const char *path)
         }
         cl.fdate = (uint32_t)cl.fi.fdate << 16 | cl.fi.ftime;
     }
+    const uint32_t nall = (CS_ENT_HEAD + cs_head_bytes(&h->src, h->src.frames) + CSE_SEC - 1u) / CSE_SEC;
+    const int lean_whole = cs_lean(j) && nall <= cl.whole;   /* (a short one whole: its loop played from flash; a loop
+                                                  * of a few hundred frames was read from the card at every pass) */
     {   /* (a lean number's start from cl.from: a whole unit, at most 255 of them, inside the file) */
-        const uint32_t u = CS_H0_UNIT(&h->src), q = cs_lean(j) && cl.from < h->src.frames ? cl.from / u : 0u;
+        const uint32_t u = CS_H0_UNIT(&h->src), q = cs_lean(j) && !lean_whole && cl.from < h->src.frames ? cl.from / u : 0u;
         cl.h0u = (uint8_t)(q > 255u ? 255u : q);
     }
     const uint32_t h0 = (uint32_t)cl.h0u * CS_H0_UNIT(&h->src), left = h->src.frames - h0;
@@ -512,7 +516,7 @@ static int cl_begin(int j, const char *path)
         want = left;
     nmin = (CS_ENT_HEAD + cs_head_bytes(&h->src, want) + CSE_SEC - 1u) / CSE_SEC;
     nsec = (CS_ENT_HEAD + cs_head_bytes(&h->src, h->src.frames) + CSE_SEC - 1u) / CSE_SEC;
-    if (cs_head_bytes(&h->src, h->src.frames) > CSE_WHOLE_KB * 1024u || cs_lean(j))
+    if (cs_head_bytes(&h->src, h->src.frames) > CSE_WHOLE_KB * 1024u || (cs_lean(j) && !lean_whole))
         nsec = nmin;                            /* (a long one, or a lean number: its start) */
     k = alloc((int)nsec);
     if (k < 0 && cse_slot[j]) {                 /* (no room beside the slot's own: it goes first) */
@@ -657,11 +661,13 @@ static int cse_load_as(int j, const char *path, int codec, int bg)
 }
 int cse_load(int j, const char *path, int codec) { return cse_load_as(j, path, codec, 0); }
 int cse_load_bg(int j, const char *path) { return cse_load_as(j, path, 0, 1); }
-int cse_load_bg_from(int j, const char *path, uint32_t f0)
+int cse_load_bg_from(int j, const char *path, uint32_t f0, int whole)
 {
     cl.from = f0;
+    cl.whole = (uint8_t)(whole > 255 ? 255 : whole < 0 ? 0 : whole);
     const int rc = cse_load_as(j, path, 0, 1);
     cl.from = 0;
+    cl.whole = 0;
     return rc;
 }
 int cse_loading(int j) { return cl.j >= 0 && (j < 0 || cl.j == j); }
