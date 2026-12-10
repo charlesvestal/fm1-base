@@ -153,6 +153,7 @@ int main(int argc, char **argv)
     CHECK(plat_sd_state() == 1 && plat_sd_sectors() == 131072);
     plat_sd_info(&in);
     CHECK(in.khz == 20000 && in.dma == 1 && in.hc == 1 && in.ver == 2);
+    CHECK(in.hs == 1 && sdm.hs == 1);                      /* High Speed (CMD6) taken */
     raw_test("SDHC");
     fs_test(FM_FAT32, argc > 1 ? argv[1] : 0);
 
@@ -161,6 +162,11 @@ int main(int argc, char **argv)
     CHECK(plat_sd_start() == SD_E_NOFS);
     plat_sd_info(&in);
     CHECK(in.hc == 0 && in.ver == 2 && in.sectors == 65536);
+    card(65536, 0, 1);                                     /* (one that doesn't offer High Speed: started as before) */
+    sdm.no_hs = 1;
+    CHECK(plat_sd_start() == SD_E_NOFS);
+    plat_sd_info(&in);
+    CHECK(in.hs == 0 && sdm.hs == 0 && in.sectors == 65536 && in.khz == 20000);
     raw_test("SDSC v2");
     fs_test(FM_FAT, 0);
 
@@ -168,7 +174,7 @@ int main(int argc, char **argv)
     card(32768, 0, 0);
     CHECK(plat_sd_start() == SD_E_NOFS);
     plat_sd_info(&in);
-    CHECK(in.ver == 1 && in.sectors == 32768);
+    CHECK(in.ver == 1 && in.sectors == 32768 && in.hs == 0);   /* (a v1 card: no CMD6) */
     raw_test("SDSC v1");
     fs_test(FM_FAT, 0);
 

@@ -989,6 +989,7 @@ typedef struct {
     uint32_t why[SD_NWHY];          /* since power-on, each failure by its kind (SD_WHY_*; CRC errors above) */
     uint8_t token;                  /* the last error token the card sent (0: none yet) */
     uint8_t hc, dma, ver;           /* SDHC / SDXC; reads by DMA (else byte by byte); the card's spec, 1 or 2 */
+    uint8_t hs;                     /* 1: the card in High Speed (CMD6), its data on the rising edge */
 } plat_sd_info_t;
 void plat_sd_info(plat_sd_info_t *i);
 /* streams, for an app that moves many blocks a few at a time from its main loop (samples played from the card, a

@@ -24,6 +24,7 @@ static struct {
     uint32_t wflips;                    /* written blocks damaged so far (their CRC16 refused on purpose) */
     uint32_t busy_talk;                 /* bytes other than 0xFF sent while busy (unheard: a command lost) */
     uint32_t max_khz;                   /* 0: any clock */
+    int no_hs, hs;                      /* High Speed (CMD6): not offered; switched to */
     int nac;                            /* 0xFF bytes before each block read (its access time; up to 3000) */
     /* state */
     int idle, crc_on, acmd, init_left, open, sel;
@@ -223,6 +224,21 @@ static void sdm_command(void)
         }
         sdm_r1(0);
         sdm_block(csd, 16);
+        return;
+    }
+    case 6: {                           /* SWITCH_FUNC: a 64-byte status; group 1 function 1 (High Speed) offered
+                                         * by a v2 card unless no_hs; mode 1 (arg bit 31) switches to it */
+        uint8_t st[64] = {0};
+        if (!sdm.v2) {
+            sdm_r1(0x04);
+            return;
+        }
+        st[13] = sdm.no_hs ? 1u : 3u;   /* (group 1's functions: 0 always, 1 when offered) */
+        st[16] = (uint8_t)(sdm.no_hs ? 0x0Fu : 1u);   /* (the function picked: 1, or 0xF "can't") */
+        if (arg >> 31 && !sdm.no_hs && (arg & 0xFu) == 1u)
+            sdm.hs = 1;
+        sdm_r1(0);
+        sdm_block(st, 64);
         return;
     }
     case 13:

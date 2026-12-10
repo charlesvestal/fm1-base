@@ -52,6 +52,7 @@ static const uint16_t SD_BAUDS[] = {2u, 3u, 5u, 11u, SD_BAUD_SLOW};   /* LSB / (
 static struct {
     int8_t state;                          /* 1 started, 0 not, < 0 the last start's error */
     uint8_t hc, ver, dma, step, stepped;   /* block addressing (SDHC / SDXC); 1 / 2; reads by DMA; SD_BAUDS[step] */
+    uint8_t hs;                            /* High Speed (CMD6) */
     uint32_t sectors, crc_errors, retries, why[SD_NWHY];
     uint8_t token;                         /* the last error token (plat_sd_info) */
 } sd;
@@ -416,6 +417,19 @@ static int sd_init(void)                   /* the card from power-on (or any sta
         return SD_E_INIT;
     if (sd_cmd(59u, 1u))                   /* CRCs on */
         return SD_E_INIT;
+    /* High Speed (CMD6, function group 1 = 1): the card's data out on SCK's rising edge, a whole period for it to
+     * reach SPI1 instead of half. On the user's m-card (2026-12-10): 20 MHz clean under load, 0 CRC errors, where
+     * default speed fell from 12 to 10 MHz and let one wrong block through. A card that doesn't offer it, or
+     * refuses, stays at default speed (sd.hs 0); sd_tune finds the clock either way */
+    sd.hs = 0;
+    if (sd.ver == 2) {
+        static uint8_t st[64];
+        if (!sd_cmd(6u, 0x00FFFFF1u) && !sd_data_in(st, 64u, 0) && (st[13] & 2u) &&
+            !sd_cmd(6u, 0x80FFFFF1u) && !sd_data_in(st, 64u, 0) && (st[16] & 0x0Fu) == 1u)
+            sd.hs = 1;
+        for (i = 0; i < 8; i++)
+            fm1_sd_xfer(0xFFu);
+    }
     if (sd_cmd(9u, 0) || sd_data_in(o, 16u, 0))
         return SD_E_INIT;
     if (o[0] >> 6 == 1u)                   /* CSD 2.0: (C_SIZE + 1) x 512 KiB */
@@ -1118,6 +1132,7 @@ void plat_sd_info(plat_sd_info_t *i)
 {
     i->sectors = plat_sd_sectors();
     i->khz = sd.state == 1 ? SD_LSB_KHZ / (SD_BAUDS[sd.step] + 1u) : 0;
+    i->hs = sd.hs;
     i->crc_errors = sd.crc_errors;
     i->retries = sd.retries;
     i->timeouts = fm1_sd_timeouts;
