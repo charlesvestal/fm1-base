@@ -53,10 +53,11 @@ int cs_head_get(FIL *f, const cs_src_t *s, uint32_t off, uint32_t n, void *out);
  * at the next call) */
 int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec);
 /* A packed copy of a sample on the card ("CSP1"): its first sector a header, its frames from the
- * second, 16-bit (CSP_PCM) or DDPCM 4-bit (CSP_DD4: cstream.h, blocks of 32 that each decode alone), so
+ * second, 16-bit (CSP_PCM) or 4-bit DPCM (CSP_DD4: cdd.h, units that each decode alone), so
  * any sector decodes alone. cs_open reads it as it reads a WAV. cs_pack writes one from the file at src (any WAV
  * cs_open plays) to dst, made contiguous; work: 2560 bytes, 4-aligned. 0 or CS_E_* (dst removed) */
 enum { CSP_PCM = 1, CSP_DD4 = 3 };   /* (2 was IMA ADPCM, before 2026-12-05: such copies made again) */
+#define CSP_VERSION 1                    /* the header's byte 7: the format (cdd.h); another not read */
 int cs_pack(const char *src, const char *dst, int codec, uint8_t *work);
 /* the same a step at a time (the card build's background copies: cstore.c csm_tick): begun (dst opened, its header
  * written: 0 or CS_E_*), then a step from the main loop: sectors until ticks (plat_cycles) have passed, one at least

@@ -1,122 +1,128 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* DDPCM 4-bit's encoder (cstream.h CS_DD4; the decoder: card.c, cstream.c), a unit of its own at -O2 (the card build's
- * o2: tools/build.py, card_samples). Packing a long sample is all encoding: 13 ms a sector at -Oz in the unity build. Its output
- * is the same as before it moved (2026-12-06), byte for byte: a try stops once its error reaches the best (it can no
- * longer win: only a smaller one replaces the best), and the nearest step is found by halves (the map's 8 sizes
- * rise), the nearest maps tried first, and the nearest map found by halves too. */
+/* The packed format's encoder (cdd.h; the decoder: cdd.h, used by card.c and cstream.c), a unit of its own at -O2 (the
+ * card build's o2: tools/build.py, card_samples), also built on the computer (tools/pack_csp.c) and written again in
+ * the samples page (app/web/card_samples/csp.js): integers only, so all three give the same bytes.
+ *
+ * Each block, each predictor: the step whose 7.5 steps cover the block's largest difference from the prediction (the
+ * samples as they are), and up to three below and one above, nearest first; a try stops once its error reaches the
+ * best. The least error wins; of equal ones the first tried. */
 #include <stdint.h>
 #include "cstream.h"
+#include "cdd.h"
 
 void cs_dd_put(const int16_t *x, uint32_t n, int ch, uint8_t *o);
 
-static inline int dd_c16(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
+#define CDD_EMAX 2047                            /* (an error counted at most this: the sums in 32 bits) */
 
-/* x[0..32) (one channel) as the block o with map and predictor pr: its squared error (the decoder's own result), or
- * more than lim once past it (o then unfinished; at lim already when tie is 0: a tie would not win) */
-static float dd_try(const int16_t *x, int map, int pr, uint8_t *o, float lim, int tie)
+/* samples v[i0..32) of a block, from the history h (s1, s2, s3), with predictor pr and step k: the codes into q[], the
+ * last three into h2; its squared error, or lim or more once there */
+static uint32_t cdd_try(const int16_t *v, int i0, const int *h, int pr, int k, int8_t *q, int *h2, uint32_t lim)
 {
-    const int16_t *m = cs_dd4_lut[map];
-    const int s = x[0], st = ((s >> 3) << 3) | (map >> 3);
-    int bst = st;
-    for (int k = -8; k <= 8; k += 16) {    /* (the start's 13 bits: the nearest of three) */
-        const int v = st + k;
-        if (v >= -32768 && v <= 32767 && (v > s ? v - s : s - v) < (bst > s ? bst - s : s - bst))
-            bst = v;
-    }
-    float err = (float)(bst - s) * (float)(bst - s);
-    for (int k = 0; k < 18; k++)
-        o[k] = 0;
-    o[0] = (uint8_t)bst;
-    o[1] = (uint8_t)(bst >> 8);
-    o[2] = (uint8_t)((map & 7) << 5 | pr << 4);
-    int s1 = bst, s2 = bst;
-    for (int k = 1; k < 32; k++) {
-        const int p = pr ? 2 * s1 - s2 : s1, d = x[k] - p, a = d < 0 ? -d : d;
-        int c = 0;                       /* (the nearest of the map's 8 sizes: the last at most a, by halves) */
-        if (m[4] <= a)
-            c = 4;
-        if (m[c + 2] <= a)
-            c += 2;
-        if (m[c + 1] <= a)
-            c += 1;
-        if (c < 7 && m[c + 1] - a < a - m[c])
-            c++;
+    const int32_t st = cdd_step(k), half = st >> 1;
+    int s1 = h[0], s2 = h[1], s3 = h[2];
+    uint32_t err = 0;
+    for (int i = i0; i < 32; i++) {
+        const int p = cdd_pred(pr, s1, s2, s3), d = v[i] - p;
+        const int32_t a = (d < 0 ? -d : d) * 256;
+        int c = (int)((a + half) / st);
         if (d < 0)
-            c += 8;
-        const int r = dd_c16(p + m[c]), e = x[k] - r;
-        err += (float)e * (float)e;
-        if (err > lim || (err == lim && !tie))
+            c = c > 8 ? -8 : -c;
+        else if (c > 7)
+            c = 7;
+        const int y = cdd_c16(p + ((c * st) >> 8));
+        int e = v[i] - y;
+        e = e < -CDD_EMAX ? -CDD_EMAX : e > CDD_EMAX ? CDD_EMAX : e;
+        err += (uint32_t)(e * e);
+        if (err >= lim)
             return err;
+        q[i] = (int8_t)c;
+        s3 = s2;
         s2 = s1;
-        s1 = r;
-        if (k == 1)
-            o[2] |= (uint8_t)c;
-        else
-            o[3 + (k - 2) / 2] |= (uint8_t)((k - 2) & 1 ? c : c << 4);
+        s1 = y;
     }
+    h2[0] = s1;
+    h2[1] = s2;
+    h2[2] = s3;
     return err;
 }
 
-/* the map whose top step is nearest mx (the lower of two as near): the top steps rise with the map */
-static int dd_nearest(int mx)
+/* one channel's unit: x[0], x[stride] .. (uk blocks of 32) into u (zeroed) */
+static void cdd_unit(const int16_t *x, int stride, uint32_t uk, uint8_t *u)
 {
-    int lo = 0, hi = 64;
-    while (lo < hi) {                    /* (the first top at least mx) */
-        const int m = (lo + hi) >> 1;
-        if (cs_dd4_lut[m][7] < mx)
-            lo = m + 1;
-        else
-            hi = m;
+    static const int8_t near[5] = {0, -1, 1, -2, -3};
+    int16_t v[32];
+    int h[3];
+    for (int i = 0; i < 3; i++) {
+        const int s = x[i * stride];
+        u[2 * i] = (uint8_t)s;
+        u[2 * i + 1] = (uint8_t)(s >> 8);
     }
-    if (lo == 64)
-        return 63;
-    if (lo == 0)
-        return 0;
-    return cs_dd4_lut[lo][7] - mx < mx - cs_dd4_lut[lo - 1][7] ? lo : lo - 1;
-}
-
-/* x[0..32) as the block o: each predictor with the maps near the one whose top fits the largest step (libsac's pick,
- * from 6 below to 1 above: as good as all 128 tries on the test material). The nearest maps tried first, so the other
- * tries stop early; the least error wins, and of equal ones the first in the order predictor, map (as before) */
-static void dd_enc(const int16_t *x, uint8_t *o)
-{
-    uint8_t t[18];
-    int m0[2], bk = 1 << 30;
-    float best = 3.4e38f;
-    for (int pr = 0; pr < 2; pr++) {
-        int mx = 0;
-        for (int k = 1; k < 32; k++) {
-            const int d = x[k] - (pr && k >= 2 ? 2 * x[k - 1] - x[k - 2] : x[k - 1]), a = d < 0 ? -d : d;
-            if (a > mx)
-                mx = a;
-        }
-        m0[pr] = dd_nearest(mx);
-    }
-    for (int pass = 0; pass < 2; pass++)
-        for (int pr = 0; pr < 2; pr++)
-            for (int m = m0[pr] - 6 < 0 ? 0 : m0[pr] - 6; m <= m0[pr] + 1 && m < 64; m++) {
-                if ((m == m0[pr]) != !pass)
-                    continue;                /* (pass 0: the nearest maps; pass 1: the rest) */
-                const int key = pr * 64 + m;
-                const float e = dd_try(x, m, pr, t, best, key < bk);
-                if (e < best || (e == best && key < bk)) {
+    h[0] = x[2 * stride];
+    h[1] = x[stride];
+    h[2] = x[0];
+    for (uint32_t b = 0; b < uk; b++) {
+        const int i0 = b ? 0 : 3;
+        int8_t q[32], bq[32];
+        int h2[3], bh[3] = {h[0], h[1], h[2]}, bk = 0, bp = 0;
+        uint32_t best = 0xFFFFFFFFu;
+        for (int i = 0; i < 32; i++)
+            v[i] = x[(b * 32u + (uint32_t)i) * (uint32_t)stride];
+        for (int i = 0; i < 32; i++)
+            bq[i] = 0;
+        for (int pr = 0; pr < 3; pr++) {
+            int mx = 0, s1 = h[0], s2 = h[1], s3 = h[2];
+            for (int i = i0; i < 32; i++) {       /* (the largest difference, predicting from the samples as they are) */
+                const int d = v[i] - cdd_pred(pr, s1, s2, s3), a = d < 0 ? -d : d;
+                if (a > mx)
+                    mx = a;
+                s3 = s2;
+                s2 = s1;
+                s1 = v[i];
+            }
+            int k0 = 0;
+            while (k0 < 63 && cdd_step(k0) * 15 < mx * 512)
+                k0++;
+            for (int t = 0; t < 5; t++) {
+                const int k = k0 + near[t];
+                if (k < 0 || k > 63)
+                    continue;
+                const uint32_t e = cdd_try(v, i0, h, pr, k, q, h2, best);
+                if (e < best) {
                     best = e;
-                    bk = key;
-                    for (int k = 0; k < 18; k++)
-                        o[k] = t[k];
+                    bk = k;
+                    bp = pr;
+                    bh[0] = h2[0];
+                    bh[1] = h2[1];
+                    bh[2] = h2[2];
+                    for (int i = i0; i < 32; i++)
+                        bq[i] = q[i];
                 }
             }
+        }
+        u[6u + b] = (uint8_t)(bk | bp << 6);
+        for (int i = i0; i < 32; i++) {          /* (the codes: nibble nb of the unit's, high first) */
+            const uint32_t nb = b ? 29u + 32u * (b - 1u) + (uint32_t)i : (uint32_t)i - 3u;
+            uint8_t *const c = u + 6u + uk + (nb >> 1);
+            *c |= (uint8_t)(nb & 1u ? bq[i] & 15 : (bq[i] & 15) << 4);
+        }
+        h[0] = bh[0];
+        h[1] = bh[1];
+        h[2] = bh[2];
+    }
 }
 
+/* n frames (at most the sector's: CS_DD4_FPS) of x, ch channels interleaved, as a sector o (512 bytes); frames past n
+ * silent */
 void cs_dd_put(const int16_t *x, uint32_t n, int ch, uint8_t *o)
 {
-    int16_t blk[32];
+    int16_t w[2 * 224];
+    const uint32_t uf = CS_UF(ch);
     for (int k = 0; k < 512; k++)
         o[k] = 0;
-    for (uint32_t j = 0; j < CS_DD4_FPS(ch); j += 32u)
-        for (int c = 0; c < ch; c++) {
-            for (uint32_t k = 0; k < 32u; k++)
-                blk[k] = j + k < n ? x[(j + k) * (uint32_t)ch + (uint32_t)c] : 0;
-            dd_enc(blk, o + ((j >> 5) * (uint32_t)ch + (uint32_t)c) * 18u);
-        }
+    for (uint32_t j = 0; j < CS_DD4_FPS(ch); j += uf) {
+        for (uint32_t k = 0; k < uf * (uint32_t)ch; k++)
+            w[k] = j + k / (uint32_t)ch < n ? x[j * (uint32_t)ch + k] : 0;
+        for (int c = 0; c < ch; c++)
+            cdd_unit(w + c, ch, CS_UK(ch), o + cdd_unit_off(j, ch, c));
+    }
 }

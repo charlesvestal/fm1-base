@@ -24,8 +24,8 @@
 #include <stdint.h>
 
 enum { CS_U8 = 1, CS_S16, CS_S24, CS_S32, CS_F32,      /* a file's frames */
-       CS_DD4 };                         /* DDPCM 4-bit in a packed file (card.c, cs_dd4_lut): fps frames a
-                                          * sector, in blocks of 32 that each decode alone */
+       CS_DD4 };                         /* 4-bit DPCM in a packed file (cdd.h): fps frames a sector, in units
+                                          * that each decode alone (blocks of 32 within one carry on) */
 #ifndef CS_SR
 #define CS_SR 44100.0f                   /* the voices' output rate (the app's; LOOM-8: synth.h SY_SR): their frames a second */
 #endif
@@ -152,14 +152,12 @@ static inline const int8_t *cs_mips_outline(const cs_mips_t *m)
 }
 
 /* frame L of the way: the file's frame */
-/* DDPCM 4-bit (DD4A, Marcus Geelnard's libsac, zlib licence): a block of 32 samples of one channel is 18 bytes, its
- * first sample (int16, little-endian: its low 3 bits the map's top 3), then a byte (bits 7..5 the map's low 3, bit 4 the
- * predictor: 0 the last sample, 1 twice it less the one before; bits 3..0 the second sample's code), then 15 bytes of
- * two codes each, high nibble first. A sample: the prediction plus cs_dd4_lut[map][code], clamped. A sector holds 14
- * stereo block pairs (448 frames, L then R) or 28 mono blocks (896) */
-extern const int16_t cs_dd4_lut[64][16];
-/* frames j .. j + 31 (j a multiple of 32) of a DD4 sector into blk: both channels (a mono one twice) */
-void cs_dd4_block(const uint8_t *sec, uint32_t j, int ch, int16_t *blk);
+/* The packed format (cdd.h: 4-bit DPCM, its prediction carried from block to block within a unit): a sector holds 7
+ * mono units of 128 frames or 2 stereo pairs of 224. */
+#include "cdd.h"
+/* frames j .. j + 31 (j a multiple of 32) of a packed sector into blk: both channels (a mono one twice); prev: block
+ * j - 32's as this gave it, or 0 (decoded from its unit's start then) */
+void cs_dd4_block(const uint8_t *sec, uint32_t j, int ch, int16_t *blk, const int16_t *prev);
 #define CS_DD4_FPS(ch) ((ch) == 1 ? 896u : 448u)
 
 /* A CS_DD4 stream's ring holds the DD4 as the card has it: cap tiles of one sector each, then a sector that says
@@ -172,6 +170,7 @@ typedef struct {                         /* a DD4 block decoded (from the ring's
     uint32_t gen;                        /* the start it is for */
     uint32_t L0;                         /* the way's frames L0 .. L0 + n - 1 are blk[(off ..) * 2] */
     uint16_t n, off;
+    uint32_t f0;                         /* the file's frame of blk's first (the next block carries on from it) */
     int16_t blk[64];                     /* both channels (a mono one twice) */
 } cs_blk_t;
 typedef struct {
@@ -214,16 +213,17 @@ static inline uint32_t cs_head_bytes(const cs_src_t *s, uint32_t n)
 {
     return s->fmt == CS_DD4 ? (n + s->fps - 1u) / s->fps * 512u : n * 2u * s->ch;
 }
-/* frames [0, n) of a ch-channel sound packed as DD4 sectors of CS_DD4_FPS(ch) frames, the last cut to the blocks it
+/* frames [0, n) of a ch-channel sound packed as DD4 sectors of CS_DD4_FPS(ch) frames, the last cut to the units it
  * holds: its bytes (a slice start kept, cstore.c) */
 static inline uint32_t cs_pk_bytes(int ch, uint32_t n)
 {
     const uint32_t fps = CS_DD4_FPS(ch);
-    return n / fps * 512u + (n % fps + 31u) / 32u * (uint32_t)ch * 18u;
+    return n / fps * 512u + (n % fps + CS_UF(ch) - 1u) / CS_UF(ch) * (uint32_t)ch * CS_UB(ch);
 }
 /* (the audio render) frames [w, w + 33) of a head of head_n frames as one channel (a stereo one's two at half), 0 past
- * it: a sample engine's window (LOOM-8: dsp/sample.c smp_fill) */
-void cs_head_win(const cs_src_t *s, const int16_t *head, uint32_t head_n, uint32_t w, int16_t *o);
+ * it: a sample engine's window (LOOM-8: dsp/sample.c smp_fill). prev: a mono head's window w - 32 as this gave it, or
+ * 0 */
+void cs_head_win(const cs_src_t *s, const int16_t *head, uint32_t head_n, uint32_t w, int16_t *o, const int16_t *prev);
 
 static inline uint32_t cs_file_frame(const cs_stream_t *st, uint32_t L)
 {

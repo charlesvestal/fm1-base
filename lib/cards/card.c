@@ -61,7 +61,7 @@ int cs_wav_parse(cs_rd_fn rd, void *ctx, uint32_t size, cs_src_t *s)
         s->ls = le32(h + 16);
         s->le = le32(h + 20);
         s->data = 512;
-        if (s->ch < 1 || s->ch > 2 || !s->rate || (h[4] != CSP_PCM && h[4] != CSP_DD4))
+        if (s->ch < 1 || s->ch > 2 || !s->rate || (h[4] != CSP_PCM && h[4] != CSP_DD4) || h[7] != CSP_VERSION)
             return CS_E_FMT;
         if (rd(ctx, 24, h, 1) == 0 && h[0] >= 2u && h[0] <= CS_NCUT &&   /* (its source's slice points, as kept) */
             rd(ctx, 25, s->cut, 2u * h[0]) == 0)
@@ -185,35 +185,20 @@ void cs_conv(const uint8_t *b, int fmt, int ch, int16_t *o)
     }
 }
 
-/* ---- DDPCM 4-bit (cstream.h), a sector at a time ---- */
-static inline int dd_c16(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
-
-/* block in (one channel) into o[0], o[stride] ... (32 samples) */
-static void dd_block(const uint8_t *in, int16_t *o, int stride)
-{
-    int s1 = (int16_t)le16(in), s2 = s1;
-    const int16_t *m = cs_dd4_lut[((s1 << 3) & 0x38) | (in[2] >> 5)];
-    const int pr = in[2] >> 4 & 1;
-    o[0] = (int16_t)s1;
-    for (int k = 1; k < 32; k++) {
-        const int jj = k - 2, code = k == 1 ? in[2] & 15 : jj & 1 ? in[3 + jj / 2] & 15 : in[3 + jj / 2] >> 4;
-        const int p = pr ? 2 * s1 - s2 : s1;
-        s2 = s1;
-        s1 = dd_c16(p + m[code]);
-        o[k * stride] = (int16_t)s1;
-    }
-}
-
-/* frames [skip, skip + n) of the DD4 sector b (ch channels) into dst */
+/* ---- the packed format (cdd.h), a sector at a time ---- */
+/* frames [skip, skip + n) of the packed sector b (ch channels) into dst */
 static void dd_sector(const uint8_t *b, int ch, uint32_t skip, uint32_t n, int16_t *dst)
 {
-    int16_t blk[64];
+    int16_t blk[64], pv[64];
+    int have = 0;
     for (uint32_t j = skip & ~31u; j < skip + n; j += 32u) {
-        for (int c = 0; c < ch; c++)
-            dd_block(b + ((j >> 5) * (uint32_t)ch + (uint32_t)c) * 18u, blk + c, ch);
+        cdd_sector_block(b, j, ch, blk, have ? pv : 0);
+        for (int k = 0; k < 64; k++)
+            pv[k] = blk[k];
+        have = 1;
         for (uint32_t k = j < skip ? skip - j : 0u; k < 32u && j + k < skip + n; k++)
             for (int c = 0; c < ch; c++)
-                dst[(j + k - skip) * (uint32_t)ch + (uint32_t)c] = blk[k * (uint32_t)ch + (uint32_t)c];
+                dst[(j + k - skip) * (uint32_t)ch + (uint32_t)c] = blk[k * 2u + (uint32_t)c];
     }
 }
 
@@ -375,15 +360,17 @@ int cs_pk_sector(FIL *f, const cs_src_t *s, uint32_t f0, uint32_t n, uint8_t *wo
             cs_dd_put((const int16_t *)(const void *)work, n, s->ch, sec);
         return rc;
     }
-    const uint32_t bb = 18u * s->ch;             /* (a block's bytes, its channels together) */
+    const uint32_t uf = CS_UF(s->ch), ub = CS_UB(s->ch) * s->ch;   /* (a unit's frames; its bytes, its channels') */
     uint32_t have = 0xFFFFFFFFu;
+    if (f0 % uf)
+        return CS_E_FMT;                         /* (a packed file's units copied whole: from a unit's start only) */
     memset(sec, 0, 512);
-    for (uint32_t i = 0; i * 32u < n; i++) {
-        const uint32_t g = f0 + i * 32u, fs = g / s->fps;
+    for (uint32_t i = 0; i * uf < n; i++) {
+        const uint32_t g = f0 + i * uf, fs = g / s->fps;
         if (fs != have && (rc = cs_head_get(f, s, fs * 512u, 512u, work)) != 0)
             return rc;
         have = fs;
-        memcpy(sec + i * bb, work + (g % s->fps) / 32u * bb, bb);
+        memcpy(sec + i * ub, work + cdd_unit_off(g % s->fps, s->ch, 0), ub);
     }
     return 0;
 }
@@ -410,6 +397,7 @@ int cs_pack_begin(const char *src, const char *dst, int codec, uint8_t *work)
         o[4] = (uint8_t)codec;
         o[5] = s.ch;
         o[6] = s.root;                   /* (0: none said) */
+        o[7] = CSP_VERSION;
         o[24] = s.ncut;                  /* (its slice points: the count, then each as cs_src_t keeps them) */
         memcpy(o + 25, s.cut, sizeof s.cut);
         for (int i = 0; i < 4; i++) {
@@ -786,6 +774,7 @@ static int mip_head(FIL *f, const cs_src_t *s, uint32_t div)   /* a copy's heade
     o[4] = CSP_PCM;
     o[5] = s->ch;
     o[6] = s->root;
+    o[7] = CSP_VERSION;
     for (int i = 0; i < 4; i++)
         for (int b = 0; b < 4; b++)
             o[8 + 4 * i + b] = (uint8_t)(v[i] >> (8 * b));

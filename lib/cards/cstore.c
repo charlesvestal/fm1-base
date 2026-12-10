@@ -18,7 +18,7 @@
  * change of a number's entry, slice starts or presence is told to the app (app_card_slot). Main loop only (cards.c's
  * unity build, after card.c). */
 
-#define CSE_MAGIC 0x3345434Cu                  /* "LCE3" (the slice points, a 576-byte head: "LCSE" before 2026-12-07,
+#define CSE_MAGIC 0x3445434Cu                  /* "LCE4" (the packed format of cdd.h; "LCE3" before it, the slice points, a 576-byte head: "LCSE" before 2026-12-07,
                                                  * not read, its file loaded again) */
 #define CSE_SEC 4096u
 #ifndef CSE_HEAD_MS
@@ -33,10 +33,10 @@
 #define CSE_SLICE_MS 80u                        /* a slice's start kept (cs_chunks_t) */
 #define CSE_SLICE_MIN_MS 40u                    /* ... or this, when the longer ones find no room */
 #endif
-#define CSC_MAGIC 0x3353434Cu                  /* "LCS3": a slot's slice starts (packed as DD4 since 2026-12-06, "LCS2";
+#define CSC_MAGIC 0x3453434Cu                  /* "LCS4": a slot's slice starts (cdd.h's format) (packed as DD4 since 2026-12-06, "LCS2";
                                                  * a 576-byte head since 2026-12-07: those before are not read, their
                                                  * sectors free) */
-#define CSM_MAGIC 0x334D434Cu                  /* "LCM3": a number's copies at lower rates (CS_LOWER_RATES; "LCSM"
+#define CSM_MAGIC 0x344D434Cu                  /* "LCM4" (cdd.h's format; "LCM3"): a number's copies at lower rates (CS_LOWER_RATES; "LCSM"
                                                  * before the 576-byte head, 2026-12-07) */
 #define CSM_NSEC 3u                             /* their starts' sectors (2: 29 ms of the quarter copy at 8 times
                                                  * its file's rate, shorter than a screen frame; 3: 43 ms) */
@@ -753,8 +753,11 @@ static int csc_wants(int j, csc_want_t *w, uint32_t ms)
     na = app_card_cuts(j, a, CS_NCH);            /* (the app's: where its notes start in the sample, now) */
     if (na > CS_NCH)
         na = CS_NCH;
-    for (int i = 0; i < na; i++)
-        a[i] = (a[i] < s->frames ? a[i] : s->frames - 1u) & ~31u;
+    const uint32_t al = s->fmt == CS_DD4 ? CS_UF(s->ch) : 32u;   /* (a packed file's: a unit's start, copied whole) */
+    for (int i = 0; i < na; i++) {
+        const uint32_t x = a[i] < s->frames ? a[i] : s->frames - 1u;
+        a[i] = x - x % al;
+    }
     for (int i = 0; i < na; i++) {               /* (as chunks) */
         const uint32_t f0 = a[i];
         uint32_t nf = len;
