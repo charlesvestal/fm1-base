@@ -16,8 +16,14 @@
  * for the numbers now (the start store's), and the app's own tables by name (clib_save, clib_open). Main loop only. */
 
 #define CLIB_DIR CS_SAMPLES
-#define CLIB_LIST CS_DIR "/LIST"
-#define CLIB_ORDER CS_DIR "/ORDER"
+/* two lists made the same way, picked by cl_k: 0 the samples (WAVs and packed files), 1 the instruments (.sfz files: an
+ * app's multisample engine; cls_*) */
+static const char *const CL_LIST[2] = {CS_DIR "/LIST", CS_DIR "/SFZ_LIST"};
+static const char *const CL_ORDER[2] = {CS_DIR "/ORDER", CS_DIR "/SFZ_ORDER"};
+static const char *const CL_ORDER_T[2] = {CS_DIR "/ORDER_T", CS_DIR "/SFZ_ORDER_T"};
+static uint8_t cl_k;                            /* the list the calls below work on (the cls_ wrappers set it) */
+#define CLIB_LIST (CL_LIST[cl_k])
+#define CLIB_ORDER (CL_ORDER[cl_k])
 #define CLIB_MAGIC 0x4C424C4Cu                  /* "LLBL" */
 #define CLIB_KEY 32u
 #define CLIB_KB 14u                             /* keys a block (36 bytes each: 504 of its 512) */
@@ -33,7 +39,8 @@ typedef struct { uint32_t magic, n, sig, nb; } clib_hdr_t;
 typedef char clib_blk_ok[sizeof(clib_blk_t) == 512u ? 1 : -1];
 typedef char clib_rec_ok[sizeof(clib_rec_t) == CLIB_REC && CLIB_RUN * 36u + CLIB_REC <= CS_WORK_MIN ? 1 : -1];
 
-static uint32_t clib_n;                         /* files in the list (0: none, or no card) */
+static uint32_t cl_n[2];                        /* files in each list (0: none, or no card) */
+#define clib_n (cl_n[cl_k])
 #ifdef PLAT_HOST
 static uint32_t clib_made;                      /* (the simulator's: lists made) */
 #endif
@@ -54,6 +61,14 @@ static int is_wav(const char *n, uint32_t k)    /* a sample's file: a WAV, or a 
     n += k - 4;
     return n[0] == '.' && (((n[1] | 32) == 'w' && (n[2] | 32) == 'a' && (n[3] | 32) == 'v') ||
                            ((n[1] | 32) == 'c' && (n[2] | 32) == 's' && (n[3] | 32) == 'p'));
+}
+
+static int is_sfz(const char *n, uint32_t k)    /* an instrument's file (.sfz) */
+{
+    if (k < 5)
+        return 0;
+    n += k - 4;
+    return n[0] == '.' && (n[1] | 32) == 's' && (n[2] | 32) == 'f' && (n[3] | 32) == 'z';
 }
 
 static void clib_key(clib_key_t *k, const char *path, uint32_t i)
@@ -134,7 +149,7 @@ static uint32_t walk(FIL *l, FIL *o, uint32_t *sig, uint32_t *nb)
             }
             continue;
         }
-        if (!is_wav(fi.fname, k))
+        if (!(cl_k ? is_sfz(fi.fname, k) : is_wav(fi.fname, k)))
             continue;
         if (!(n & 31u))
             app_card_scanning(n, 0);             /* (every 32 files: the app shows how far) */
@@ -230,7 +245,7 @@ int clib_scan(void)
     UINT br;
     clib_rows_done();                            /* (the list made again: the browser's cursor closed first) */
     clib_n = 0;
-    n = walk(0, 0, &sig, &nb);
+    n = walk(0, 0, &sig, &nb);   /* (the instruments' list: its own header's sig and count, its slots' places untouched) */
     if (f_open(&l, CLIB_LIST, FA_READ) == FR_OK) {
         if (f_read(&l, &h, sizeof h, &br) != FR_OK || br != sizeof h)
             h.magic = 0;
@@ -238,7 +253,8 @@ int clib_scan(void)
     }
     if (h.magic == CLIB_MAGIC && h.sig == sig && h.n == n)
         return (int)(clib_n = n);                 /* (as it was) */
-    at_forget();
+    if (!cl_k)
+        at_forget();
     cs_mkdirs();
     if (f_open(&l, CLIB_LIST, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
         return -1;
@@ -249,9 +265,9 @@ int clib_scan(void)
     }
     for (uint32_t r = CLIB_RUN_B; !bad && r < nb; r *= 2u) {   /* (each pass ORDER into ORDER_T, then back) */
         app_card_scanning(n, 1);
-        bad = merge_pass(CLIB_ORDER, CLIB_ORDER "_T", r, nb);
+        bad = merge_pass(CLIB_ORDER, CL_ORDER_T[cl_k], r, nb);
         f_unlink(CLIB_ORDER);
-        bad = bad || f_rename(CLIB_ORDER "_T", CLIB_ORDER) != FR_OK;
+        bad = bad || f_rename(CL_ORDER_T[cl_k], CLIB_ORDER) != FR_OK;
     }
     if (!bad) {
         const clib_hdr_t w = {CLIB_MAGIC, n, sig, nb};
@@ -261,7 +277,7 @@ int clib_scan(void)
     if (bad)
         return -1;
 #ifdef PLAT_HOST
-    clib_made++;
+    clib_made += !cl_k;                          /* (the samples' list's: the instruments' not counted) */
 #endif
     return (int)(clib_n = n);
 }
@@ -467,8 +483,13 @@ int clib_rows(const char *dir, uint32_t *pos, uint8_t *fold, int max)
 /* the browser's cursor: the list's two files kept open while it shows them (clib_rows_done; the list made again: closed
  * first), so a row's name is a seek and a read, not two opens (each walked CS_DIR's folders: a screen of rows held the
  * main loop ~0.3 s and the streams ran dry, 2026-12-10) */
-static kcur_t kb_cur;
-void clib_rows_done(void) { kc_close(&kb_cur); }
+static kcur_t kb_cur2[2];
+#define kb_cur (kb_cur2[cl_k])
+void clib_rows_done(void)
+{
+    kc_close(&kb_cur2[0]);
+    kc_close(&kb_cur2[1]);
+}
 int clib_row_name(const char *dir, uint32_t i, int fold, char *o, uint32_t max)
 {
     clib_rec_t *r = CLIB_R;
@@ -812,3 +833,33 @@ int clib_bring(int g, int q)
         return CLIB_E_NONE;
     return clib_take_rec(r, 0);
 }
+
+/* ---- the instruments' list (the .sfz files under CS_SAMPLES), as the samples' (cl_k 1) ---- */
+#define CLS(call) do { const uint8_t was_ = cl_k; cl_k = 1; call; cl_k = was_; } while (0)
+int cls_scan(void) { int r; CLS(r = clib_scan()); return r; }
+uint32_t cls_count(void) { return cl_n[1]; }
+int cls_get(uint32_t i, clib_rec_t *r) { int x; CLS(x = clib_get(i, r)); return x; }
+int cls_rows(const char *dir, uint32_t *pos, uint8_t *fold, int max) { int x; CLS(x = clib_rows(dir, pos, fold, max)); return x; }
+int cls_row_name(const char *dir, uint32_t i, int fold, char *o, uint32_t max)
+{
+    int x;
+    CLS(x = clib_row_name(dir, i, fold, o, max));
+    return x;
+}
+/* the list's place of the file at path (under CS_SAMPLES, "a/b.sfz"), or -1 */
+int cls_find(const char *path)
+{
+    clib_rec_t r[2];
+    int x;
+    const uint32_t n = len_of(path);
+    if (n + sizeof CLIB_DIR >= CLIB_PATH)
+        return -1;
+    memcpy(r[0].path, CLIB_DIR "/", sizeof CLIB_DIR);
+    memcpy(r[0].path + sizeof CLIB_DIR, path, n + 1u);
+    CLS(x = pos_of(r));
+    if (x < 0)
+        return -1;
+    CLS(x = clib_get((uint32_t)x, &r[1]) || !same(r[1].path, path) ? -1 : x);
+    return x;
+}
+#undef CLS

@@ -720,6 +720,7 @@ void cse_gone(void)
         put(j);
 }
 const char *cse_path(int j) { return j >= 0 && j < CS_NSLOT && cse_slot[j] ? cse_slot[j]->path : 0; }
+int cse_sectors(void) { return (int)cse_nsec; }
 int cse_free_sectors(void)
 {
     int n = 0;
@@ -985,6 +986,28 @@ static uint32_t csc_need(int j, const csc_want_t *w, int n)
     for (int i = 0; i < n; i++)
         bytes += (csc_bytes(&cse_slot[j]->src, w[i].nf) + 3u) & ~3u;
     return (CS_ENT_HEAD + bytes + CSE_SEC - 1u) / CSE_SEC;
+}
+/* the sectors the numbers set in m (all but the lean ones) want kept: each one's start as it is (2 not there yet) and
+ * its slice starts whole at CSE_SLICE_MIN_MS, the length they get when room is short (their copies at lower rates left
+ * out: the first to give way). For an app
+ * that shares the flash with lean numbers (their starts after these) */
+int cse_samples_need(const uint32_t *m)
+{
+    csc_want_t w[CS_NCH];
+    int need = 0;
+    for (int j = 0; j < CS_NSLOT - CS_NLEAN; j++) {
+        if (!(m[j >> 5] >> (j & 31) & 1u))
+            continue;
+        if (!cse_slot[j]) {
+            need += 2;
+            continue;
+        }
+        need += cse_slot[j]->nsec;
+        const int n = csc_wants(j, w, CSE_SLICE_MIN_MS);
+        if (n > 0)
+            need += (int)csc_need(j, w, n);
+    }
+    return need;
 }
 static int csc_same(int j, const csc_want_t *w, int n)
 {
@@ -1582,7 +1605,13 @@ int cse_chunks_dump(int j, int want, uint32_t *o, int max)
     if (want == 2) {                             /* (the flash's use: each slot with any, its start's, its copies' and
                                                   * its slice starts' sectors; then the free ones) */
         k = 0;
-        for (int i = 0; i < CS_NSLOT && k + 4 <= max - 1; i++) {
+        uint32_t lean = 0, nlean = 0;            /* (the lean numbers' sectors and entries, told apart at the end) */
+        for (int i = CS_NSLOT - CS_NLEAN; i < CS_NSLOT; i++)
+            if (cse_slot[i]) {
+                lean += cse_slot[i]->nsec;
+                nlean++;
+            }
+        for (int i = 0; i < CS_NSLOT - CS_NLEAN && k + 4 <= max - 2; i++) {
             const cs_ent_t *x = cse_slot[i];
             const uint32_t a = x ? x->nsec : 0u, b = csm_slot(i) ? csm_slot(i)->nsec : 0u,
                            d = csc_slot[i] ? csc_slot[i]->nsec : 0u;
@@ -1601,6 +1630,7 @@ int cse_chunks_dump(int j, int want, uint32_t *o, int max)
             }
             o[k++] = best | 0x40000000u;
         }
+        o[k++] = lean | nlean << 16 | 0x20000000u;
         o[k++] = (uint32_t)cse_free_sectors() | 0x80000000u;
         return k;
     }
