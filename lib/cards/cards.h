@@ -87,6 +87,8 @@ static int cse_load_bg(int j, const char *path);   /* ... begun, made in the bac
 static int cse_loading(int j);                  /* slot j's load still going (j -1: any) */
 static int cse_load_rc(void);                   /* the last load's answer, once it ended (0 done) */
 static void cse_clear(int j);                   /* number j emptied: its start, slice starts and copies freed */
+static int cse_make_room(const uint32_t *used);  /* (a lean start found no room) the copies and slice starts numbers
+                                                  * not in used have dropped, then the others' copies: 1 something went */
 static void cse_tick(void);                     /* every main loop pass: slice starts, packing, copies */
 static int cse_free_sectors(void);
 static int cse_sectors(void);                   /* the flash windows' sectors in all */

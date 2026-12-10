@@ -673,6 +673,31 @@ int cse_load_bg_from(int j, const char *path, uint32_t f0, int whole)
 int cse_loading(int j) { return cl.j >= 0 && (j < 0 || cl.j == j); }
 int cse_load_rc(void) { return cl.rc; }
 
+/* room for a lean number's start (its load found none): what the numbers in used don't need dropped, one kind at a
+ * time, the cheapest first: copies at lower rates of numbers not in used, their slice starts, then the copies of those
+ * in used (their high notes read the file again). 1: something went, 0: nothing to drop */
+int cse_make_room(const uint32_t *used)
+{
+    for (int pass = 0; pass < 3; pass++) {
+        int got = 0;
+        for (int j = 0; j < CS_NSLOT - CS_NLEAN; j++) {
+            const int in = used[j >> 5] >> (j & 31) & 1u;
+            if (pass < 2 && in)
+                continue;
+            if (pass != 1 && csm_slot(j)) {
+                csm_drop(j);
+                got = 1;
+            } else if (pass == 1 && csc_slot[j]) {
+                csc_drop(j);
+                got = 1;
+            }
+        }
+        if (got)
+            return 1;
+    }
+    return 0;
+}
+
 /* user slot j emptied */
 void cse_clear(int j)
 {
