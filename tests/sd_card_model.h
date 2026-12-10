@@ -19,6 +19,7 @@ static struct {
     uint32_t sectors;
     int hc, v2, absent, dma_bad, flip_next, stuck;   /* stuck: DO held low, nothing heard (a wedged card) */
     int tok_next;                       /* the next n blocks read come as an error token (0x01: a card error) */
+    int garble_next;                    /* the next n blocks' start tokens arrive garbled (0x70: the signal) */
     int wflip_next, rej12;              /* the next n written blocks arrive damaged; the next n CMD12s refused (the
                                          * stream goes on) */
     uint32_t wflips;                    /* written blocks damaged so far (their CRC16 refused on purpose) */
@@ -98,6 +99,13 @@ static void sdm_block(const uint8_t *d, int n)  /* a data block out: token, data
 
 static void sdm_read_next(void)
 {
+    if (sdm.garble_next > 0) {          /* (a start token misread on a fast clock: no block follows it here) */
+        sdm.garble_next--;
+        sdm_put(0xFF);
+        sdm_put(0x70);
+        sdm.phase = SDM_IDLE;
+        return;
+    }
     if (sdm.tok_next > 0) {
         sdm.tok_next--;
         sdm_put(0xFF);

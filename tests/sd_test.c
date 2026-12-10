@@ -212,6 +212,33 @@ int main(int argc, char **argv)
         CHECK(plat_sd_read(7, r, 1) == SD_E_CRC);          /* never right: an error, not wrong data */
     }
 
+    printf("sd: start tokens garbled now and then: a step down at the 16th in a minute; error tokens: none\n");
+    card(131072, 1, 1);
+    CHECK(plat_sd_start() == SD_E_NOFS);
+    {
+        int k, ok = 1;
+        plat_sd_info(&in);
+        const uint32_t g0 = in.why[SD_WHY_GARBLED], c0 = in.crc_errors;
+        for (k = 0; k < 20; k++) {                         /* (the card's own errors: a slower clock wouldn't help) */
+            sdm.tok_next = 1;
+            ok &= plat_sd_read(8, r, 1) == 0 && !memcmp(r, sdm.img + 8 * 512, 512);
+            ok &= plat_sd_read(9, r, 1) == 0;
+        }
+        plat_sd_info(&in);
+        CHECK(ok && in.khz == 20000 && in.why[SD_WHY_TOKEN] >= 20);
+        for (k = 0; k < 15; k++) {                         /* (garbled, never two in a row) */
+            sdm.garble_next = 1;
+            ok &= plat_sd_read(8, r, 1) == 0 && !memcmp(r, sdm.img + 8 * 512, 512);
+            ok &= plat_sd_read(9, r, 1) == 0;
+        }
+        plat_sd_info(&in);
+        CHECK(ok && in.khz == 20000 && in.why[SD_WHY_GARBLED] == g0 + 15 && in.crc_errors == c0);
+        sdm.garble_next = 1;
+        CHECK(plat_sd_read(8, r, 1) == 0 && !memcmp(r, sdm.img + 8 * 512, 512));
+        plat_sd_info(&in);
+        CHECK(in.khz == 15000);                            /* the 16th: a step down */
+    }
+
     printf("sd: the card as a USB drive\n");
     card(131072, 1, 1);
     for (uint32_t i = 0; i < 131072u * 512u; i += 4)

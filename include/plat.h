@@ -981,8 +981,10 @@ int plat_sd_read(uint32_t sector, void *buf, uint32_t n);         /* n sectors i
                                                                     * may be thousands of them */
 int plat_sd_write(uint32_t sector, const void *buf, uint32_t n);  /* n sectors from buf: 0 or SD_E_* */
 /* the kinds of a failed transfer (plat_sd_info why[]): only a damaged block (a CRC error) steps the clock down */
-enum { SD_WHY_TOKEN, SD_WHY_SILENT, SD_NWHY };   /* an error token; no block within SD_SILENT_MS (the card
-                                    * busy). The rest of the retries: a command refused, a run's end refused */
+enum { SD_WHY_TOKEN, SD_WHY_SILENT, SD_WHY_GARBLED, SD_NWHY };   /* an error token; no block within SD_SILENT_MS
+                                    * (the card busy); a start token misread (neither 0xFE nor an error token: the
+                                    * signal, as a CRC error). The rest of the retries: a command refused, a run's end
+                                    * refused */
 typedef struct {
     uint32_t sectors, khz;          /* the size; SPI1's clock for the card now (it steps down after errors) */
     uint32_t crc_errors, retries, timeouts;   /* since power-on: blocks damaged, transfers tried again, waits given up */
@@ -990,6 +992,10 @@ typedef struct {
     uint8_t token;                  /* the last error token the card sent (0: none yet) */
     uint8_t hc, dma, ver;           /* SDHC / SDXC; reads by DMA (else byte by byte); the card's spec, 1 or 2 */
     uint8_t hs;                     /* 1: the card in High Speed (CMD6), its data on the rising edge */
+    uint32_t slow_us, slow_ms;      /* the longest card session since power-on (us, to the ms), and when (plat_ms) */
+    uint32_t lend_us, lend_ms;      /* the longest the LCD waited for the card to give SPI1 back, and when */
+    uint32_t stops, stop_late, stop_bad, stop_raw;   /* CMD12s: all; answered a byte late or more; answered badly
+                                                      * (and the last four such answers) */
 } plat_sd_info_t;
 void plat_sd_info(plat_sd_info_t *i);
 /* streams, for an app that moves many blocks a few at a time from its main loop (samples played from the card, a
