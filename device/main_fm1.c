@@ -1695,6 +1695,9 @@ static void fm1_main(void)
 #if FM1B_WIFI
         wifi_poll();                                /* WiFi's tasks, once on */
 #endif
+#if FM1B_NET_SYSEX && defined APP_SYSEX
+        nx_poll();                                  /* the app's SysEx over the Wi-Fi: its port (net_sysex.c) */
+#endif
         fm1b_dbg.stage = 3;
 #ifdef APP_LOOP
         app_loop();                                 /* the app's background (a radio's tasks) */
@@ -1745,6 +1748,17 @@ static void fm1_main(void)
                        );
                 br.route = 0;
                 br_done();
+            }
+        }
+#endif
+#if FM1B_NET_SYSEX && defined APP_SYSEX
+        if (!waiting) {                             /* a network peer's frame, when no USB one waits: the app's only (the
+                                                     * platform's own readouts and the updater stay on USB) */
+            const uint8_t *p;
+            uint32_t n;
+            if (nx_take(&p, &n)) {
+                (void)app_sysex(p, n);
+                nx_done();
             }
         }
 #endif
