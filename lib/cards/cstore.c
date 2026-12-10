@@ -459,12 +459,14 @@ static struct {
     int16_t j, k;                                /* the slot (-1: none), its sectors' first */
     uint8_t nsec, erased;
     uint32_t hb, b0, at, head_n, fsize, fdate;
+    uint32_t from;                               /* (cse_load_bg_from) a lean number's start from this frame */
+    uint8_t h0u;                                 /* ... where it begins, in CS_H0_UNITs */
     int rc;                                      /* the last one's answer (cse_load_rc) */
     FIL f;
     FILINFO fi;
     const char *orig;
     char path[CS_PATH], name[CS_PATH];
-} cl = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, {0}, {0}};
+} cl = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, {0}, {0}};
 static uint32_t cse_in_ms[CS_NSLOT - CS_NLEAN];   /* plat_ms() when each slot's sample came in (cl_step; a lean
                                                    * number's not kept: it has no copies to wait for) */
 static cs_ent_t cl_h;                            /* (the header, staged: RAM for the flash write) */
@@ -500,9 +502,14 @@ static int cl_begin(int j, const char *path)
         }
         cl.fdate = (uint32_t)cl.fi.fdate << 16 | cl.fi.ftime;
     }
+    {   /* (a lean number's start from cl.from: a whole unit, at most 255 of them, inside the file) */
+        const uint32_t u = CS_H0_UNIT(&h->src), q = cs_lean(j) && cl.from < h->src.frames ? cl.from / u : 0u;
+        cl.h0u = (uint8_t)(q > 255u ? 255u : q);
+    }
+    const uint32_t h0 = (uint32_t)cl.h0u * CS_H0_UNIT(&h->src), left = h->src.frames - h0;
     uint32_t want = h->src.rate * CSE_HEAD_MS / 1000u;
-    if (want > h->src.frames)
-        want = h->src.frames;
+    if (want > left)
+        want = left;
     nmin = (CS_ENT_HEAD + cs_head_bytes(&h->src, want) + CSE_SEC - 1u) / CSE_SEC;
     nsec = (CS_ENT_HEAD + cs_head_bytes(&h->src, h->src.frames) + CSE_SEC - 1u) / CSE_SEC;
     if (cs_head_bytes(&h->src, h->src.frames) > CSE_WHOLE_KB * 1024u || cs_lean(j))
@@ -523,7 +530,9 @@ static int cl_begin(int j, const char *path)
         return CSE_E_FULL;
     }
     cl.head_n = cs_head_frames(&h->src, nsec * CSE_SEC - CS_ENT_HEAD);   /* (to the sectors' end) */
-    cl.hb = cs_head_bytes(&h->src, cl.head_n);
+    if (cl.head_n > left)
+        cl.head_n = left;
+    cl.hb = cs_head_bytes(&h->src, h0) + cs_head_bytes(&h->src, cl.head_n);
     live_set(k, (int)nsec, 1);                  /* (taken: no other entry is given them meanwhile; a restart finds no
                                                  * entry in them, and they are free again) */
     streams_off(k, (int)nsec);
@@ -531,7 +540,7 @@ static int cl_begin(int j, const char *path)
     cl.k = (int16_t)k;
     cl.nsec = (uint8_t)nsec;
     cl.erased = 0;
-    cl.b0 = 0;
+    cl.b0 = cs_head_bytes(&h->src, h0);
     cl.at = sec_off(k) + CS_ENT_HEAD;
     memcpy(cl.path, path, len_of(path) + 1u);
     return 0;
@@ -576,7 +585,7 @@ static int cl_step(uint32_t budget)
     h->slot = (uint8_t)j;
     h->nsec = cl.nsec;
     h->root = h->src.root ? h->src.root : 60u;          /* (the file's own, else middle C) */
-    h->rsv = 0;
+    h->h0u = cl.h0u;
     h->fsize = cl.fsize;
     h->fdate = cl.fdate;
     h->head_n = cl.head_n;
@@ -648,6 +657,13 @@ static int cse_load_as(int j, const char *path, int codec, int bg)
 }
 int cse_load(int j, const char *path, int codec) { return cse_load_as(j, path, codec, 0); }
 int cse_load_bg(int j, const char *path) { return cse_load_as(j, path, 0, 1); }
+int cse_load_bg_from(int j, const char *path, uint32_t f0)
+{
+    cl.from = f0;
+    const int rc = cse_load_as(j, path, 0, 1);
+    cl.from = 0;
+    return rc;
+}
 int cse_loading(int j) { return cl.j >= 0 && (j < 0 || cl.j == j); }
 int cse_load_rc(void) { return cl.rc; }
 

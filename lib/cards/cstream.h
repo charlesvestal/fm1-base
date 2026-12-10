@@ -112,7 +112,8 @@ typedef struct {
     uint32_t magic;
     uint32_t dead;                       /* 0xFFFFFFFF live, 0 dead */
     uint32_t seq;                        /* the later of two for one slot wins */
-    uint8_t slot, nsec, root, rsv;       /* its user slot, its sectors, the note that plays it at its rate */
+    uint8_t slot, nsec, root, h0u;       /* its user slot, its sectors, the note that plays it at its rate; where its
+                                          * start begins, in CS_H0_UNITs (a lean number's: cse_load_bg_from; else 0) */
     uint32_t fsize, fdate;               /* the file it was made from: its size, its date and time (FatFs's) */
     uint32_t head_n;
     cs_src_t src;
@@ -122,6 +123,9 @@ typedef struct {
 /* (the render) a voice's stream of entry e started at frame a with no start in flash for it: noted, and the slice starts
  * the notes hit are written first (cstore.c cse_tick) */
 void cse_miss(const cs_ent_t *e, uint32_t a);
+#define CS_H0_UNIT(s) ((s)->fmt == CS_DD4 ? (uint32_t)(s)->fps : 256u)
+/* the file's frame where the entry's start (cs_ent_head, head_n frames) begins */
+static inline uint32_t cs_ent_h0(const cs_ent_t *e) { return (uint32_t)e->h0u * CS_H0_UNIT(&e->src); }
 static inline const int16_t *cs_ent_head(const cs_ent_t *e) { return (const int16_t *)(const void *)((const uint8_t *)e + CS_ENT_HEAD); }
 /* a card sample's copies at half (0) and a quarter (1) of its rate in the flash cache (cstore.c; docs/card/MIPS.md):
  * each one's file on the card (src) and its start, head_n frames of ch int16 at byte off of the entry, so a note played

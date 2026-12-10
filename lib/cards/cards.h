@@ -79,6 +79,8 @@ static int cse_load(int j, const char *path, int codec);   /* the file at path i
 #define CS_BG 0                                  /* 1 (fm1.toml card_bg): loads and slice starts written while
                                                   * samples play, a step a pass */
 #endif
+static int cse_load_bg_from(int j, const char *path, uint32_t f0);   /* (a lean number) its start in flash from the
+                                                  * file's frame f0 (whole units: cs_ent_h0), not its first */
 static int cse_load_bg(int j, const char *path);   /* ... begun, made in the background (cse_tick, a step a pass):
                                                  * 0 begun, or CS_E_* / CSE_E_*. Another begun drops the one going */
 static int cse_loading(int j);                  /* slot j's load still going (j -1: any) */
