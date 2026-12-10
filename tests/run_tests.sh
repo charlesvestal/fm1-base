@@ -41,6 +41,9 @@ for hz in 10000 5000 2000 1000; do
         $OUT/input_rate_test_$hz && $CC -O2 -w -Ibsp/chip -Ibsp/boards/fm1 -DFM1_INPUT_HZ=$hz \
         -o $OUT/encoder_test_$hz tests/encoder_test.c && $OUT/encoder_test_$hz"
 done
+# the battery's slow average (device/batt_filter.h): exact on a constant reading, follows small steps (the old / 16 stopped
+# up to 15 counts away)
+run batt-filter sh -c "$CC -std=c11 -O2 -Wall -Wextra -Werror -Idevice -o $OUT/batt_filter_test tests/batt_filter_test.c && $OUT/batt_filter_test"
 run trs sh -c "$CC -O2 -w -Ibsp/chip -Ibsp/boards/fm1 -Idevice -o $OUT/trs_test tests/trs_test.c && $OUT/trs_test"
 # USB audio around a render block (device/uac_mix.h) on felucca-bsp's usb.c: the recording without the computer's audio,
 # the computer's at plat_usb_play_gain and MASTER, muted still read; and without usb_audio_out
