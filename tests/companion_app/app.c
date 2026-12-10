@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Henri David */
 /* The companion test app: see app.h */
-static uint32_t cp_own, cp_commits, cp_changed;
+static uint32_t cp_own, cp_commits, cp_changed, cp_param_calls;
 static uint8_t playing;
 static int32_t tempo = 120;
 
@@ -32,6 +32,14 @@ int app_sysex(const uint8_t *p, uint32_t n)
         tempo = 40 + p[4];                            /* (as the panel would: the computer is told, if it watches) */
     if (p[3] == 2u || p[3] == 3u)
         playing = p[3] == 2u;
+    if (p[3] == 7u)
+        cp_param_calls = 0;                          /* (app_param's calls counted from here: expect param_calls) */
+#ifdef CPTEST_HOOKS
+    if (p[3] == 5u && n >= 5u)
+        app_param_set(2u, p[4]);                     /* (WAVE as the panel would: another engine) */
+    if (p[3] == 6u && n >= 6u)
+        app_param_set(p[4], p[5]);                   /* (a parameter as the panel would) */
+#endif
     return 1;
 }
 
@@ -91,6 +99,37 @@ static const char *const WAVES[] = {"SAW", "SQR", "TRI", "SIN"};
 static char mode_name[40][8];
 static const char *mode_label[40];
 static int32_t pv[6] = {120, 0, 0, 100, 37, 0};
+#ifdef CPTEST_HOOKS
+/* the hooks' variant: X06 .. X39 (ids 106 .. 139) after the six, and WAVE picks an engine: another one gives CUTOFF and
+ * them other values, a new epoch (APP_PARAM_EPOCH 3) */
+#define NPARAMS 40u
+static int32_t xv[NPARAMS];
+static char x_name[NPARAMS][4];
+static uint32_t epoch;
+static void engine(int32_t wave)
+{
+    uint32_t k;
+    pv[3] = 50 + wave * 10;
+    for (k = 6u; k < NPARAMS; k++)
+        xv[k] = wave * 20 + (int32_t)(k % 20u);
+    epoch++;
+}
+uint32_t app_param_epoch(void) { return epoch; }
+uint32_t app_param_count(void) { return NPARAMS; }
+int app_param_find(uint32_t id)
+{
+    static const uint16_t ID[6] = {10, 11, 20, 21, 30, 40};
+    uint32_t i;
+    if (id >= 106u && id < 100u + NPARAMS)
+        return (int)(id - 100u);
+    for (i = 0; i < 6u; i++)
+        if (ID[i] == id)
+            return (int)i;
+    return -1;
+}
+#else
+#define NPARAMS 6u
+#endif
 static const plat_param_t PARAMS[6] = {
     {10, PLAT_PT_NUMBER, 0, 0, 40, 240, 120, "TEMPO", "BPM", 0},
     {11, PLAT_PT_NUMBER, 0, 0, 0, 100, 0, "SWING", "%", 0},
@@ -102,7 +141,8 @@ static const plat_param_t PARAMS[6] = {
 int app_param(uint32_t i, plat_param_t *p)
 {
     uint32_t k;
-    if (i >= 6u)
+    cp_param_calls++;
+    if (i >= NPARAMS)
         return -1;
     if (!mode_label[0])                              /* (40 labels: a page asks for them in parts) */
         for (k = 0; k < 40u; k++) {
@@ -110,6 +150,13 @@ int app_param(uint32_t i, plat_param_t *p)
             mode_name[k][4] = ' ', mode_name[k][5] = (char)('0' + k / 10u), mode_name[k][6] = (char)('0' + k % 10u);
             mode_label[k] = mode_name[k];
         }
+#ifdef CPTEST_HOOKS
+    if (i >= 6u) {
+        x_name[i][0] = 'X', x_name[i][1] = (char)('0' + i / 10u), x_name[i][2] = (char)('0' + i % 10u);
+        *p = (plat_param_t){100u + i, PLAT_PT_NUMBER, 1, 0, 0, 127, 0, x_name[i], 0, 0};
+        return 0;
+    }
+#endif
     *p = PARAMS[i];
     return 0;
 }
@@ -118,9 +165,22 @@ const char *app_param_group(uint32_t g)
     static const char *const G[] = {"GLOBAL", "SOUND", "INFO"};
     return g < 3u ? G[g] : 0;
 }
-int32_t app_param_get(uint32_t i) { return i == 0 ? tempo : i < 6u ? pv[i] : 0; }
+int32_t app_param_get(uint32_t i)
+{
+#ifdef CPTEST_HOOKS
+    if (i >= 6u && i < NPARAMS)
+        return xv[i];
+#endif
+    return i == 0 ? tempo : i < 6u ? pv[i] : 0;
+}
 int32_t app_param_set(uint32_t i, int32_t v)
 {
+#ifdef CPTEST_HOOKS
+    if (i == 2u && v != pv[2])
+        engine(v);
+    if (i >= 6u && i < NPARAMS)
+        xv[i] = v;
+#endif
     if (i == 0)
         tempo = v;
     else if (i == 3u)
@@ -139,6 +199,8 @@ int app_expect(const char *what, int *got)
         *got = (int)cp_commits;
     else if (!strcmp(what, "changed"))
         *got = (int)cp_changed;
+    else if (!strcmp(what, "param_calls"))
+        *got = (int)cp_param_calls;
     else
         return 0;
     return 1;

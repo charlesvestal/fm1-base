@@ -22,6 +22,10 @@ INST = C.INST
 
 APP = ROOT / "tests" / "companion_app"
 HOST = APP / "build" / "host" / "cptest_host"
+HOOKS_APP = ROOT / "tests" / "companion_hooks_app"   # (the same app with the parameters' optional hooks)
+HOOKS_HOST = HOOKS_APP / "build" / "host" / "cphooks_host"
+NOCOUNT_APP = ROOT / "tests" / "companion_nocount_app"   # (and with the epoch alone: no count, no find)
+NOCOUNT_HOST = NOCOUNT_APP / "build" / "host" / "cpnocount_host"
 fails = 0
 
 
@@ -302,6 +306,107 @@ def test_params(out):
     link.close()
 
 
+def app_cmd(link, *b):
+    """the app's own SysEx cmd b[0] with its bytes (tests/companion_hooks_app: 5 v WAVE, 6 i v parameter i)"""
+    link.send(bytes([0xF0, 0x7D, 0x43, 0x50, *b, 0xF7]))
+
+
+def test_param_epoch(out):
+    """APP_PARAM_EPOCH (tests/companion_hooks_app): WAVE picks an engine, which gives the parameters from CUTOFF on
+    other values (a new epoch). Watched, what changed the table comes as any change and none of the new table's values
+    does; a set from the computer that changed it sends nothing back; and the watch goes on after it"""
+    link, c = serve(out, HOOKS_HOST)
+    ps = c.params()
+    check("hooks app: 40 parameters, X06 .. X39 after the six", [p["id"] for p in ps][5:] == [40, *range(106, 140)],
+          [p["id"] for p in ps])
+    check("watch on", c.watch(True))
+    app_cmd(link, 5, 2)                               # (WAVE 2 from the panel: another engine)
+    link.run(200)
+    notes = c.poll()
+    check("WAVE from the panel: told, and none of the new engine's values", notes == [(20, 2)], notes)
+    check("the new engine's values, as get gives them", c.get([21, 106, 139]) == {21: 70, 106: 46, 139: 59})
+    check("set WAVE from the computer: another engine", c.set(20, 1) == 1 and c.get([21]) == {21: 60})
+    link.run(200)
+    notes = c.poll()
+    check("the computer's own set: nothing comes back, none of the new engine's either", notes == [], notes)
+    app_cmd(link, 6, 39, 5)                           # (X39 from the panel: the table's last)
+    app_cmd(link, 6, 3, 90)                           # (CUTOFF, the epoch's first)
+    link.run(200)
+    notes = c.poll()
+    check("after a new epoch the watch goes on: the panel's changes come", sorted(notes) == [(21, 90), (139, 5)],
+          notes)
+    link.close()
+
+
+def param_calls(link, c, ask):
+    """ask(c), -> what it answered and the line the simulator gives for app_param's calls meanwhile (the test app's
+    count, from SysEx cmd 7: expect param_calls)"""
+    app_cmd(link, 7)
+    link.run(5)
+    got = ask(c)
+    return got, link.cmd("expect param_calls 0")[-1]
+
+
+def test_param_find(out):
+    """APP_PARAM_COUNT and APP_PARAM_FIND (tests/companion_hooks_app): info, get and set answer as without them, and
+    a get or the count asks app_param nothing; without them (tests/companion_app) a get walks the table"""
+    link, c = serve(out)
+    got, calls = param_calls(link, c, lambda c: c.get([40, 10]))
+    check("without the hooks: a get walks the table (app_param asked)", got == {40: 0, 10: 120} and
+          calls.startswith("FAIL"), calls)
+    link.close()
+    link, c = serve(out, HOOKS_HOST)
+    h, calls = param_calls(link, c, lambda c: c.hello())
+    check("the count (app_param_count): 40, app_param asked nothing", h["params"] == 40 and calls.startswith("  ok"),
+          (h["params"], calls))
+    ps = c.params()
+    check("info: the descriptions as without the hooks", [(p["index"], p["id"], p["name"]) for p in ps][4:7] ==
+          [(4, 30, "LOAD"), (5, 40, "MODE"), (6, 106, "X06")] and ps[2]["labels"] == ["SAW", "SQR", "TRI", "SIN"],
+          ps[4:7])
+    ids = [10, 11, 20, 21, 30, 40, *range(106, 132)]
+    got, calls = param_calls(link, c, lambda c: c.get(ids))
+    check("a get of 32 ids (app_param_find): all of them, app_param asked nothing",
+          len(got) == 32 and got[10] == 120 and got[21] == 100 and calls.startswith("  ok"), (len(got), calls))
+    st, b = c.param_op(C.PQ_GET, struct.pack("<HHH", 10, 99, 107))
+    check("get with an id the app has not: the others, status 2", st == 2 and b[0] == 2, (st, b))
+    check("set as without the hooks: clamped, taken the app's way", c.set(10, 999) == 240 and c.set(21, 77) == 76)
+    try:
+        c.set(99, 1)
+        got = None
+    except C.CompanionError as e:
+        got = e.code
+    check("set of an id the app has not: refused", got == "nofile", got)
+    link.close()
+
+
+def test_watch_slices(out):
+    """the watch on a table longer than a pass's 32 (40 parameters). With the count (tests/companion_hooks_app) a look
+    with nothing changed asks app_param nothing (the values first); without it (tests/companion_nocount_app) each
+    parameter is described once a look, as before slices, the table never walked again a pass. More changes than a pass
+    and a frame all come, once each, either way"""
+    for host, what in ((HOOKS_HOST, "with the count"), (NOCOUNT_HOST, "without the count")):
+        link, c = serve(out, host)
+        check(f"{what}: watch on", c.watch(True))
+        link.run(100)
+        if host == HOOKS_HOST:
+            _, calls = param_calls(link, c, lambda c: link.run(500))
+            check(f"{what}: watched, nothing changed, ten looks ask app_param nothing", calls.startswith("  ok"),
+                  calls)
+        else:                                         # (41 a look: 40 and the end; walking the table each pass, 82)
+            app_cmd(link, 7)
+            link.run(500)
+            calls = link.cmd("expect param_calls <500")[-1]
+            check(f"{what}: watched, nothing changed, ten looks: 41 app_param a look at most", calls.startswith("  ok"),
+                  calls)
+        for k in range(6, 40):                        # (34 changes from the panel: past 32 and past 16)
+            app_cmd(link, 6, k, 100 + k % 20)
+        link.run(300)
+        notes = c.poll()
+        check(f"{what}: 34 changes, all of them, once each",
+              sorted(notes) == [(100 + k, 100 + k % 20) for k in range(6, 40)], notes)
+        link.close()
+
+
 def test_watch_script(out):
     """a watch as the device's ring sees it (a script: "usb stall", "usb unplug" / "plug"): changes held once the ring
     is full while the computer does not read, the last value sent once it does (never waiting), a new connection ends
@@ -352,12 +457,21 @@ def main():
     if r.returncode:
         print(r.stdout[-2000:], r.stderr[-2000:])
         return 1
+    for app in (HOOKS_APP, NOCOUNT_APP):
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "build.py"), str(app), "--host"], capture_output=True,
+                           text=True)
+        if r.returncode:
+            print(r.stdout[-2000:], r.stderr[-2000:])
+            return 1
     test_hello(out)
     test_files(out)
     test_store_files(out)
     test_file_read_busy(out)
     test_tool(out)
     test_params(out)
+    test_param_epoch(out)
+    test_param_find(out)
+    test_watch_slices(out)
     test_watch_script(out)
     test_script(out)
     print("companion: " + ("all ok" if not fails else f"{fails} FAILED"))
