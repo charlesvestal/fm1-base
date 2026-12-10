@@ -547,7 +547,7 @@ static int plan(cs_stream_t *st, uint32_t kmax, uint32_t *lba, cs_plan_t *pl, in
             q++;                         /* (the oldest tile the voice still needs) */
         const uint32_t freet = cap - (wq - q);
         const uint32_t f = cs_file_frame(st, hi);
-        const uint32_t seg = (st->le != CS_NO_LOOP ? st->le : st->end) - f;
+        const uint32_t seg = cs_seg_end(st, hi) - f;
         const uint32_t skip = f % s->fps, all = (skip + seg + s->fps - 1u) / s->fps;
         uint32_t k = all < freet ? all : freet;
         /* half the ring at a time (a read's cost is mostly its command: 5 sectors a read kept six slices short on the
@@ -575,7 +575,7 @@ static int plan(cs_stream_t *st, uint32_t kmax, uint32_t *lba, cs_plan_t *pl, in
     if (hi >= end || rd + cap <= hi || !cap)
         return 0;
     const uint32_t f = cs_file_frame(st, hi);
-    const uint32_t seg = (st->le != CS_NO_LOOP ? st->le : st->end) - f;   /* frames to the file's segment end */
+    const uint32_t seg = cs_seg_end(st, hi) - f;   /* frames to the file's segment end */
     const uint32_t space = rd + cap - hi;
     const uint32_t want = space < seg ? space : seg;
     const uint32_t nb = s->data + f * s->bpf + st->p_nc;                  /* the next byte to read */

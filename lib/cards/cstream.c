@@ -28,6 +28,7 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
     st->end = end;
     st->ls = ls;
     st->le = le;
+    st->lx = 0;
     st->ch = src->ch;
     if (at > cs_way_end(st))
         at = cs_way_end(st);
@@ -496,8 +497,8 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
         uint32_t t = f - (*j & 31u) + 32u;       /* (its block's end, as file frames) */
         if (t > he)
             t = he;
-        if (st->le != CS_NO_LOOP && t > st->le)
-            t = st->le;
+        if (t > cs_seg_end(st, L))               /* (the loop's end; left: the file's) */
+            t = cs_seg_end(st, L);
         *lo = *j;
         *top = *j + (t - f);
         return (const uint8_t *)(const void *)st->head + hf / fps * 512u;
@@ -829,4 +830,15 @@ int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, floa
     *pos = p;
     *fr = f;
     return k;
+}
+
+void cs_loop_exit(cs_stream_t *st, uint32_t at)
+{
+    const uint32_t le = st->le, len = le - st->ls, cap = st->cap;
+    if (le == CS_NO_LOOP || st->lx || !len || st->end <= le)
+        return;
+    const uint32_t hi = st->hi, ring = st->src && st->src->fmt == CS_DD4 ? cap * st->src->fps : cap;
+    uint32_t from = (hi > at ? hi : at) + ring;  /* (past what the pump may be reading now) */
+    const uint32_t k = from <= le ? 0u : (from - le + len - 1u) / len;
+    st->lx = le + k * len;                       /* (a pass's start: the frame before it the loop's last) */
 }

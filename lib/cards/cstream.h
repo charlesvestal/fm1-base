@@ -64,6 +64,8 @@ typedef struct {
     uint32_t h0, head_n;
     uint32_t end;                        /* the way's end (no loop) */
     uint32_t ls, le;                     /* the loop it goes round (le CS_NO_LOOP: none) */
+    volatile uint32_t lx;                /* (cs_loop_exit) the way's frame where the loop is left: from there the file
+                                          * from le on, to end (0: round for ever) */
     uint8_t ch;
     uint8_t rdv;                         /* 1: the voice moves rd itself (tulle: its grains' earliest frame), cs_win doesn't */
     uint8_t hpk;                         /* 1: the head packed (cs_pk_bytes: DD4 blocks from h0 on): a slice start kept
@@ -227,10 +229,26 @@ static inline uint32_t cs_file_frame(const cs_stream_t *st, uint32_t L)
 {
     if (st->le == CS_NO_LOOP || L < st->le)
         return L;
+    const uint32_t lx = st->lx;
+    if (lx && L >= lx)                           /* (the loop left: the file after it) */
+        return st->le + (L - lx);
     return st->ls + (L - st->ls) % (st->le - st->ls);
 }
+/* the file's frame its segment from way frame L ends at: the loop's end, or the file's (the loop left, or none) */
+static inline uint32_t cs_seg_end(const cs_stream_t *st, uint32_t L)
+{
+    return st->le == CS_NO_LOOP || (st->lx && L >= st->lx) ? st->end : st->le;
+}
 /* the way's end (UINT32_MAX: it loops for ever) */
-static inline uint32_t cs_way_end(const cs_stream_t *st) { return st->le == CS_NO_LOOP ? st->end : 0xFFFFFFFFu; }
+static inline uint32_t cs_way_end(const cs_stream_t *st)
+{
+    const uint32_t lx = st->lx;
+    return st->le == CS_NO_LOOP ? st->end : lx ? lx + (st->end - st->le) : 0xFFFFFFFFu;
+}
+/* (the audio render) the loop left at the end of a pass (a sustain loop, the key let go): the first pass that starts
+ * past what the ring holds and what the pump may be reading into it (a ring's worth past hi), so nothing read changes;
+ * from there the file plays on from the loop's end to its end */
+void cs_loop_exit(cs_stream_t *st, uint32_t at);
 
 /* (the audio render) the stream plays src from the file's frame `at`, to `end` (clipped to the file), or round
  * [ls, le) when le > ls (CS_NO_LOOP: no loop); head: the file's frames h0 .. h0 + head_n - 1 kept in flash (its start,
