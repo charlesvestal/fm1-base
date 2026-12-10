@@ -35,8 +35,9 @@ static uint32_t irq_masked = 1, irq_attached;
 static void fm1_irq_attach(uint32_t n, void (*h)(void), uint32_t prio) { (void)n, (void)h, (void)prio; irq_attached++; }
 static void fm1_irq_mask(uint32_t n) { (void)n; irq_masked = 1; }
 static void fm1_irq_unmask(uint32_t n) { (void)n; irq_masked = 0; }
-static uint32_t irq_save(void) { return 0; }
-static void irq_restore(uint32_t f) { (void)f; }
+static uint32_t fm1_icfg(void) { return 0; }
+static void fm1_icfg_set(uint32_t f) { (void)f; }
+static void fm1_irq_off(void) {}
 void isr_spi1(void) {}
 static void irq_run(void);
 #define SD_AHEAD_WAIT() irq_run()
@@ -142,7 +143,8 @@ static void reads(void)
     }
     printf("  4 blocks: %u answers busy, the longest %u bytes (500 us = 32 here)\n", busy, worst);
 #if FM1B_SD_AHEAD
-    CHECK(busy >= 4 * 8);                                   /* (the blocks' DMA is the interrupt's, not the call's) */
+    CHECK(busy >= 4u * (300u / SDA_HUNT));                  /* (the blocks' DMA is the interrupt's, not the call's: a
+                                                             * call returns after a hunt of SDA_HUNT bytes at least) */
 #else
     CHECK(busy >= 4 * 8 && worst <= 33);
 #endif

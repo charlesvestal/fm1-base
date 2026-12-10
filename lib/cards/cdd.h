@@ -122,7 +122,7 @@ static inline void cdd_sector_block(const uint8_t *sec, uint32_t j, int ch, int1
     const uint32_t b = cdd_unit_blk(j, ch), uk = CS_UK(ch);
     for (int c = 0; c < ch; c++) {
         const uint8_t *u = sec + cdd_unit_off(j, ch, c);
-        int h[3];
+        int h[3] = {0, 0, 0};
         if (b && prev) {
             h[0] = prev[31 * 2 + c];
             h[1] = prev[30 * 2 + c];
