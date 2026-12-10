@@ -201,6 +201,8 @@ run store-place "$PY" tests/store_place_test.py
 # chip's ID (no digest: the serial of the firmwares out there, byte for byte; two digests: two serials)
 run usb-serial "$PY" tests/usb_serial_test.py
 run usb-serial-c sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Idevice -o $OUT/usb_serial_test tests/usb_serial_test.c && $OUT/usb_serial_test"
+# fm1.toml os (tools/build.py os_files, o2_level): which o2 units the firmware compiles at -Os; none: as before
+run os-units "$PY" tests/os_units_test.py
 # the check on an app's RAM code (tools/ramcode.py, plat.h PLAT_RAM_CODE): RAM -> RAM passes, into XIP fails
 run ramcode "$PY" tests/ramcode_test.py
 # the web installer's m-bootloader step (web/fm1ota.js installBoot) against a simulated FM-1, and finding the FM-1 by

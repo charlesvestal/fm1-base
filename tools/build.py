@@ -35,6 +35,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              its own directory on the include path
   unity_opt = "z"            the unity build (the platform, the app but its o2 units) at -Oz instead of -Os: smaller,
                              a little slower (what runs in the audio interrupt outside the o2 units, too)
+  os = ["ui/*.c"]            of the o2 units, those the firmware compiles at -Os instead (globs too; each must name
+                             some o2 unit): code off the audio path, smaller in flash. The host and browser builds
+                             keep them at -O2
   o2_cflags = ["-DX=1"]      more flags for those; o2_include = ["lib/prefix.h"]: a header included first in each
   include = ["dsp/lib"]      more include directories, relative to APP_DIR
   device_include = ["inc"]   include directories for the firmware only (headers the toolchain lacks)
@@ -1497,6 +1500,7 @@ def build_app():
         flags += ["-DFM1_CPU1=1", f"-DFM1_CPU1_FALLBACK={int(bool(CONF.get('cpu2_fallback')))}"]
         flags += cpu2_stack_flags()
     o2 = [f if f != "-Os" else "-O2" for f in flags]
+    os_units = os_files()                         # those o2 units at -Os (fm1.toml os)
     unity_opt = CONF.get("unity_opt", "s")        # the unity build's level: -Os, or -Oz (the o2 units stay -O2)
     if unity_opt not in ("s", "z"):
         raise SystemExit(f"fm1.toml: unity_opt is \"s\" or \"z\", not {unity_opt!r}")
@@ -1522,7 +1526,8 @@ def build_app():
     o2_units = []
     for f in o2_files():
         o = OUT / "o2" / (unit_name(f) + ".o")
-        units.append(("cc", *o2, *o2_more, *inc(f.parent), *ir_out, f, "-o", o.with_suffix(".ll") if ir else o))
+        units.append(("cc", *o2_level(o2, f, os_units), *o2_more, *inc(f.parent), *ir_out, f, "-o",
+                      o.with_suffix(".ll") if ir else o))
         objs.append(o)
         o2_units.append((f, o))
     jieli = (BLE and not OWN) or WIFI             # JieLi's libraries linked (the shim, LTO)
@@ -1544,8 +1549,8 @@ def build_app():
             ir_pass(o.with_suffix(".ll"), o.with_suffix(".pass.ll"), os.path.relpath(f, APP))
         opt = [f for f in flags if not f.startswith(("-I", "-D", "-W"))]
         cg = [("cc", *opt, "-c", OUT / "unity.pass.ll", "-o", OUT / "unity.o"),
-              *[("cc", *[f if f not in ("-Os", "-Oz") else "-O2" for f in opt], "-c", o.with_suffix(".pass.ll"), "-o", o)
-                for _, o in o2_units]]
+              *[("cc", *o2_level(opt, f, os_units), "-c", o.with_suffix(".pass.ll"), "-o", o)
+                for f, o in o2_units]]
         if os.environ.get("FM1B_OPT_IR") == "1" or CONF.get("stack_check"):   # each unit's IR as its code is made from it (the optimiser's
             # output, the backend's input: tools/stack_depth.py resolves the indirect calls on it)
             cg += [(*c[:-4], "-S", "-emit-llvm", c[-3], "-o", Path(str(c[-1])).with_suffix(".opt.ll")) for c in cg]
@@ -1951,6 +1956,23 @@ def unit_name(f):
     """an o2 unit's object name: its path under the app (fm1-base's own: base_ and its path under fm1-base)"""
     return "_".join(f.relative_to(APP).with_suffix("").parts) if APP in f.parents else \
         "base_" + "_".join(f.relative_to(SRC).with_suffix("").parts)
+
+
+def os_files():
+    """the o2 units fm1.toml's os puts at -Os, their globs expanded; a glob naming no o2 unit stops the build"""
+    o2s = set(o2_files())
+    picked = set()
+    for u in CONF.get("os", []):
+        fs = set(sorted(APP.glob(u)) if any(ch in u for ch in "*?[") else [APP / u]) & o2s
+        if not fs:
+            raise SystemExit(f"fm1.toml: os = {u!r} names no o2 unit (os picks, of the o2 units, those at -Os)")
+        picked |= fs
+    return picked
+
+
+def o2_level(flags, f, os_units):
+    """an o2 unit's flags for the firmware: its optimisation level -Os if fm1.toml os picks it, else -O2"""
+    return [a if a not in ("-O2", "-Os", "-Oz") else "-Os" if f in os_units else "-O2" for a in flags]
 
 
 def o2_objects(cc, base_flags, out):
