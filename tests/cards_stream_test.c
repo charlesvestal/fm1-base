@@ -10,9 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846        /* (not in glibc's math.h with -std=c99) */
+#endif
 #include "fatfs/ff.h"
 #include "fatfs/diskio.h"
 #include "cards/card.h"
+extern volatile uint32_t cs_held_frames;      /* (cstream.c: frames a voice held while it waited) */
 
 /* ---- the card: a volume in memory, and the time ---- */
 #define SECTORS (131072u)                      /* 64 MiB: FAT32 with 512-byte clusters */
@@ -432,9 +436,10 @@ static void pack_check(const char *name, int fmt, int ch, uint32_t n, uint32_t l
 static void pk_start_check(int ch, int dd4)
 {
     static int16_t ref[200000];
-    static uint32_t pk[8192], work[512];
+    static uint32_t pk[8192], work[640];   /* (cs_pack's work: 2560 bytes) */
     uint8_t sec[512];
-    const uint32_t n = 88200, a = 19968, nf = 2205;   /* (50 ms: two sectors and a cut one, stereo; mono one and a cut) */
+    const uint32_t n = 88200, nf = 2205;       /* (50 ms: two sectors and a cut one, stereo; mono one and a cut) */
+    const uint32_t a = 19968u / CS_UF(ch) * CS_UF(ch);   /* (a unit's start: a packed file's units are copied whole) */
     uint32_t sz;
     FIL f;
     char name[16];
@@ -506,7 +511,7 @@ static void pk_start_check(int ch, int dd4)
  * read one by one */
 static void share_check(void)
 {
-    static int16_t ref[200000];
+    static int16_t ref[240000];
     uint32_t sz;
     const uint32_t n = 120000;
     uint8_t *w = make_wav(CS_S16, 2, 44100, n, 0, 0, 0, ref, &sz, 0);
@@ -683,7 +688,7 @@ static void checks(void)
             CHECK(n >= 3000 && n < s->frames && (!dd4 || n % s->fps == 0));
             for (uint32_t w0 = 0; w0 < s->frames + 64u; w0 += 32u) {
                 int16_t o[33];
-                cs_head_win(s, heads[0], n, w0, o);
+                cs_head_win(s, heads[0], n, w0, o, 0);
                 for (uint32_t k = 0; k < 33u; k++) {
                     const uint32_t i = w0 + k;
                     const int e = i >= n ? 0 : ch == 2 ? (dec[i * 2] + dec[i * 2 + 1]) >> 1 : dec[i];
@@ -721,7 +726,7 @@ static void checks(void)
         for (int u = 0; u < 4; u++) {
             const int dd4 = u & 1, kept = u < 2;
             const char *path = dd4 ? "SL.CSP" : "SL.WAV";
-            uint32_t sz, bad = 0, checked = 0;
+            uint32_t sz, bad = 0, zero = 0, checked = 0;
             uint8_t *w = make_wav(CS_S16, 2, 44100, 40000, 0, 0, 0, ref, &sz, 0);
             CHECK(write_file("SL.WAV", w, sz) == 0);
             free(w);
@@ -755,12 +760,15 @@ static void checks(void)
                 if (kept || w0 > a + 2048u)
                     cs_pump(ps, 1, CS_BOUNCE);   /* (no copy kept: the first frames read late) */
                 cs_win(&v->st, w0, o);
-                for (uint32_t k = 0; k < 32u; k++, checked++)
-                    bad += o[k] != (int16_t)((dec[(w0 + k) * 2] + dec[(w0 + k) * 2 + 1]) >> 1);
+                for (uint32_t k = 0; k < 32u; k++, checked++) {
+                    const int16_t e = (int16_t)((dec[(w0 + k) * 2] + dec[(w0 + k) * 2 + 1]) >> 1);
+                    bad += o[k] != e;
+                    zero += !o[k] && !e;         /* (a missing frame, given as 0, may be the file's own 0) */
+                }
             }
             printf("  slice from %u %s, %s: %u frames, %u wrong, %u dry\n", a, dd4 ? "dd4" : "16-bit",
                    kept ? "its start kept" : "nothing kept", checked, bad, v->st.dry);
-            CHECK(kept ? bad == 0 && v->st.dry == 0 : v->st.dry > 0 && bad >= v->st.dry);
+            CHECK(kept ? bad == 0 && v->st.dry == 0 : v->st.dry > 0 && bad + zero >= v->st.dry);
             CHECK(checked > 18000);
         }
     }
@@ -823,13 +831,16 @@ static void checks(void)
         u->next_ms = 101;
         u->at = 30000;                         /* (past the head: the card's from the first frame) */
         read_fail_at = 40;
+        const uint32_t held0 = cs_held_frames;
         main_loop(CS_BOUNCE, 500, 3, 0, 0);
+        const uint32_t held = cs_held_frames - held0;
         v->dry_all += v->st.dry;
         u->dry_all += u->st.dry;
         CHECK(v->wrong == 0 && u->wrong == 0 && v->checked > 100000);
-        CHECK(v->silent <= v->dry_all && u->silent <= u->dry_all);
-        printf("  retriggers: %u + %u frames checked, wrong %u + %u, dry %u + %u (the second starts past its head)\n",
-               v->checked, u->checked, v->wrong, u->wrong, v->dry_all, u->dry_all);
+        CHECK(v->silent + u->silent <= v->dry_all + u->dry_all + held);   /* (a voice waiting at its start holds 0) */
+        printf("  retriggers: %u + %u frames checked, wrong %u + %u, dry %u + %u, silent %u + %u, %u held "
+               "(the second starts past its head)\n",
+               v->checked, u->checked, v->wrong, u->wrong, v->dry_all, u->dry_all, v->silent, u->silent, held);
         free(w);
     }
 }
@@ -912,7 +923,7 @@ static void timing(int sweep)
             {750000u, 300u, 2, 32, 100, 6000u, 16, 60000u, 2000},
         };
         for (unsigned i = 0; i < sizeof ok / sizeof ok[0]; i++) {
-            double busy, fps;
+            double busy = 0, fps = 0;
             const double d = simulate(&ok[i], &busy, &fps);
             printf("  %u KB/s, %d voices, ring %u KB, head %u ms: %.0f dry per million, card busy %.0f %%, screen %.0f fps\n",
                    ok[i].bps / 1000u, ok[i].voices, ok[i].ring_kb, ok[i].head_ms, d, 100.0 * busy, fps);
