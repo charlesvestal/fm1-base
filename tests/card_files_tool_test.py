@@ -3,7 +3,8 @@
 # Copyright (C) 2026 Charles Vestal
 """tools/fm1_files.py against the simulator's device/files.c (examples/sd built with FM1B_CARD_FILES=1, --serve, on a
 card image): folders made, a file written and read back, written again over itself, a folder listed through its pages,
-sync (only what is missing or changed), a request answered lost (sent again: written once), a file and a folder deleted.
+sync (only what is missing or changed), a request answered lost (sent again: written once), a rename sent twice
+(the file kept), a file and a folder deleted.
     python3 tests/card_files_tool_test.py SIM CARD.img"""
 import os
 import subprocess
@@ -80,6 +81,12 @@ def main(sim, img):
     link.drop = 1                                 # (the next answer lost: the write sent again)
     card.write("/FM1/TOOL/A/two.bin", data[:1200])
     check(card.read("/FM1/TOOL/A/two.bin") == data[:1200], "an answer lost: written once")
+    card.write("/FM1/TOOL/A/three.bin.part", data[:900])     # (a rename sent again, the first one's answer late:
+    ren = F.z("/FM1/TOOL/A/three.bin.part") + F.z("/FM1/TOOL/A/three.bin")   # the file it made stays)
+    check(card.ask(F.RENAME, ren)[0] == F.OK and card.ask(F.RENAME, ren)[0] == F.OK
+          and card.read("/FM1/TOOL/A/three.bin") == data[:900], "a rename sent twice: the file kept")
+    card.delete("/FM1/TOOL/A/three.bin")
+    check(card.ask(F.RENAME, ren)[0] == F.E_NONE, "a rename of a missing file, nothing there: E_NONE")
     check(card.stat("/FM1/TOOL/A/none.bin") is None, "stat of a missing file: None")
     try:
         card.read("/FM1/TOOL/A/none.bin")

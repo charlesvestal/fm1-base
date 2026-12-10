@@ -38,8 +38,8 @@ typedef struct {
     uint32_t k, len;                       /* head bytes; the tail DMA's length */
     uint32_t tag;                          /* its run's (sd_ahead_begin, sd_ahead_chain) */
 } sda_slot_t;
-static sda_slot_t sda_slot[SD_AHEAD_N] __attribute__((section(".pool")));
-static uint8_t sda_hunt[SDA_HUNT] __attribute__((aligned(4))) __attribute__((section(".pool")));
+static sda_slot_t sda_slot[SD_AHEAD_N] PLAT_POOL;
+static uint8_t sda_hunt[SDA_HUNT] __attribute__((aligned(4))) PLAT_POOL;
 
 static struct {
     volatile uint8_t state;
@@ -70,7 +70,7 @@ static struct {
 #define SDX_Q 3u                           /* runs chained at most: the card goes ring to ring by itself while the main
                                             * loop is held up. One only, the card sat idle 57 % of the time beside heavy
                                             * synths, each hop waiting for the main loop to see the last (2026-12-08) */
-static struct { uint8_t f[6], tag; uint32_t n; } sdx_q[SDX_Q] __attribute__((section(".pool")));   /* (its CMD18, tag, blocks) */
+static struct { uint8_t f[6], tag; uint32_t n; } sdx_q[SDX_Q] PLAT_POOL;   /* (its CMD18, tag, blocks) */
 static void (*sdx_pump)(void);             /* a block landed: its owner takes it here, in the interrupt (rec_card.c) */
 void isr_spi1(void);                       /* hal/fm1_isr.S: FM1_ISR isr_spi1, fm1_spi1_irq */
 void fm1_spi1_irq(void);

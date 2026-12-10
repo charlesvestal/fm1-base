@@ -34,6 +34,7 @@ import fm1_install as I  # noqa: E402
 import fm1_backup as B  # noqa: E402
 
 LIST, STAT, READ, WRITE, DELETE, RENAME, MKDIR = range(0x70, 0x77)
+STAT_WAIT = 300.0                         # (a stat's CRC: ~1.5 s a MB on the card; a 100 MB file ~150 s)
 OK, E_CARD, E_NONE, E_IO, E_BAD, E_OFFSET, E_EXISTS = range(7)
 WHY = {E_CARD: "no card in the FM-1", E_NONE: "no such file or folder", E_IO: "the card could not be read or written",
        E_BAD: "the FM-1 did not understand the request (a firmware without card_files?)", E_OFFSET: "out of order",
@@ -58,10 +59,13 @@ class Card:
         self.link, self.timeout = link, timeout
 
     def ask(self, cmd, body):
-        """one request -> its answer's body (status first); the request again once when no answer comes"""
-        for _ in range(2):
+        """one request -> its answer's body (status first); the request again once when no answer comes. A stat
+        reads the whole file for its CRC (~1.5 s a MB): it waits STAT_WAIT and is never sent again, so no second
+        stat holds up the requests after it (a rename sent twice behind one deleted the file it had just made)"""
+        once = cmd == STAT
+        for _ in range(1 if once else 2):
             self.link.send(B.frame(cmd, body))
-            end = time.monotonic() + self.timeout
+            end = time.monotonic() + (max(self.timeout, STAT_WAIT) if once else self.timeout)
             while time.monotonic() < end:
                 pkt = self.link.read(0.05)
                 if pkt is None:

@@ -12,14 +12,16 @@
  *                                              its name cut short to fit),
  *                                              u32 size, u32 date (FAT: date << 16 | time), name, 0 (as many as fit)
  *   0x71 stat    path                      -> st, u8 flags, u32 size, u32 date, u32 CRC-32 of the file (zlib's; 0
- *                                              for a folder)
+ *                                              for a folder). The CRC reads the whole file: ~1.5 s a MB at 10 MHz,
+ *                                              so a computer waits long for it and doesn't ask again
  *   0x72 read    u32 offset, path          -> st, u32 offset, up to CF_READ_MAX bytes (fewer: the file's end)
  *   0x73 write   u32 offset, u8 path length, path (without its 0), the bytes
  *                                          -> st, u32 the file's size now. Offset 0 makes the file new (empty);
  *                                              another offset must be the file's size (else CF_E_OFFSET, with its size:
  *                                              the computer goes on from there)
  *   0x74 delete  path                      -> st (a folder only when empty)
- *   0x75 rename  from, to                  -> st (to replaced when it is a file)
+ *   0x75 rename  from, to                  -> st (to replaced when it is a file; from gone and to there: CF_OK, a
+ *                                              rename sent again, done already)
  *   0x76 mkdir   path                      -> st (each folder along it made; one already there is fine)
  *
  * Writing a file to replace another: write it as NAME.part, check its stat, then rename it (fm1_files.py does).
@@ -238,9 +240,13 @@ static uint32_t cf_cmd(uint32_t cmd, const uint8_t *b, uint32_t n)
         q = p ? cf_path(b, cf_len(p) + 1u, n) : 0;
         if (!q)
             return cf_out[0] = CF_E_BAD, 1u;
-        {
-            FILINFO fi;
-            if (f_stat(q, &fi) == FR_OK && !(fi.fattrib & AM_DIR))
+        {                                             /* (to replaced only once from is there: a rename sent again,
+                                                       * its answer late, must not delete the file it just made) */
+            FILINFO fi, ft;
+            const int to_file = f_stat(q, &ft) == FR_OK && !(ft.fattrib & AM_DIR);
+            if (f_stat(p, &fi) != FR_OK)
+                return cf_out[0] = to_file ? CF_OK : CF_E_NONE, 1u;   /* (from gone, to there: done already) */
+            if (to_file)
                 f_unlink(q);
         }
         cf_out[0] = (uint8_t)cf_st(f_rename(p, q));
