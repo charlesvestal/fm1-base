@@ -245,6 +245,7 @@ int clib_scan(void)
     UINT br;
     clib_rows_done();                            /* (the list made again: the browser's cursor closed first) */
     clib_n = 0;
+    f_mkdir(CS_SAMPLES);                         /* (a new card gets the folder to put samples in) */
     n = walk(0, 0, &sig, &nb);   /* (the instruments' list: its own header's sig and count, its slots' places untouched) */
     if (f_open(&l, CLIB_LIST, FA_READ) == FR_OK) {
         if (f_read(&l, &h, sizeof h, &br) != FR_OK || br != sizeof h)
