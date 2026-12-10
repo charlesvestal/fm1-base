@@ -695,6 +695,26 @@ static int log_frame(const uint8_t *p, uint32_t n)
         *q = 0;
         log_line_send(r);
     }
+    {   /* why this boot: the reset's sources (fm1_sys.h fm1_boot: p3 bit0 power-on, 1 VDDIO low, 2 watchdog, 3 VCM,
+         * 4 long press, 5 1.2 V, 6 soft; src bit5 soft) and the watchdog's control */
+        static const char H[] = "0123456789ABCDEF";
+        char r[40], *q = r;
+        const char *t = "reset p3 ";
+        while (*t)
+            *q++ = *t++;
+        *q++ = H[fm1_boot.p3_rst >> 4 & 15u];
+        *q++ = H[fm1_boot.p3_rst & 15u];
+        for (t = " src "; *t; )
+            *q++ = *t++;
+        hexs(q, fm1_boot.rst_src);
+        q += 8;
+        for (t = " wdt "; *t; )
+            *q++ = *t++;
+        *q++ = H[fm1_boot.wdt_con >> 4 & 15u];
+        *q++ = H[fm1_boot.wdt_con & 15u];
+        *q = 0;
+        log_line_send(r);
+    }
     {   /* the power setup as the start found it (fm1_power_stock): "power boot FB 44 A5 C0 fix 0" is M-VAVE's */
         static const char H[] = "0123456789ABCDEF";
         char r[40], *q = r;

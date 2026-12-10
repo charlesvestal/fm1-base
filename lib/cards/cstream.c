@@ -483,7 +483,13 @@ static void cs_dd4_blk(const uint8_t *sec, uint32_t j, int ch, int16_t *blk)
  * 0: not there (the head doesn't hold it, nor the ring yet: L < hi) */
 static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint32_t *j, uint32_t *lo, uint32_t *top)
 {
-    const uint32_t f = cs_file_frame(st, L), fps = st->hpk ? CS_DD4_FPS(st->ch) : st->src->fps;
+    const cs_src_t *const src = st->src;         /* (once: the main loop may stop the stream meanwhile, src then 0;
+                                                  * read again here, the second core read the null page, 2026-12-09) */
+    if (!src)
+        return 0;
+    const uint32_t f = cs_file_frame(st, L), fps = st->hpk ? CS_DD4_FPS(st->ch) : src->fps;
+    if (!fps)
+        return 0;
     if (f - st->h0 < st->head_n) {
         const uint32_t hf = f - st->h0, he = st->h0 + st->head_n;
         *j = hf % fps;
@@ -496,11 +502,14 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
         *top = *j + (t - f);
         return (const uint8_t *)(const void *)st->head + hf / fps * 512u;
     }
-    if ((st->hpk && st->src->fmt != CS_DD4) || (!st->scat && (L >= hi || L < st->base)) || !st->ring ||
-        !CS_TILES_OK(st->cap))
+    uint8_t *const ring = (uint8_t *)st->ring;   /* (each read once: the other core may give the stream another ring,
+                                                  * or another file's cap, meanwhile; read twice, the tiles were
+                                                  * looked for with one and written with the other, 2026-12-09) */
+    const uint32_t ns = st->cap;
+    if ((st->hpk && src->fmt != CS_DD4) || (!st->scat && (L >= hi || L < st->base)) || !ring || !CS_TILES_OK(ns))
         return 0;                                /* (a packed start of a file not DD4: an int16 ring, cs_get's) */
-    cs_tiles_t *t = cs_tiles(st);
-    const uint32_t wq = st->wq, ns = st->cap;
+    cs_tiles_t *t = (cs_tiles_t *)(void *)(ring + ns * 512u);
+    const uint32_t wq = st->wq;
     uint32_t q = wq > ns ? wq - ns : 0u;         /* (the oldest tile kept) */
     const uint32_t qd = f / fps - t->sec0;       /* (no loop: the tile straight away; scattered: looked for) */
     if (!st->scat && st->le == CS_NO_LOOP && wq && qd >= q && qd < wq && L - t->L0[qd % ns] < t->n[qd % ns])
@@ -517,7 +526,7 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
     const uint32_t j0 = *j & ~31u;
     *lo = j0 > t->skip[sl] ? j0 : t->skip[sl];
     *top = j0 + 32u < end ? j0 + 32u : end;
-    return (const uint8_t *)st->ring + sl * 512u;
+    return ring + sl * 512u;
 }
 
 /* the block holding the way's frame L into bc. 1, or 0 not there */
@@ -529,8 +538,12 @@ static int cs_dd4_fill(cs_stream_t *st, cs_blk_t *bc, uint32_t L, uint32_t hi)
         return 0;
     const uint32_t j0 = j & ~31u;
     cs_dd4_blk(sec, j0, st->ch, bc->blk);
-    if (st->ring && sec >= (const uint8_t *)st->ring && sec < (const uint8_t *)st->ring + st->cap * 512u)
-        cs_tiles(st)->steps += 32u;
+    {
+        const uint8_t *const r = (const uint8_t *)st->ring;   /* (once each, as cs_dd4_loc) */
+        const uint32_t c = st->cap;
+        if (r && CS_TILES_OK(c) && sec >= r && sec < r + c * 512u)
+            ((cs_tiles_t *)(void *)(r + c * 512u))->steps += 32u;
+    }
     bc->L0 = L - (j - lo);
     bc->n = (uint16_t)(top - lo);
     bc->off = (uint16_t)(lo - j0);
@@ -559,13 +572,18 @@ static inline int cs_get_any(cs_stream_t *st, cs_blk_t *bc, uint32_t L, uint32_t
 void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
 {
     const uint32_t hi = st->hi, end = cs_way_end(st);
-    const int dd4 = st->src && st->src->fmt == CS_DD4;
+    const cs_src_t *const src = st->src;         /* (once: the main loop may stop the stream meanwhile) */
+    const int dd4 = src && src->fmt == CS_DD4;
     cs_blk_t own;
     cs_blk_t *bc = &own;
     uint32_t dry = 0;
     own.gen = st->gen - 1u;
-    if (dd4 && st->ring && CS_TILES_OK(st->cap) && !st->scat)   /* (scat: read by several notes, on both cores: no shared block) */
-        bc = &cs_tiles(st)->b;
+    {
+        uint8_t *const r_ = (uint8_t *)st->ring;   /* (once each: a block found with one ring and cap, written with another) */
+        const uint32_t c_ = st->cap;
+        if (dd4 && r_ && CS_TILES_OK(c_) && !st->scat)
+            bc = &((cs_tiles_t *)(void *)(r_ + c_ * 512u))->b;
+    }
     for (uint32_t k = 0; k < 33u;) {
         const uint32_t L = w + k;
         int16_t f[2];
@@ -639,7 +657,8 @@ void cs_head_win(const cs_src_t *s, const int16_t *head, uint32_t head_n, uint32
 
 int cs_play_back(cs_stream_t *st, int32_t *pos, float *fr, float inc, int32_t lo, float *l, float *r, int m)
 {
-    if (!st->src || !(inc > 0.0f))
+    const cs_src_t *const src = st->src;         /* (once: the main loop may stop the stream meanwhile) */
+    if (!src || !(inc > 0.0f))
         return 0;
     const uint32_t hi = st->hi;
     const int32_t end = (int32_t)cs_way_end(st);
@@ -648,12 +667,16 @@ int cs_play_back(cs_stream_t *st, int32_t *pos, float *fr, float inc, int32_t lo
     float f = *fr;
     int k = 0;
     int16_t a[2] = {0, 0}, b[2] = {0, 0};     /* a: frame p, b: the one before it (p - 1) */
-    const int dd4 = st->src->fmt == CS_DD4;
+    const int dd4 = src->fmt == CS_DD4;
     cs_blk_t own;                             /* (the call's block: a scattered stream keeps no shared one) */
     cs_blk_t *bc = &own;
     own.gen = st->gen - 1u;
-    if (dd4 && st->ring && CS_TILES_OK(st->cap) && !st->scat)
-        bc = &cs_tiles(st)->b;
+    {
+        uint8_t *const r_ = (uint8_t *)st->ring;   /* (once each: a block found with one ring and cap, written with another) */
+        const uint32_t c_ = st->cap;
+        if (dd4 && r_ && CS_TILES_OK(c_) && !st->scat)
+            bc = &((cs_tiles_t *)(void *)(r_ + c_ * 512u))->b;
+    }
     for (; k < m && p >= lo && p < end; k++) {
         if (ap != p) {
             if (ap == p + 1) {                    /* (a step of one: the frame before is now this one) */
@@ -698,7 +721,8 @@ volatile uint32_t cs_held_frames;        /* output frames held waiting for the c
 #endif
 int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, float *r, int m, int peek)
 {
-    if (!st->src || !(inc > 0.0f))
+    const cs_src_t *const src = st->src;         /* (once: the main loop may stop the stream meanwhile) */
+    if (!src || !(inc > 0.0f))
         return 0;
     const uint32_t end = cs_way_end(st), hi = st->hi;
     uint32_t p = *pos, dry = 0;
@@ -708,12 +732,16 @@ int cs_play(cs_stream_t *st, uint32_t *pos, float *fr, float inc, float *l, floa
     uint32_t have = 0xFFFFFFFFu;          /* the frame now in b, when it was there (a step of one reuses it as a) */
     uint32_t ap = 0xFFFFFFFFu;            /* the frame a and b are for (a step of none keeps both) */
     int adry = 0;
-    const int dd4 = st->src->fmt == CS_DD4, blk = dd4 || st->hpk;
+    const int dd4 = src->fmt == CS_DD4, blk = dd4 || st->hpk;
     cs_blk_t own;                         /* (no ring: the voice's block for this call, from the head) */
     cs_blk_t *bc = &own;
     own.gen = st->gen - 1u;
-    if (dd4 && st->ring && CS_TILES_OK(st->cap))
-        bc = &cs_tiles(st)->b;
+    {
+        uint8_t *const r_ = (uint8_t *)st->ring;   /* (once each: a block found with one ring and cap, written with another) */
+        const uint32_t c_ = st->cap;
+        if (dd4 && r_ && CS_TILES_OK(c_))
+            bc = &((cs_tiles_t *)(void *)(r_ + c_ * 512u))->b;
+    }
     for (; k < m && p < end; k++) {
         if (blk) {                                       /* (DD4: straight from the block decoded, while it lasts) */
             const cs_blk_t *t = bc;

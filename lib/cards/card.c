@@ -537,9 +537,10 @@ static int plan(cs_stream_t *st, uint32_t kmax, uint32_t *lba, cs_plan_t *pl, in
     }
     const uint32_t end = cs_way_end(st);
     if (s->fmt == CS_DD4) {              /* tiles: whole sectors, as many as the voice is past */
-        if (hi >= end || !CS_TILES_OK(cap) || !st->ring)
+        const uint8_t *const r = (const uint8_t *)st->ring;   /* (once: with the cap read above) */
+        if (hi >= end || !CS_TILES_OK(cap) || !r)
             return 0;
-        const cs_tiles_t *t = cs_tiles(st);
+        const cs_tiles_t *t = (const cs_tiles_t *)(const void *)(r + cap * 512u);
         const uint32_t wq = st->wq;
         uint32_t q = wq > cap ? wq - cap : 0u, room;
         while (q < wq && t->L0[q % cap] + t->n[q % cap] <= rd)
@@ -617,19 +618,20 @@ static int take(cs_stream_t *st, cs_plan_t *pl, const uint8_t *b, uint32_t n)
         return 1;
     }
     if (s->fmt == CS_DD4) {              /* whole sectors into the ring's tiles, with their places */
-        if (!CS_TILES_OK(st->cap)) {     /* (a cap counted for another file: no tiles) */
+        uint8_t *const ring = (uint8_t *)st->ring;   /* (once each: the second core is not held by the lock) */
+        if (!ring || !CS_TILES_OK(pl->cap) || st->cap != pl->cap) {   /* (a cap counted for another file: no tiles) */
             st->p_gen = pl->gen - 1u;
             plat_unlock(f0);
             return 1;
         }
-        cs_tiles_t *t = cs_tiles(st);
+        cs_tiles_t *t = (cs_tiles_t *)(void *)(ring + pl->cap * 512u);
         uint32_t hi = pl->hi;
         for (uint32_t o = 0; o < n && pl->seg; o += 512u) {
             const uint32_t sl = st->wq % pl->cap;
             uint32_t nf = s->fps - pl->skip;
             if (nf > pl->seg)
                 nf = pl->seg;
-            memcpy((uint8_t *)st->ring + sl * 512u, b + o, 512);
+            memcpy(ring + sl * 512u, b + o, 512);
             if (!st->wq)
                 t->sec0 = cs_file_frame(st, hi) / s->fps;
             t->L0[sl] = hi;
@@ -1073,8 +1075,10 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
     {                                            /* (the grains' list, then the ask: copied under the lock, the ring
                                                   * checked there) */
         const uint32_t f = plat_lock();
-        if (s && s->fmt == CS_DD4 && st->ring && CS_TILES_OK(st->cap)) {
-            const cs_tiles_t *t = cs_tiles(st);
+        const uint8_t *const r = (const uint8_t *)st->ring;   /* (once each) */
+        const uint32_t ns = st->cap;
+        if (s && s->fmt == CS_DD4 && r && CS_TILES_OK(ns)) {
+            const cs_tiles_t *t = (const cs_tiles_t *)(const void *)(r + ns * 512u);
             const uint32_t m = t->nrq < 8u ? t->nrq : 8u;
             for (uint32_t i = 0; i < m; i++, nr++) {
                 rs[nr] = t->rq_sec[i];
@@ -1105,8 +1109,11 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
     }
     if (!found) {
         const uint32_t f = plat_lock();
-        if (st->ring && CS_TILES_OK(st->cap) && st->src && st->src->fmt == CS_DD4)
-            cs_tiles(st)->nrq = 0;               /* (all there: until the next pass) */
+        uint8_t *const r = (uint8_t *)st->ring;   /* (once each) */
+        const uint32_t ns = st->cap;
+        const cs_src_t *const s1 = st->src;
+        if (r && CS_TILES_OK(ns) && s1 && s1->fmt == CS_DD4)
+            ((cs_tiles_t *)(void *)(r + ns * 512u))->nrq = 0;               /* (all there: until the next pass) */
         st->sw_n = 0;
         plat_unlock(f);
         return 0;
@@ -1118,8 +1125,13 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         k = kmax;
     if (k > cs_bn)
         k = cs_bn;
-    if (k > st->cap / 2u)
-        k = st->cap / 2u;
+    {
+        const uint32_t ns = st->cap;             /* (once) */
+        if (!CS_TILES_OK(ns))
+            return 0;
+        if (k > ns / 2u)
+            k = ns / 2u;
+    }
     if (cs_lba(s, s->data / 512u + sec, &lba, &room))
         return CS_E_IO;
     if (k > room)
@@ -1131,9 +1143,10 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         const uint32_t f = plat_lock();
         gen = st->gen;
         ring = st->ring;
-        const int gone = st->src != s || !st->ring || !CS_TILES_OK(st->cap);
+        const uint32_t ns = st->cap;             /* (once) */
+        const int gone = st->src != s || !ring || !CS_TILES_OK(ns);
         if (!gone)
-            cs_tiles(st)->clk++;
+            ((cs_tiles_t *)(void *)((uint8_t *)ring + ns * 512u))->clk++;
         plat_unlock(f);
         if (gone)
             return 0;
@@ -1155,16 +1168,19 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
         const uint32_t f0 = (sec + q) * fps, nf = s->frames - f0 < fps ? s->frames - f0 : fps;
         const uint32_t f = plat_lock();          /* (the tile chosen and written at once: a grain begun between the
                                                   * two read a tile being replaced, a click, 2026-12-08) */
-        if (st->gen != gen || st->src != s || st->ring != ring || !CS_TILES_OK(st->cap)) {   /* (ended or moved meanwhile) */
+        const uint32_t ns = st->cap;             /* (once: the second core is not held by the lock; read again, a
+                                                  * cap another file's put the sector megabytes away, 2026-12-09) */
+        if (st->gen != gen || st->src != s || st->ring != ring || !CS_TILES_OK(ns)) {   /* (ended or moved meanwhile) */
             plat_unlock(f);
             return (int)q;
         }
-        cs_tiles_t *t = cs_tiles(st);
-        uint32_t sl = st->wq % st->cap;
-        if (st->wq >= st->cap) {                 /* (all tiles used: the one read longest ago, if not just now) */
+        cs_tiles_t *t = (cs_tiles_t *)(void *)((uint8_t *)ring + ns * 512u);
+        const uint32_t wq = st->wq;
+        uint32_t sl = wq % ns;
+        if (wq >= ns) {                          /* (all tiles used: the one read longest ago, if not just now) */
             uint32_t best = 0;
             int ba = 0;
-            for (uint32_t r = 0; r < st->cap; r++) {
+            for (uint32_t r = 0; r < ns; r++) {
                 const int age = (int16_t)(uint16_t)(t->mk - t->use[r]);   /* (> 0: not marked by the last pass) */
                 if (age > ba) {
                     ba = age;
@@ -1178,14 +1194,14 @@ static int scat_fill(cs_stream_t *st, uint32_t kmax)
             sl = best;
         }
         t->n[sl] = 0;                            /* (not found while it changes) */
-        memcpy((uint8_t *)st->ring + sl * 512u, cs_buf + q * 512u, 512u);
+        memcpy((uint8_t *)ring + sl * 512u, cs_buf + q * 512u, 512u);
         t->L0[sl] = f0;
         t->skip[sl] = 0;
         t->n[sl] = (uint16_t)nf;
         t->b.gen = st->gen - 1u;                 /* (the voice's decoded block may have been this tile's) */
         t->use[sl] = t->clk;                     /* (new: not replaced before it is read) */
-        if (st->wq < st->cap)
-            st->wq = st->wq + 1u;                /* (filling: tile wq; after, any tile, the lookup scans them all) */
+        if (wq < ns)
+            st->wq = wq + 1u;                    /* (filling: tile wq; after, any tile, the lookup scans them all) */
         plat_unlock(f);
     }
     return (int)k;
