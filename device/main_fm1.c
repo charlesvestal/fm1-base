@@ -218,9 +218,9 @@ static void audio_silence(void)                     /* IRQs off (flash erase): t
 /* a 4 KiB sector of the store or the data area (st_erase, plat_data_erase), main loop only. felucca-bsp's
  * fl_erase4k_sliced: windows of about 1 ms, the interrupts and the render on between them; a part that does not
  * suspend is waited out in one window, abuf silenced by it (FL_ERASE_HELD: plat_flash_held). The render's job on the
- * second core is waited for before the render returns, so the main loop never starts a window under one (the XIP is
- * off in each window). Without FM1B_ERASE_SLICED (the default) each erase is one window with the sound silenced first,
- * inline in st_erase and plat_data_erase, as before */
+ * second core is waited for before each window (cpu2.c cpu2_flash_wait: the XIP is off in it). Without
+ * FM1B_ERASE_SLICED (the default) each erase is one window with the sound silenced first, inline in st_erase and
+ * plat_data_erase, as before */
 static int data_erase(uint32_t off)
 {
     uint32_t took;
