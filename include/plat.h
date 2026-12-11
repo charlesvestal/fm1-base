@@ -1047,6 +1047,10 @@ enum { PLAT_DRIVE_MCARD, PLAT_DRIVE_USB };
 void plat_drive_select(int drive);                    /* main loop */
 int plat_drive(void);                                 /* the one selected */
 int plat_drive_usb(void);                             /* 1: a USB drive is connected and taken (the port a host) */
+void plat_drive_stats(uint32_t *v);                   /* a test build's (FM1B_SD_PROF): v[9] the USB drive's commands,
+                                                       * stream blocks, SD_E_BUSY, resets, stalls, drives lost, the
+                                                       * longest a block held the caller and its first packet took
+                                                       * (fm1_ticks, 24 a us), stream errors (device/usbdisk.c) */
 
 /* code loaded at run time (fm1-ripple's currents: plug-ins copied from its disk into the pool and run there): the
  * guard's RAM code window (felucca-bsp fm1_guard.h, normally .ram_text alone) widened from .ram_text up to end, so

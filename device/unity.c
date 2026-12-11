@@ -552,6 +552,7 @@ static void mirror_mid(uint32_t buttons, uint32_t keys) { (void)buttons, (void)k
 #define plat_sd_close mc_sd_close
 #define plat_sd_sectors mc_sd_sectors
 #define plat_sd_state mc_sd_state
+#define plat_sd_bench mc_sd_bench
 #define sd_card_start mc_card_start
 #define sd_card_stop mc_card_stop
 int mc_sd_read(uint32_t, void *, uint32_t);
@@ -563,6 +564,7 @@ int mc_sd_write_next(const void *);
 int mc_sd_close(void);
 uint32_t mc_sd_sectors(void);
 int mc_sd_state(void);
+int mc_sd_bench(uint32_t, uint32_t, int, uint32_t *);
 #endif
 #include "sd.c"                   /* the card: plat_sd_read / _write (on SPI1 between the LCD's transfers) */
 #if FM1B_USB_DRIVE
@@ -575,6 +577,7 @@ int mc_sd_state(void);
 #undef plat_sd_close
 #undef plat_sd_sectors
 #undef plat_sd_state
+#undef plat_sd_bench
 #undef sd_card_start
 #undef sd_card_stop
 #include "usbdisk.c"              /* a USB drive: SCSI over felucca-bsp's bulk-only transport */

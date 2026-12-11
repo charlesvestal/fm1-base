@@ -26,6 +26,9 @@ int plat_sd_close(void) { return drv_sel ? ud_close() : mc_sd_close(); }
 uint32_t plat_sd_sectors(void) { return drv_sel ? ud_sectors() : mc_sd_sectors(); }
 int plat_sd_state(void) { return drv_sel ? ud_state() : mc_sd_state(); }
 static int sd_card_start(void) { return drv_sel ? ud_card_start() : mc_card_start(); }
+#if FM1B_SD_PROF
+int plat_sd_bench(uint32_t s, uint32_t k, int hw, uint32_t *o) { return drv_sel ? ud_bench(s, k, hw, o) : mc_sd_bench(s, k, hw, o); }
+#endif
 static void sd_card_stop(void)
 {
     if (drv_sel)

@@ -278,6 +278,7 @@ static void um_plug(void)
 #define plat_sd_close mc_sd_close
 #define plat_sd_sectors mc_sd_sectors
 #define plat_sd_state mc_sd_state
+#define plat_sd_bench mc_sd_bench
 #define sd_card_start mc_card_start
 #define sd_card_stop mc_card_stop
 int mc_sd_read(uint32_t, void *, uint32_t);
@@ -289,6 +290,10 @@ int mc_sd_write_next(const void *);
 int mc_sd_close(void);
 uint32_t mc_sd_sectors(void);
 int mc_sd_state(void);
+int mc_sd_bench(uint32_t, uint32_t, int, uint32_t *);
+#if FM1B_SD_PROF
+static uint32_t fm1_ticks(void) { return um.polls * 480u; }   /* (sd.c's bench: 20 us a poll) */
+#endif
 #include "../device/sd.c"
 #undef plat_sd_read
 #undef plat_sd_write
@@ -299,6 +304,7 @@ int mc_sd_state(void);
 #undef plat_sd_close
 #undef plat_sd_sectors
 #undef plat_sd_state
+#undef plat_sd_bench
 #undef sd_card_start
 #undef sd_card_stop
 #include "../device/usbdisk.c"
@@ -437,6 +443,16 @@ int main(void)
     k = um.resets;
     CHECK(plat_sd_read(2003, buf, 1) == 0 && um.resets == k + 1u && !memcmp(buf, um.img + 2003 * 512u, 512));
     files("USB2.BIN", 3);
+#if FM1B_SD_PROF
+    {   /* a test build's bench and counters (card_stat.py bench / stat) */
+        uint32_t o[13] = {0}, v[UDS_N];
+        CHECK(plat_sd_bench(2000, 4, 0, o) == 0 && o[5] == 4);
+        CHECK(plat_sd_bench(2000, 4, 2, o) == 0 && o[5] == 8);
+        CHECK(plat_sd_bench(UM_BLOCKS - 2u, 4, 0, o) == SD_E_RANGE);
+        plat_drive_stats(v);
+        CHECK(v[UDS_CMDS] > 50 && v[UDS_BLOCKS] >= 45 && v[UDS_BUSY] >= 3 && v[UDS_ERRS] >= 1 && !v[UDS_LOST]);
+    }
+#endif
 
     /* the drive pulled mid-stream: SD_E_TIMEOUT, the card no longer started; plugged in again: found by a start */
     CHECK(plat_sd_read_open(2000, 10) == 0 && plat_sd_read_next(buf, 1000) == 0);

@@ -125,7 +125,9 @@ run sd-stream-ahead sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-fu
 # a USB drive as the card (device/usbdisk.c, drive.c; fm1.toml usb_drive): SCSI on a model of a stick behind
 # felucca-bsp's bulk-only transport, beside the m-card's model, FatFs on both in turn; streams, faults, the drive pulled
 run usbdisk sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function -DPLAT_HOST -DFF_USE_MKFS=1 -Iinclude -Ilib \
-    -Itests -o $OUT/usbdisk_test tests/usbdisk_test.c && $OUT/usbdisk_test"
+    -Itests -o $OUT/usbdisk_test tests/usbdisk_test.c && $OUT/usbdisk_test && \
+    $CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function -DPLAT_HOST -DFF_USE_MKFS=1 -DFM1B_SD_PROF=1 -Iinclude \
+    -Ilib -Itests -o $OUT/usbdisk_prof_test tests/usbdisk_test.c && $OUT/usbdisk_prof_test"
 # card samples' streams (lib/cards: card.c, cstream.c, dd4enc.c) on a FAT volume in memory with a model of the FM-1's
 # time: every WAV format played back exactly, loops, pitch, fragments, packing; timing cases that must play clean;
 # then with the read ahead (fm1.toml sd_read_ahead)

@@ -24,6 +24,20 @@
 #define UD_SILENT_MS 250u                  /* a stream's block not begun this long: SD_E_TIMEOUT, as the m-card's */
 #endif
 
+#ifndef FM1B_SD_PROF
+#define FM1B_SD_PROF 0
+#endif
+#if FM1B_SD_PROF                           /* a test build's counters (plat_drive_stats; card_stat.py): */
+enum { UDS_CMDS, UDS_BLOCKS, UDS_BUSY, UDS_RESETS, UDS_STALLS, UDS_LOST, UDS_HOLD, UDS_WAIT, UDS_ERRS, UDS_N };
+static uint32_t ud_st[UDS_N];              /* commands; stream blocks; SD_E_BUSY; resets; stalls; drives lost; the
+                                            * longest a stream's block held the caller and the longest its first packet
+                                            * took (fm1_ticks); stream errors */
+#define UD_ST(i) (ud_st[i]++)
+#define UD_MAX(i, x) do { if ((uint32_t)(x) > ud_st[i]) ud_st[i] = (uint32_t)(x); } while (0)
+#else
+#define UD_ST(i) ((void)0)
+#define UD_MAX(i, x) ((void)0)
+#endif
 static struct {
     int state;                             /* 1 started, 0 not, < 0 the last start's SD_E_* */
     uint32_t sectors, session, tag;
@@ -32,6 +46,9 @@ static struct {
     uint32_t next, left;                   /* the stream's next block; blocks left of a planned read */
     uint32_t owed;                         /* blocks the READ(10) under way still sends (0: none under way) */
     uint32_t t0;                           /* plat_ms: the block asked for */
+#if FM1B_SD_PROF
+    uint32_t t0t;                          /* (UD_TICKS: the same) */
+#endif
     uint32_t sense;                        /* the last sense: key << 16 | ASC << 8 | ASCQ */
 } ud;
 
@@ -46,6 +63,8 @@ static uint32_t ud_get_be32(const uint8_t *p)
 
 static int ud_lost(void)                   /* the drive gone: the card not started, every call an error until a start */
 {
+    if (ud.state == 1)
+        UD_ST(UDS_LOST);
     ud.state = SD_E_NOCARD;
     ud.mode = 0;
     ud.owed = 0;
@@ -67,6 +86,7 @@ static int ud_cbw(const uint8_t *cb, uint32_t cblen, uint32_t len, int in)
     uint8_t *ud_cbw_b = (uint8_t *)w;
     for (i = 0; i < 8u; i++)
         w[i] = 0;
+    UD_ST(UDS_CMDS);
     ud_cbw_b[0] = 'U', ud_cbw_b[1] = 'S', ud_cbw_b[2] = 'B', ud_cbw_b[3] = 'C';
     ud.tag++;
     ud_cbw_b[4] = (uint8_t)ud.tag, ud_cbw_b[5] = (uint8_t)(ud.tag >> 8);
@@ -297,6 +317,11 @@ static int ud_read_open(uint32_t sector, uint32_t n)
 
 static int ud_stream_fail(int r)           /* a stream's read broken: over (the transport set right first) */
 {
+    UD_ST(UDS_ERRS);
+    if (r == USB_MSC_STALL)
+        UD_ST(UDS_STALLS);
+    if (r != USB_MSC_GONE)
+        UD_ST(UDS_RESETS);
     ud.owed = 0;
     ud.asked = 0;
     ud.mode = 0;
@@ -333,6 +358,9 @@ static int ud_read_next(void *buf, uint32_t wait_us)
         usb_msc_rx_req(0, 0);              /* (into the host's buffer: the next call's buf may be another) */
         ud.asked = 1;
         ud.t0 = plat_ms();
+#if FM1B_SD_PROF
+        ud.t0t = UD_TICKS();
+#endif
     }
     for (;;) {
         r = usb_msc_rx_poll(64, &done);
@@ -345,10 +373,14 @@ static int ud_read_next(void *buf, uint32_t wait_us)
                 ud_stream_fail(USB_MSC_ERR);
                 return SD_E_TIMEOUT;
             }
+            UD_ST(UDS_BUSY);
             return SD_E_BUSY;
         }
     }
     ud.asked = 0;
+#if FM1B_SD_PROF
+    UD_MAX(UDS_WAIT, UD_TICKS() - ud.t0t);
+#endif
     if (r != 64)
         return ud_stream_fail(USB_MSC_ERR);   /* (a short packet: the drive gave up the command) */
     {
@@ -362,6 +394,7 @@ static int ud_read_next(void *buf, uint32_t wait_us)
     ud.next++;
     if (ud.planned)
         ud.left--;
+    UD_ST(UDS_BLOCKS);
     if (!--ud.owed) {                      /* the command's last block: its CSW */
         r = ud_csw();
         if (r) {
@@ -370,6 +403,7 @@ static int ud_read_next(void *buf, uint32_t wait_us)
             return r;                      /* (the block read; the drive said the command failed: not trusted) */
         }
     }
+    UD_MAX(UDS_HOLD, UD_TICKS() - t0);
     return 0;
 }
 
@@ -413,3 +447,72 @@ static int ud_state(void)
     ud_alive();
     return ud.state;
 }
+
+#if FM1B_SD_PROF
+/* a test build's bench (plat_sd_bench with the USB drive selected): a READ(10) of k blocks, each block's packets
+ * timed. hw 0: as a stream reads (its first packet asked for and polled, the other seven waited for); hw 2: each
+ * block's eight packets waited for into one buffer. o[] as device/sd.c's: 7 the command, 0 the first block's wait,
+ * 1 the later blocks' waits (6 their polls), 2 the rest of each block, 4 the CSW, 5 blocks */
+static int ud_bench(uint32_t lba, uint32_t k, int hw, uint32_t *o)
+{
+    static uint8_t blk[512] __attribute__((aligned(4)));
+    uint32_t t, b, done, polls;
+    int r;
+    ud_close();
+    if (!ud_alive())
+        return SD_E_STATE;
+    if (lba >= ud.sectors || k > ud.sectors - lba || !k || k > 0xFFFFu)
+        return SD_E_RANGE;
+    {
+        uint8_t cb[10] = {0x28, 0, 0, 0, 0, 0, 0, (uint8_t)(k >> 8), (uint8_t)k, 0};
+        ud_be32(cb + 2, lba);
+        t = UD_TICKS();
+        r = ud_cbw(cb, 10, k * 512u, 1);
+        o[7] += UD_TICKS() - t;
+    }
+    for (b = 0; b < k && r >= 0; b++) {
+        t = UD_TICKS();
+        if (hw == 2) {
+            r = usb_msc_rx(blk, 512, UD_WAIT_MS);
+            o[2] += UD_TICKS() - t;
+            r = r == 512 ? 0 : r < 0 ? r : USB_MSC_ERR;
+        } else {
+            usb_msc_rx_req(0, 0);
+            polls = 0;
+            while ((r = usb_msc_rx_poll(64, &done)) == 0 && !done) {
+                if (UD_TICKS() - t > UD_WAIT_MS * 1000u * UD_TICKS_PER_US) {
+                    r = USB_MSC_GONE;
+                    break;
+                }
+                polls++;
+            }
+            o[b ? 1 : 0] += UD_TICKS() - t;
+            if (b)
+                o[6] += polls;
+            if (r != 64)
+                r = r < 0 ? r : USB_MSC_ERR;
+            else {
+                t = UD_TICKS();
+                r = usb_msc_rx(blk + 64, 448, UD_WAIT_MS);
+                o[2] += UD_TICKS() - t;
+                r = r == 448 ? 0 : r < 0 ? r : USB_MSC_ERR;
+            }
+        }
+        o[5] += r == 0;
+    }
+    t = UD_TICKS();
+    if (r >= 0)
+        r = ud_csw();
+    o[4] += UD_TICKS() - t;
+    if (r)
+        return ud_result(r, SD_E_READ);
+    return 0;
+}
+
+void plat_drive_stats(uint32_t *v)         /* UDS_N values (plat.h) */
+{
+    for (uint32_t i = 0; i < UDS_N; i++)
+        v[i] = ud_st[i];
+}
+#endif
+
