@@ -1174,6 +1174,130 @@ static int sd_card_check(void)
     return ok;
 }
 
+#if FM1B_SD_PROF
+/* A test build's bench (plat_sd_bench): k blocks from lba by one CMD18, each into sd_blk, every phase timed in
+ * fm1_ticks (24 a us) into o[]: 0 the first block's wait (the card's access), 1 the waits for the blocks after it,
+ * 2 the DMAs with their CRC bytes, 3 the CRC16 by table, 4 the stop (CMD12 and its busy), 5 blocks, 6 0xFF bytes
+ * polled between blocks, 7 the command, 9 (hw 2) the blocks one DMA didn't hold whole. Measured on the user's
+ * m-card at 20 MHz (2026-12-10): a block's DMA 275 us (205 at the clock: SPI1's DMA leaves gaps), its CRC16 25-40 us,
+ * the wait between blocks one byte, the first block's 0.15-0.3 ms (random places 0.1 ms more); under a song's render a
+ * block took 400-550 us, and one DMA for 16 blocks gave 1364 KB/s against 865. The chip's CRC unit (0x13500) gave
+ * other sums than CRC-16/XMODEM and saved ~7 us a block: not used */
+/* hw 2: one DMA for every block after the first token (data, CRC, the gap and token after it: SDB_SLACK bytes a block
+ * allowed), the blocks found in it afterwards; o[9] the blocks it didn't hold whole (a gap longer) */
+#define SDB_SLACK 8u
+#define SDB_K 16u
+static uint8_t sdb_big[SDB_K * (514u + SDB_SLACK)] __attribute__((aligned(4)));
+static int sdb_multi(uint32_t k, uint32_t *o)
+{
+    const uint32_t len = k * (514u + SDB_SLACK);
+    uint32_t t = fm1_ticks(), at = 0, b, i;
+    if (fm1_sd_rx(sdb_big, len))
+        return SD_E_TIMEOUT;
+    uint32_t t2 = fm1_ticks();
+    o[2] += t2 - t;
+    for (b = 0; b < k; b++) {
+        if (b) {                                       /* the gap, then the next start token */
+            for (i = 0; at < len && sdb_big[at] == 0xFFu; at++, i++)
+                ;
+            o[6] += i;
+            if (at >= len || sdb_big[at] != 0xFEu)
+                break;
+            at++;
+        }
+        if (at + 514u > len)
+            break;
+        const uint32_t c = (uint32_t)sdb_big[at + 512u] << 8 | sdb_big[at + 513u];
+        if (c != sd_crc16(sdb_big + at, 512u)) {
+            sd.crc_errors++;
+            o[3] += fm1_ticks() - t2;
+            return SD_E_CRC;
+        }
+        at += 514u;
+        o[5]++;
+    }
+    o[3] += fm1_ticks() - t2;
+    o[9] += k - b;
+    return 0;
+}
+int plat_sd_bench(uint32_t lba, uint32_t k, int hw, uint32_t *o)
+{
+    int rc = 0;
+    uint32_t t, b;
+    if (sd.state != 1 || !sd.dma)
+        return SD_E_STATE;
+    if (lba >= sd.sectors || k > sd.sectors - lba || !k)
+        return SD_E_RANGE;
+    const uint32_t old = sd_budget(SD_CALL_MS);
+    sd_begin();
+    t = fm1_ticks();
+    if (sd_cmd(18u, sd.hc ? lba : lba << 9))
+        rc = SD_E_READ;
+    o[7] += fm1_ticks() - t;
+    if (hw == 2 && !rc) {                              /* (the first token polled, then one DMA) */
+        uint8_t x;
+        uint32_t polls = 0;
+        if (k > SDB_K)
+            k = SDB_K;
+        t = fm1_ticks();
+        while ((x = fm1_sd_xfer(0xFFu)) == 0xFFu && ++polls < 4000000u)
+            ;
+        o[0] += fm1_ticks() - t;
+        rc = x == 0xFEu ? sdb_multi(k, o) : x == 0xFFu ? SD_E_TIMEOUT : sd_token(x);
+        k = 0;                                         /* (the loop below: none) */
+    }
+    for (b = 0; b < k && !rc; b++) {
+        uint8_t x;
+        uint32_t polls = 0;
+        t = fm1_ticks();
+        while ((x = fm1_sd_xfer(0xFFu)) == 0xFFu)
+            if (++polls > 4000000u) {
+                rc = SD_E_TIMEOUT;
+                break;
+            }
+        if (rc)
+            break;
+        o[b ? 1 : 0] += fm1_ticks() - t;
+        if (b)
+            o[6] += polls;
+        if (x != 0xFEu) {
+            rc = sd_token(x);
+            break;
+        }
+        t = fm1_ticks();
+        if (fm1_sd_rx(sd_blk, 512u)) {
+            rc = SD_E_TIMEOUT;
+            break;
+        }
+        uint32_t c = (uint32_t)fm1_sd_xfer(0xFFu) << 8;
+        c |= fm1_sd_xfer(0xFFu);
+        uint32_t t2 = fm1_ticks();
+        o[2] += t2 - t;
+        const uint32_t sw = sd_crc16(sd_blk, 512u);
+        uint32_t t3 = fm1_ticks();
+        o[3] += t3 - t2;
+        if (c != sw) {
+            sd.crc_errors++;
+            rc = SD_E_CRC;
+        }
+        o[5]++;
+    }
+    t = fm1_ticks();
+    if (sd_stop_bad(sd_cmd(12u, 0)) && !rc)
+        rc = SD_E_READ;
+    if (!sd_ready(500u) && !rc)
+        rc = SD_E_TIMEOUT;
+    o[4] += fm1_ticks() - t;
+    if (rc) {
+        sd.retries++;
+        sd_recover(rc);
+    }
+    sd_end();
+    sd_due = old;
+    return rc;
+}
+#endif
+
 uint32_t plat_sd_sectors(void) { return sd.state == 1 ? sd.sectors : 0; }
 
 void plat_sd_info(plat_sd_info_t *i)

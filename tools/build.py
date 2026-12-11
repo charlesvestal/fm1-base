@@ -2118,6 +2118,8 @@ def opt_flags():
         if not 2 <= ahead <= 64:
             raise SystemExit("fm1.toml sd_read_ahead: 2 to 64 blocks (0: none)")
         flags.append(f"-DFM1B_SD_AHEAD={ahead}")
+    if CONF.get("sd") and os.environ.get("FM1B_SD_PROF") == "1":    # (a test: plat_sd_bench, the card's reads timed)
+        flags.append("-DFM1B_SD_PROF=1")
     if CONF.get("sd") and os.environ.get("FM1B_SD_CHECK") == "2":   # (the check on while samples play too)
         flags.append("-DFM1B_SD_CHECK=2")
     elif CONF.get("sd") and os.environ.get("FM1B_SD_CHECK") == "1":   # (a test build: every block a read stream gives

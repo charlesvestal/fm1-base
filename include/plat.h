@@ -1000,6 +1000,8 @@ typedef struct {
                                                       * (and the last four such answers) */
 } plat_sd_info_t;
 void plat_sd_info(plat_sd_info_t *i);
+int plat_sd_bench(uint32_t lba, uint32_t k, int hw, uint32_t *o);   /* a test build's (FM1B_SD_PROF): k blocks read,
+                                                                     * each phase's time added to o[10] (sd.c) */
 /* streams, for an app that moves many blocks a few at a time from its main loop (samples played from the card, a
  * recording): one open at a time; any other card call (plat_sd_read, FatFs) ends it first. A read keeps the bus the
  * card's between its calls (the screen waits) until the LCD's next transfer, which ends it: the next
