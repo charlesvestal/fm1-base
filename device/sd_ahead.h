@@ -447,3 +447,4 @@ static void sd_ahead_counts(uint32_t *c)            /* c[5]: interrupts, blocks,
     c[3] = sdx.errs;
 }
 static uint32_t sd_ahead_chains(void) { return sdx.chains; }
+void plat_sd_ahead(uint32_t *c) { sd_ahead_counts(c); }   /* (plat.h: for a console; 2f03579d had lost the device's) */
