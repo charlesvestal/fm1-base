@@ -27,8 +27,9 @@ static uint8_t cl_k;                            /* the list the calls below work
 #define CLIB_MAGIC 0x4C424C4Cu                  /* "LLBL" */
 #define CLIB_KEY 32u
 #define CLIB_KB 14u                             /* keys a block (36 bytes each: 504 of its 512) */
-#define CLIB_RUN_B 7u                           /* blocks a first run */
-#define CLIB_RUN (CLIB_RUN_B * CLIB_KB)         /* keys a first run: 98, 3.5 KB of cs_work */
+#define CLIB_RUN_B 6u                           /* blocks a first run */
+#define CLIB_RUN (CLIB_RUN_B * CLIB_KB)         /* keys a first run: 84, 3 KB of cs_work (7 blocks, 98, until the
+                                                 * list's sector buffer came after it, 2026-12-11) */
 #define CLIB_DEPTH 8                            /* CS_SAMPLES and the folders inside it, at most: 7 folders deep (a
                                                  * sample pack's folders nest; at 4 its files four folders in were left
                                                  * off the list, 2026-12-07). A DIR (~48 B) and a word each, on the stack */
@@ -37,7 +38,7 @@ typedef struct { uint8_t k[CLIB_KEY]; uint32_t i; } clib_key_t;
 typedef struct { uint32_t n, rsv; clib_key_t k[CLIB_KB]; } clib_blk_t;
 typedef struct { uint32_t magic, n, sig, nb; } clib_hdr_t;
 typedef char clib_blk_ok[sizeof(clib_blk_t) == 512u ? 1 : -1];
-typedef char clib_rec_ok[sizeof(clib_rec_t) == CLIB_REC && CLIB_RUN * 36u + CLIB_REC <= CS_WORK_MIN ? 1 : -1];
+typedef char clib_rec_ok[sizeof(clib_rec_t) == CLIB_REC && CLIB_RUN * 36u + CLIB_REC + 512u <= CS_WORK_MIN ? 1 : -1];
 
 static uint32_t cl_n[2];                        /* files in each list (0: none, or no card) */
 #define clib_n (cl_n[cl_k])
@@ -96,7 +97,7 @@ static int put_n(FIL *f, const void *p, uint32_t n)
 /* the run's nk keys (cs_work) sorted and written to o as blocks; the blocks written */
 static int run_out(FIL *o, clib_key_t *ks, uint32_t nk, uint32_t *nb)
 {
-    for (uint32_t i = 1; i < nk; i++) {          /* (insertion: 98 keys at most) */
+    for (uint32_t i = 1; i < nk; i++) {          /* (insertion: 84 keys at most) */
         clib_key_t t = ks[i];
         uint32_t j = i;
         for (; j && key_lt(&t, &ks[j - 1]); j--)
@@ -122,6 +123,12 @@ static uint32_t walk(FIL *l, FIL *o, uint32_t *sig, uint32_t *nb)
     FILINFO fi;
     clib_key_t *ks = (clib_key_t *)(void *)cs_work;
     clib_rec_t *r = (clib_rec_t *)(void *)(cs_work + CLIB_RUN * sizeof(clib_key_t));   /* (past the run) */
+    uint8_t *const wb = cs_work + CLIB_RUN * sizeof(clib_key_t) + CLIB_REC;   /* the list's next sector (two records),
+                                                 * written whole: FatFs writes a whole sector past its one window, so
+                                                 * the folder's sector stays in it (a record at a time, the two took
+                                                 * turns there: a write, a read back, the folder's read again; on a
+                                                 * USB drive 1.1 ms each, 2026-12-11) */
+    uint32_t wn = 0;
     char full[sizeof CLIB_DIR + CLIB_PATH];
     memcpy(full, CLIB_DIR "/", sizeof CLIB_DIR);   /* (not an initializer: that would be a constant of its size) */
     at[0] = 0;
@@ -159,8 +166,12 @@ static uint32_t walk(FIL *l, FIL *o, uint32_t *sig, uint32_t *nb)
         *sig = fnv(fnv(*sig, r->path, a + k + 1u), &r->size, 8u);
         if (l) {
             memset(r->path + a + k, 0, CLIB_PATH - a - k);
-            if (put_n(l, r, CLIB_REC))
-                return 0;
+            memcpy(wb + wn, r, CLIB_REC);
+            if ((wn += CLIB_REC) == 512u) {
+                if (put_n(l, wb, 512u))
+                    return 0;
+                wn = 0;
+            }
             clib_key(&ks[nk], r->path, n);
             if (++nk == CLIB_RUN) {
                 if (run_out(o, ks, nk, nb))
@@ -170,6 +181,8 @@ static uint32_t walk(FIL *l, FIL *o, uint32_t *sig, uint32_t *nb)
         }
         n++;
     }
+    if (l && wn && put_n(l, wb, wn))
+        return 0;
     if (l && nk && run_out(o, ks, nk, nb))
         return 0;
     return n;

@@ -1968,13 +1968,74 @@ static int host_sd_io(uint32_t lba, void *buf, uint32_t n, int write)
         return SD_E_READ;
     return 0;
 }
+/* The USB drive's costs, as the FM-1's (device/usbdisk.c on felucca-bsp's bulk-only transport, its bench of
+ * 2026-12-11: a card reader at USB full speed): a command 600 us before its data (the CBW, the first packet, the CSW),
+ * a block 500 us, the main loop held throughout (the screen gets nothing in between, unlike the m-card's); a stream
+ * asks USB_CHUNK blocks a command and, ended early (closed, another opened, any other card call), reads what that
+ * command still owes. On by default while the drive is the card: FM1B_HOST_USB_CMD_US, FM1B_HOST_USB_BLOCK_US other
+ * figures, FM1B_HOST_USB_TIMING=0 none, =2 the m-card too (a card scenario as if on the drive) */
+static uint8_t host_sda;                        /* 1 a read, 2 a write */
+static uint32_t host_sda_next, host_sda_end;
+static uint32_t host_sda_k;
+#if FM1B_USB_DRIVE
+#define USB_CHUNK 16u                           /* (usbdisk.c UD_CHUNK) */
+static int host_usb_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("FM1B_HOST_USB_TIMING");
+        on = !v || atoi(v) != 0;
+    }
+    return on && (host_drive || on == 2) && host_sd_state == 1;   /* (2: the m-card timed as the drive, for any
+                                                                 * card scenario) */
+}
+static void host_usb_cost(uint32_t cmds, uint32_t blocks)
+{
+    static int cmd_us = -1, blk_us = -1;
+    const char *v;
+    if (cmd_us < 0)
+        cmd_us = (v = getenv("FM1B_HOST_USB_CMD_US")) ? atoi(v) : 600;
+    if (blk_us < 0)
+        blk_us = (v = getenv("FM1B_HOST_USB_BLOCK_US")) ? atoi(v) : 500;
+    const uint64_t us = (uint64_t)cmds * (uint64_t)cmd_us + (uint64_t)blocks * (uint64_t)blk_us;
+    host_stall_cmds += cmds;
+    host_stall_secs += blocks;
+    host_stall_us += us;
+    host_stall_total_us += us;
+}
+static void host_usb_drain(void)                /* a read stream ended early: its command's blocks still owed */
+{
+    if (host_sda == 1 && host_usb_on() && host_sda_k % USB_CHUNK) {
+        uint32_t owed = USB_CHUNK - host_sda_k % USB_CHUNK;
+        if (owed > host_sda_end - host_sda_next)
+            owed = host_sda_end - host_sda_next;
+        host_usb_cost(0, owed);
+    }
+}
+#endif
 int plat_sd_read(uint32_t lba, void *buf, uint32_t n)
 {
+#if FM1B_USB_DRIVE
+    if (host_usb_on()) {                        /* (128 blocks a READ(10), usbdisk.c ud_io; a stream ended first) */
+        host_usb_drain();
+        host_sda = 0;
+        host_usb_cost((n + 127u) / 128u, n);
+        return host_sd_io(lba, buf, n, 0);
+    }
+#endif
     host_stall(n, &host_cmd_us, "FM1B_HOST_SD_CMD_US", &host_sec_us, "FM1B_HOST_SD_SECTOR_US");
     return host_sd_io(lba, buf, n, 0);
 }
 int plat_sd_write(uint32_t lba, const void *buf, uint32_t n)
 {
+#if FM1B_USB_DRIVE
+    if (host_usb_on()) {
+        host_usb_drain();
+        host_sda = 0;
+        host_usb_cost((n + 127u) / 128u, n);
+        return host_sd_io(lba, (void *)buf, n, 1);
+    }
+#endif
     host_stall(n, &host_cmd_us, "FM1B_HOST_SD_CMD_US", &host_sec_us, "FM1B_HOST_SD_SECTOR_US");
     return host_sd_io(lba, (void *)buf, n, 1);
 }
@@ -1988,11 +2049,15 @@ void plat_sd_info(plat_sd_info_t *i)
     i->ver = 2;
 }
 /* an app's streams (plat_sd_read_open ...): plain sector calls, never busy */
-static uint8_t host_sda;                        /* 1 a read, 2 a write */
-static uint32_t host_sda_next, host_sda_end;
-int plat_sd_close(void) { host_sda = 0; return 0; }
+int plat_sd_close(void)
+{
+#if FM1B_USB_DRIVE
+    host_usb_drain();
+#endif
+    host_sda = 0;
+    return 0;
+}
 static uint64_t host_sda_t0;                    /* (the read's open, in us; its blocks since: FM1B_HOST_SD_OPEN_US) */
-static uint32_t host_sda_k;
 /* FM1B_HOST_SD_LEND=1: the screen ends an app's read stream each blit, as the device's does (sd.c sd_bus_lend); the
  * device opens it again at the next call, so here its next block waits the open's time again */
 static void host_sd_lend(void)
@@ -2008,6 +2073,9 @@ void plat_sd_ahead(uint32_t *c) { c[0] = c[1] = c[2] = c[3] = c[4] = 0; }   /* (
 #endif
 int plat_sd_read_open(uint32_t sector, uint32_t n)
 {
+#if FM1B_USB_DRIVE
+    host_usb_drain();                           /* (the stream before it ended first) */
+#endif
     host_sda = 0;
     if (host_sd_state != 1)
         return SD_E_STATE;
@@ -2031,6 +2099,18 @@ int plat_sd_read_next(void *buf, uint32_t wait_us)
         return SD_E_STATE;
     if (host_sda_next >= host_sda_end)
         return SD_E_RANGE;
+#if FM1B_USB_DRIVE
+    if (host_usb_on()) {                        /* (each block's packets read whole: the loop held; a command each 16) */
+        host_usb_cost(host_sda_k % USB_CHUNK == 0u, 1);
+        host_sda_k++;
+        rc = host_sd_io(host_sda_next, buf, 1, 0);
+        if (rc)
+            host_sda = 0;
+        else
+            host_sda_next++;
+        return rc;
+    }
+#endif
     if ((uint64_t)now_ms * 1000u < host_sda_t0 + (uint64_t)host_env_n("FM1B_HOST_SD_OPEN_US", &open_us) +
                                        (uint64_t)host_sda_k * (uint64_t)host_env_n("FM1B_HOST_SD_BLOCK_US", &block_us))
         return SD_E_BUSY;
@@ -2044,6 +2124,9 @@ int plat_sd_read_next(void *buf, uint32_t wait_us)
 }
 int plat_sd_write_open(uint32_t sector)
 {
+#if FM1B_USB_DRIVE
+    host_usb_drain();
+#endif
     host_sda = 0;
     if (host_sd_state != 1)
         return SD_E_STATE;
@@ -2060,6 +2143,10 @@ int plat_sd_write_next(const void *buf)
         return SD_E_STATE;
     if (!buf)
         return 0;
+#if FM1B_USB_DRIVE
+    if (host_usb_on())
+        host_usb_cost(1, 1);                    /* (a WRITE(10) a block: usbdisk.c ud_write_next) */
+#endif
     rc = host_sd_io(host_sda_next, (void *)buf, 1, 1);
     if (rc)
         host_sda = 0;
