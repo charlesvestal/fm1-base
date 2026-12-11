@@ -267,6 +267,9 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #define FM1B_USB_HOST 0
 #endif
 #define FELUCCA_USB_HOST FM1B_USB_HOST /* the USB MIDI host (plat_usb_host) */
+#ifdef APP_USB_HOST_NO_RAW
+#define FELUCCA_USB_HOST_RAW 0       /* no raw input (plat_usb_host_rx never has a packet): its ring's 256 B */
+#endif
 #if defined APP_USB_HOST_NAME && FM1B_USB_HOST
 #define FELUCCA_USB_HOST_NAME 1      /* the device's product string (plat_usb_host_name) */
 #endif
@@ -280,6 +283,13 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #define FELUCCA_NCM FM1B_USB_NET  /* the network adapter: usb.c's CDC-NCM function (wifi_own.c moves its frames) */
 #ifndef FM1B_SD
 #define FM1B_SD 0
+#endif
+#ifndef FM1B_USB_DRIVE
+#define FM1B_USB_DRIVE 0          /* with FM1B_SD and FM1B_USB_HOST: a USB drive as the card (fm1.toml usb_drive;
+                                   * usbdisk.c, drive.c; felucca-bsp's mass-storage host) */
+#endif
+#if FM1B_USB_DRIVE
+#define FELUCCA_USB_HOST_MSC 1
 #endif
 #ifndef FM1B_SD_AHEAD
 #define FM1B_SD_AHEAD 0           /* with FM1B_SD: an app's read read ahead in SPI1's interrupt, this many blocks
@@ -532,7 +542,44 @@ static void mirror_mid(uint32_t buttons, uint32_t keys) { (void)buttons, (void)k
 #include "msc.c"                  /* disk mode: the FM-1 as a USB drive (plat_disk_*) */
 #endif
 #if FM1B_SD
+#if FM1B_USB_DRIVE                /* the m-card's calls under their own names: drive.c's plat_sd_* pick a drive */
+#define plat_sd_read mc_sd_read
+#define plat_sd_write mc_sd_write
+#define plat_sd_read_open mc_sd_read_open
+#define plat_sd_read_next mc_sd_read_next
+#define plat_sd_write_open mc_sd_write_open
+#define plat_sd_write_next mc_sd_write_next
+#define plat_sd_close mc_sd_close
+#define plat_sd_sectors mc_sd_sectors
+#define plat_sd_state mc_sd_state
+#define sd_card_start mc_card_start
+#define sd_card_stop mc_card_stop
+int mc_sd_read(uint32_t, void *, uint32_t);
+int mc_sd_write(uint32_t, const void *, uint32_t);
+int mc_sd_read_open(uint32_t, uint32_t);
+int mc_sd_read_next(void *, uint32_t);
+int mc_sd_write_open(uint32_t);
+int mc_sd_write_next(const void *);
+int mc_sd_close(void);
+uint32_t mc_sd_sectors(void);
+int mc_sd_state(void);
+#endif
 #include "sd.c"                   /* the card: plat_sd_read / _write (on SPI1 between the LCD's transfers) */
+#if FM1B_USB_DRIVE
+#undef plat_sd_read
+#undef plat_sd_write
+#undef plat_sd_read_open
+#undef plat_sd_read_next
+#undef plat_sd_write_open
+#undef plat_sd_write_next
+#undef plat_sd_close
+#undef plat_sd_sectors
+#undef plat_sd_state
+#undef sd_card_start
+#undef sd_card_stop
+#include "usbdisk.c"              /* a USB drive: SCSI over felucca-bsp's bulk-only transport */
+#include "drive.c"                /* plat_sd_* to the drive selected (plat_drive_select) */
+#endif
 #include "sd_fs.c"                /* its files: FatFs, plat_sd_start */
 #endif
 #if FM1B_BACKUP

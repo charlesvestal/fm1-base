@@ -82,6 +82,8 @@
  *   fbdump FILE                  the screen's pixels raw (240 x 240 RGB565, high byte first) into FILE
  *   flash_fail 0|1               every store save fails (1) or works (0); expect store_tries counts the attempts
  *   clock N [MS]                 N MIDI clocks in (F8) over USB, MS apart (default 21: 119 bpm)
+ *   usbdrive FILE | usbdrive out     (usb_drive) a USB drive's image on the port, or pulled out: found 150 ms after the
+ *                                port is a host (plat_drive_select), as a card selected (plat_sd_*); FM1B_USB_IMAGE too
  *   usbh plug NAME [in|out|nomidi] | usbh unplug   (usb_host) a USB-MIDI device on the port while it is a host
  *                                (plat_usb_host): both ways, input or output only, or none; _ in NAME is a space (its
  *                                product string, plat_usb_host_name); connected 150 ms after it is plugged in
@@ -449,8 +451,17 @@ uint32_t plat_midi_out_link(void) { return usb_links; }
 #endif
 #define USBH_CONNECT_MS 150u
 #define TO_USBH_SIM (1u << 5)                  /* (the out log's tag: sent to the host's device, not to a computer) */
+#ifndef FM1B_USB_DRIVE
+#define FM1B_USB_DRIVE 0
+#endif
+#if FM1B_USB_DRIVE
+static int host_usb_in(void);                  /* a USB drive's image on the port ("usb FILE", FM1B_USB_IMAGE) */
+#else
+static int host_usb_in(void) { return 0; }
+#endif
 static struct {
     uint8_t want, on, plugged, midi_in, midi_out, conn, msg, lost, said;
+    uint8_t drive;                              /* the session is a USB drive's */
     uint8_t raw;                                /* plat_usb_host_raw: the device's packets to plat_usb_host_rx, unfiltered */
     uint32_t t_plug, in, out, clocks, sysex;
     uint32_t raw_q[64], raw_w, raw_r;
@@ -460,13 +471,23 @@ static void usbh_step(void)                     /* the mode and the connection, 
 {
     if (uhs.want != uhs.on) {
         uhs.on = uhs.want;
-        uhs.conn = 0;
+        uhs.conn = uhs.drive = 0;
         uhs.lost = 1;                           /* (the session before: the computer's, or the device's) */
         uhs.msg = uhs.on ? USBH_MSG_ON : USBH_MSG_OFF;
         uhs.t_plug = now_ms;
         uhs.said = 0;
         if (!uhs.on)
             usb_links++;                        /* (a computer again) */
+    }
+    if (uhs.conn && uhs.drive && !host_usb_in()) {   /* the drive pulled out */
+        uhs.conn = uhs.drive = 0;
+        uhs.lost = 1;
+        uhs.msg = USBH_MSG_LOST;
+    }
+    if (uhs.on && !uhs.plugged && host_usb_in() && !uhs.conn && now_ms - uhs.t_plug >= USBH_CONNECT_MS) {
+        uhs.conn = uhs.drive = 1;               /* a USB drive found (when no MIDI device is plugged in) */
+        uhs.msg = USBH_MSG_DRIVE;
+        uhs.said = 1;
     }
     if (uhs.on && uhs.plugged && !uhs.conn && !uhs.said && now_ms - uhs.t_plug >= USBH_CONNECT_MS) {
         uhs.said = 1;
@@ -481,7 +502,7 @@ static void usbh_step(void)                     /* the mode and the connection, 
 }
 static void usbh_reboot(void)                   /* the script's reboot: the port a device again, what is plugged in stays */
 {
-    uhs.want = uhs.on = uhs.conn = uhs.lost = uhs.said = 0;
+    uhs.want = uhs.on = uhs.conn = uhs.lost = uhs.said = uhs.drive = 0;
     uhs.msg = USBH_MSG_NONE;
     uhs.t_plug = now_ms;
 }
@@ -490,7 +511,7 @@ static int usbh_port(void)                      /* the port is a host */
     usbh_step();
     return uhs.on;
 }
-static uint32_t usbh_to_usb(void) { return !usbh_port() || (uhs.conn && uhs.midi_out) ? TO_USB : 0u; }
+static uint32_t usbh_to_usb(void) { return !usbh_port() || (uhs.conn && !uhs.drive && uhs.midi_out) ? TO_USB : 0u; }
 void plat_usb_host(int on) { uhs.want = (uint8_t)(FM1B_USB_HOST && on); }
 int plat_usb_host_state(void)
 {
@@ -1845,9 +1866,40 @@ static int host_sd_state;
 static uint32_t host_sd_n;
 static uint8_t host_sd_out;                     /* "sd out": taken out while started */
 static uint32_t host_sd_reads, host_sd_writes;  /* blocks, since the start (expect sd_reads, sd_writes) */
+#if FM1B_USB_DRIVE
+/* a USB drive (fm1.toml usb_drive; plat_drive_*): its image is the card while it is selected and found */
+static char host_usb_path[1024];
+static uint8_t host_drive;                      /* PLAT_DRIVE_* */
+static const char *host_usb_src(void)
+{
+    const char *p = host_usb_path[0] ? host_usb_path : getenv("FM1B_USB_IMAGE");
+    return p && *p && strcmp(p, "-") ? p : 0;
+}
+static int host_usb_in(void) { return host_usb_src() != 0; }
+void plat_sd_stop(void);
+void plat_drive_select(int drive)
+{
+    drive = drive == PLAT_DRIVE_USB;
+    if (drive == host_drive)
+        return;
+    plat_sd_stop();
+    host_drive = (uint8_t)drive;
+    plat_usb_host(drive);
+}
+int plat_drive(void) { return host_drive; }
+int plat_drive_usb(void)
+{
+    usbh_step();
+    return uhs.conn && uhs.drive;
+}
+#endif
 static int sd_card_start(void)
 {
     const char *p = host_sd_path[0] ? host_sd_path : getenv("FM1B_SD_IMAGE");
+#if FM1B_USB_DRIVE
+    if (host_drive)
+        p = plat_drive_usb() ? host_usb_src() : 0;
+#endif
     if (host_sd)
         fclose(host_sd);
     host_sd = 0;
@@ -1872,7 +1924,14 @@ static void sd_card_stop(void)
     host_sd_n = 0;
     host_sd_state = 0;
 }
-int plat_sd_state(void) { return host_sd_state; }
+int plat_sd_state(void)
+{
+#if FM1B_USB_DRIVE
+    if (host_drive && host_sd_state == 1 && !plat_drive_usb())
+        host_sd_state = SD_E_NOCARD;            /* (the drive's session gone: as the device's) */
+#endif
+    return host_sd_state;
+}
 static int sd_card_check(void)                  /* still there? ("sd out": taken for lost, as the device's) */
 {
     if (host_sd_state != 1)
@@ -1892,6 +1951,12 @@ static int host_sd_io(uint32_t lba, void *buf, uint32_t n, int write)
         return SD_E_RANGE;
     if (host_sd_out || !host_sd)
         return SD_E_TIMEOUT;
+#if FM1B_USB_DRIVE
+    if (host_drive && !plat_drive_usb()) {      /* the drive pulled out: lost, as the device's */
+        host_sd_state = SD_E_NOCARD;
+        return SD_E_TIMEOUT;
+    }
+#endif
     if (!n)
         return 0;
     fseek(host_sd, (long)lba * 512, SEEK_SET);
@@ -3627,6 +3692,11 @@ int main(int argc, char **argv)
             } else
                 snprintf(host_sd_path, sizeof host_sd_path, "%s", a);
 #endif
+#if FM1B_USB_DRIVE
+        } else if (!strcmp(cmd, "usbdrive")) {      /* usbdrive FILE | out: a USB drive's image on the port, or out */
+            snprintf(host_usb_path, sizeof host_usb_path, "%s", strcmp(a, "out") ? a : "-");
+            run_ms(1);
+#endif
         } else if (!strcmp(cmd, "jack")) {          /* jack in | jack out: the headphone jack (plat_headphones) */
             host_hp = !strcmp(a, "in");
             run_ms(2);
@@ -3793,6 +3863,9 @@ int main(int argc, char **argv)
             app_host_reboot();                  /* the app forgets what RAM would (app.h) */
 #endif
             usbh_reboot();                      /* (every boot is a device: plat_usb_host) */
+#if FM1B_SD && FM1B_USB_DRIVE
+            host_drive = PLAT_DRIVE_MCARD;      /* (the drive's choice is the app's to make again) */
+#endif
             boot();
         } else if (!strcmp(cmd, "crash") || !strcmp(cmd, "crash_in_save") || !strcmp(cmd, "power")) {
             if (!strcmp(cmd, "power")) {

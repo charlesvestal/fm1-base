@@ -432,7 +432,12 @@ static void sdk_reset(void)                /* a card (started), as the drive's m
 
 const plat_disk_t *plat_sd_disk(void)
 {
-    uint32_t end = plat_sd_sectors();
+    uint32_t end;
+#if FM1B_USB_DRIVE
+    if (plat_drive() == PLAT_DRIVE_USB)
+        return 0;                          /* (the port is the drive's host: no computer to be a drive for) */
+#endif
+    end = plat_sd_sectors();
     if (!end)
         return 0;
     if (sd_mounted)

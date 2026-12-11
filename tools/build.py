@@ -174,6 +174,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              plat.h; felucca-bsp usb.c FELUCCA_MSC), no USB MIDI or audio meanwhile
   sd = true                  a microSD card and its files (FM1B_SD: device/sd.c, lib/sd_fs.c, FatFs in lib/fatfs; plat_sd_* in
                              plat.h; felucca-bsp's fm1_sd_hw.h): a card mod, the m-card board on the FM-1 (docs/SD.md)
+  usb_drive = true           with sd: a USB stick or card reader as the card when the app selects it (FM1B_USB_DRIVE:
+                             device/usbdisk.c, device/drive.c, plat_drive_* in plat.h; felucca-bsp's mass-storage host,
+                             FELUCCA_USB_HOST_MSC); brings usb_host
   card_samples = true        with sd: card samples (FM1B_CARDS: lib/cards, docs/CARD-SAMPLES.md): every WAV in a folder
                              on the card by name, a table of which file each number holds, each number's start in the
                              app's flash windows, the rest streamed; long files packed in the background. Its own files
@@ -2111,6 +2114,12 @@ def opt_flags():
                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"),
                                            ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"))
             if (CONF.get(key, key in OPT_ON) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
+    if CONF.get("usb_drive"):
+        if not CONF.get("sd"):
+            raise SystemExit("fm1.toml usb_drive needs sd = true")
+        flags.append("-DFM1B_USB_DRIVE=1")
+        if "-DFM1B_USB_HOST=1" not in flags:
+            flags.append("-DFM1B_USB_HOST=1")
     if cache_ram_ways():
         flags.append(f"-DFM1B_CACHE_RAM={cache_ram_ways()}")   # (the host and the web: plat_cache_ram's stand-in)
     ahead = int(CONF.get("sd_read_ahead", 0))
