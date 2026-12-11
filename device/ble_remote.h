@@ -9,8 +9,9 @@
  * main_fm1.c hands a whole frame (br_frame) to the same takers as a USB one, br_route set meanwhile.
  * Out: br_hook, called first by every SysEx send (felucca-bsp's ota_wire_send through FELUCCA_SX_SEND_HOOK,
  * ann_wire_send, plat_sysex_send): -2 when the answer is USB's, else the frame sent over the link (0) or not (-1).
- * It is the link's while a frame from it is being taken (br_route), and while no computer is on the USB port and
- * the link's remote spoke within BR_KEEP_MS (the screen reader's lines as the screen changes, fm1_remote.py listen).
+ * It is the link's while a frame from it is being taken (br_route), and while the link's remote spoke within
+ * BR_KEEP_MS and after USB's last frame, or no computer is on USB (the screen reader's lines as the screen changes,
+ * fm1_remote.py listen: to whichever asked last).
  * The pure parts (br_pkt, br_frame, br_done, br_pack) are tested on the host: tests/ble_remote_test.c */
 #ifndef BR_MAX
 #define BR_MAX 648u                       /* a frame's bytes between F0 and F7 (felucca-bsp's FELUCCA_SX_IN) */
@@ -22,6 +23,7 @@ static struct {
     uint16_t n;
     uint8_t on, ready, route;
     uint32_t seen;                        /* fm1_ms | 1 of the link's last SysEx (0: none yet) */
+    uint32_t usb_seen;                    /* fm1_ms | 1 of the last frame from USB taken (main_fm1.c) */
 } br;
 /* a USB-MIDI packet from the computer's link: 1 when it was SysEx (taken here), 0 for the MIDI input */
 static int br_pkt(uint32_t pkt, uint32_t now)
@@ -80,7 +82,8 @@ static uint8_t br_to_link(void)
 {
     if (br.route)
         return 1;
-    return br.seen && fm1_ms - br.seen < BR_KEEP_MS && !(usb.config && !usb.suspended) && ble_midi_connected(0);
+    return br.seen && fm1_ms - br.seen < BR_KEEP_MS && ble_midi_connected(0) &&
+           (!(usb.config && !usb.suspended) || !br.usb_seen || (int32_t)(br.seen - br.usb_seen) > 0);
 }
 static int br_hook(const uint8_t *p, uint32_t n)
 {

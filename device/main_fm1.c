@@ -1702,6 +1702,9 @@ static void fm1_main(void)
                                           )) {
                 ota_frame_done();
                 took = 1;
+#if FM1B_BLE_REMOTE
+                br.usb_seen = fm1_ms | 1u;           /* (USB's remote spoke: the screen reader's lines back to it) */
+#endif
             }
         }
 #if FM1B_BLE_REMOTE
