@@ -58,14 +58,15 @@ class Card:
     def __init__(self, link, timeout=5.0):
         self.link, self.timeout = link, timeout
 
-    def ask(self, cmd, body):
+    def ask(self, cmd, body, wait=None):
         """one request -> its answer's body (status first); the request again once when no answer comes. A stat
         reads the whole file for its CRC (~1.5 s a MB): it waits STAT_WAIT and is never sent again, so no second
-        stat holds up the requests after it (a rename sent twice behind one deleted the file it had just made)"""
+        stat holds up the requests after it (a rename sent twice behind one deleted the file it had just made).
+        wait: how long to wait for the answer instead (probe's)"""
         once = cmd == STAT
         for _ in range(1 if once else 2):
             self.link.send(B.frame(cmd, body))
-            end = time.monotonic() + (max(self.timeout, STAT_WAIT) if once else self.timeout)
+            end = time.monotonic() + (wait if wait is not None else max(self.timeout, STAT_WAIT) if once else self.timeout)
             while time.monotonic() < end:
                 pkt = self.link.read(0.05)
                 if pkt is None:
@@ -76,6 +77,11 @@ class Card:
                 if f and f[0] == cmd and f[1]:
                     return bytes(f[1])
         raise FilesError(-1, "the FM-1 does not answer (a firmware without card_files?)")
+
+    def probe(self):
+        """the FM-1 answers card requests, a card in or not (the root's stat: no CRC to read, so the usual wait, not
+        STAT_WAIT's: a firmware without card files never answers)"""
+        self.ask(STAT, z("/"), self.timeout)
 
     def check(self, a, path):
         if a[0] != OK:
@@ -198,6 +204,11 @@ def main(argv=None, backend=None, out=sys.stdout):
         print(e, file=sys.stderr)
         return 3
     card = Card(dev.link)
+    try:
+        card.probe()
+    except FilesError as e:
+        print(e, file=sys.stderr)
+        return 3
 
     def bar(n, total):
         print(f"\r{n} of {total} bytes\033[K", end="", file=out, flush=True)

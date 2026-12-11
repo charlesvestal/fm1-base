@@ -8,6 +8,7 @@ sync (only what is missing or changed), a request answered lost (sent again: wri
     python3 tests/card_files_tool_test.py SIM CARD.img"""
 import os
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -65,6 +66,19 @@ def main(sim, img):
         print(("  ok " if ok else "FAIL ") + what)
         fails += not ok
 
+    card.probe()
+    check(True, "probe: the simulator answers")
+
+    class Quiet:                                  # a firmware without card files: never an answer
+        lost = False
+        def send(self, pkt): pass
+        def read(self, timeout): return None
+    t0 = time.monotonic()
+    try:
+        F.Card(Quiet(), timeout=0.5).probe()
+        check(False, "probe: a firmware that never answers is an error")
+    except F.FilesError:
+        check(time.monotonic() - t0 < 2.0, f"probe: a firmware that never answers, an error in {time.monotonic() - t0:.1f} s (not STAT_WAIT's)")
     card.mkdir("/FM1/TOOL/A")
     data = bytes((i * 7 + 3) & 0xFF for i in range(5000))
     card.write("/FM1/TOOL/A/one.bin", data)
