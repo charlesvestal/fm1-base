@@ -1237,11 +1237,13 @@ static void usb_cmd(uint32_t d)
 #endif
 #if FM1B_MIRROR
     if (d == 8u && ota_dec[2] == MR_REQ) {
-        mirror_cmd(ota_dec[6]);                     /* the screen mirrored: on, off, refresh */
+        if (mr_from_usb(ota_dec[6]))                /* (the viewer's link: USB, or USB beside Wi-Fi's) */
+            mirror_cmd(ota_dec[6]);                 /* the screen mirrored: on, off, refresh */
         return;
     }
     if (d == 12u && ota_dec[2] == MR_REMOTE) {
-        mirror_remote(ota_dec + 6);                 /* the host's hands while it mirrors */
+        if (mr_from_usb(-1))
+            mirror_remote(ota_dec + 6);             /* the host's hands while it mirrors */
         return;
     }
 #endif
@@ -1713,6 +1715,7 @@ static void fm1_main(void)
         bu_step();                                  /* a backup streaming to the host */
 #endif
 #if FM1B_MIRROR
+        mr_net_poll();                              /* a viewer's request on Wi-Fi (mirror_wifi.c) */
         mirror_step();                              /* the screen mirrored: input reports, redraws, timeouts */
 #endif
 #if FM1B_COMPANION
