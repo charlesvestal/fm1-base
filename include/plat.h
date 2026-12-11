@@ -1003,6 +1003,14 @@ typedef struct {
                                                       * (and the last four such answers) */
 } plat_sd_info_t;
 void plat_sd_info(plat_sd_info_t *i);
+/* FatFs's reads of one sector answered from memory the app lends (bytes / 512 sectors, at most 16), the least
+ * recently used giving way; writes go to the card and to the copy. For a stretch of many small reads (the card's
+ * start: its FAT and folders read again and again through FatFs's one window): the app lends, works, then calls
+ * plat_sd_cache(0, 0) and has its memory back. A card stopped ends it too. Only FatFs's reads and writes go
+ * through it: the app's own sector writes (plat_sd_write, the streams) must not change a sector it holds meanwhile.
+ * plat_sd_cache_stats: the single-sector reads asked for since the start, and how many it answered */
+void plat_sd_cache(void *mem, uint32_t bytes);
+void plat_sd_cache_stats(uint32_t *hits, uint32_t *reads);
 int plat_sd_bench(uint32_t lba, uint32_t k, int hw, uint32_t *o);   /* a test build's (FM1B_SD_PROF): k blocks read,
                                                                      * each phase's time added to o[10] (sd.c) */
 /* streams, for an app that moves many blocks a few at a time from its main loop (samples played from the card, a

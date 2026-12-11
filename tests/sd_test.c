@@ -156,6 +156,19 @@ int main(int argc, char **argv)
     CHECK(in.hs == 1 && sdm.hs == 1);                      /* High Speed (CMD6) taken */
     raw_test("SDHC");
     fs_test(FM_FAT32, argc > 1 ? argv[1] : 0);
+    {   /* the same with FatFs's sector cache lent (plat_sd_cache): the same files, its reads answered from it */
+        static uint32_t cache[8 * 128];
+        uint32_t hits, reads, h0, r0;
+        printf("sd: SDHC, the sector cache lent\n");
+        card(131072, 1, 1);
+        plat_sd_cache_stats(&h0, &r0);
+        plat_sd_cache(cache, sizeof cache);
+        fs_test(FM_FAT32, 0);
+        plat_sd_cache_stats(&hits, &reads);
+        plat_sd_cache(0, 0);
+        printf("  %u of %u single-sector reads from the cache\n", (unsigned)(hits - h0), (unsigned)(reads - r0));
+        CHECK(reads > r0 && hits > h0);
+    }
 
     printf("sd: SDSC v2 32 MiB\n");
     card(65536, 0, 1);
