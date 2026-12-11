@@ -1729,7 +1729,8 @@ def mul64_near_loads(dis, window=4):
             if any(re.search(r"= [hbd]?\[", b) for b in before):
                 return True
             for b in body[i + 1:i + 1 + window]:
-                if any(re.search(r"\b" + r + r"\b", b) for r in dst):
+                # (as half of a pair too, r1_r0 >>= 24: "_" is a word character, so \b does not end a name there)
+                if any(re.search(r"(?<![A-Za-z0-9])" + r + r"(?![0-9])", b) for r in dst):
                     break                       # the product used: the multiply has finished
                 if re.search(r"= [hbd]?\[", b):
                     return True
