@@ -27,6 +27,12 @@ let fails = 0;
 const check = (ok, what) => { console.log((ok ? "  ok " : "FAIL ") + what); fails += !ok; };
 const card = await findCard(midi);
 check(!!card, "findCard: the simulator answers");
+{                                                  // a firmware without card files: no answer, so null in about its timeout
+  const quiet = { inputs: new Map([["i", { name: "FM-1", state: "connected", onmidimessage: null, open: async () => {} }]]),
+    outputs: new Map([["o", { name: "FM-1", state: "connected", open: async () => {}, send: () => {} }]]) };
+  const t0 = Date.now(), none = await findCard(quiet, () => true, 500), ms = Date.now() - t0;
+  check(none === null && ms < 2000, `findCard: a port that never answers gives null in ${ms} ms (its timeout 500)`);
+}
 const data = Uint8Array.from({ length: 3000 }, (_, i) => (i * 13 + 5) & 0xFF);
 await card.mkdir("/FM1/WEB");
 await card.write("/FM1/WEB/one.bin", data);
