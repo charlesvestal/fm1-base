@@ -1704,6 +1704,24 @@ static void fm1_main(void)
                 took = 1;
             }
         }
+#if FM1B_BLE_REMOTE
+        {   /* a frame from the computer's Bluetooth link (ble_remote.h): the same takers as USB's but the updater, its
+             * answers back over the link */
+            const uint8_t *p;
+            uint32_t n;
+            if (br_frame(&p, &n)) {
+                br.route = 1;
+                (void)(ann_frame(p, n, fm1_ms) || log_frame(p, n) || CL_REQUEST(p, n) || DS_REQUEST(p, n) ||
+                       remote_frame(p, n)
+#ifdef APP_SYSEX
+                       || app_sysex(p, n)
+#endif
+                       );
+                br.route = 0;
+                br_done();
+            }
+        }
+#endif
         fm1b_dbg.stage = 4;
         if (waiting && !took)                       /* (only the frame none took: with none waiting at the look above, one that
                                                      * came in since would be the updater's and dropped, unseen by the app) */

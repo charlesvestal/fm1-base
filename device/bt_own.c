@@ -367,6 +367,14 @@ static void ble_poll(void)
     }
 #endif
     while (oi_r != oi_w) {                        /* MIDI in, to radio.c's rings (and its clock smoothing) */
+#if FM1B_BLE_REMOTE
+        if (own_role == 1u && br_pkt(own_in[oi_r % IQ].pkt, fm1_ms)) {   /* the computer's SysEx: the remote's
+                                                                         * (ble_remote.h) */
+            RING_PUBLISH();
+            oi_r++;
+            continue;
+        }
+#endif
 #if FM1B_BLE_MIDI_TIME
         ble_midi_receive_at(own_in[oi_r % IQ].pkt, own_in[oi_r % IQ].t24);
 #else

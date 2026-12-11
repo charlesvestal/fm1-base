@@ -230,7 +230,14 @@ static volatile uint8_t in_tick;
 #include "plat_lock.c"
 #ifdef APP_SYSEX
 /* (built for an app that talks SysEx, APP_SYSEX: another's image stays as it was, byte for byte) */
-int plat_sysex_send(const uint8_t *frame, uint32_t n) { return usb.config ? ota_wire_send(frame, n) : -1; }
+int plat_sysex_send(const uint8_t *frame, uint32_t n)
+{
+#if FM1B_BLE_REMOTE
+    if (br_to_link())
+        return br_hook(frame, n);               /* (an answer to the remote over Bluetooth: ble_remote.h) */
+#endif
+    return usb.config ? ota_wire_send(frame, n) : -1;
+}
 uint32_t plat_sysex_room(void)
 {
     return !usb.config || usb.suspended || sx_busy ? 0u : (SXQ - (so_w - so_r)) * 3u;   /* (3 bytes a USB-MIDI packet) */

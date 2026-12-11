@@ -327,6 +327,10 @@ app.h); the build prints what it has.
                              FM1B_BLE_OWN) instead of JieLi's libraries: nothing of the SDK's linked, no shim
   ble_pairing = true         with ble_stack = "own": pairing and an encrypted link (LE legacy pairing, Just Works),
                              the bond kept in OBJ_BLE; without it a pairing is refused (macOS and iOS connect anyway)
+  ble_remote = true          with ble_stack = "own": the remote over Bluetooth (FM1B_BLE_REMOTE, device/ble_remote.h;
+                             FM1B_BLE_REMOTE=1 in the environment for one build): the computer's SysEx on its Bluetooth
+                             MIDI link taken as USB's (fm1_remote.py, the screen reader, APP_SYSEX's tools), the answers
+                             back over it; for a test while the USB port is a host (usb_drive). ~650 B of RAM
   ble_diag = false           with ble_stack = "own": the link layer's diagnostics left out (bt/ble/ble_diag.h BLE_DIAG 0:
                              its counters and event rings, ~2.4 KB of RAM, and the radio log's "BT ll" line); kept by default
   ble_midi_time = true       with ble_stack = "own": Bluetooth MIDI in by the sender's time (FM1B_BLE_MIDI_TIME): each
@@ -1425,6 +1429,8 @@ def build_app():
             flags.append("-DFM1B_BLE_MIDI_TIME=1")
         if CONF.get("ble_pairing"):                # pairing and an encrypted link (LE legacy, Just Works; the bond kept)
             flags += ["-DBLE_LL_ENC=1", "-DBLE_SMP_LEGACY=1"]
+        if CONF.get("ble_remote") or os.environ.get("FM1B_BLE_REMOTE") == "1":   # the remote over Bluetooth (test builds)
+            flags.append("-DFM1B_BLE_REMOTE=1")
         if CONF.get("ble_diag") is False:          # the link layer's diagnostics left out (bt/ble/ble_diag.h)
             flags.append("-DBLE_DIAG=0")
         GEN.mkdir(parents=True, exist_ok=True)    # the radio's start-up program (fm1_ble_rf.h includes it)

@@ -157,6 +157,8 @@ run card-files sh -c "FM1B_CARD_FILES=1 $PY tools/build.py examples/sd --host >/
     $PY tools/build.py examples/sd --host >/dev/null"
 # the same calls on a drive plugged into the computer (web/fm1files.js DriveFiles), on a drive in memory
 run drive-files node tests/drive_files_web_test.mjs
+# the remote over Bluetooth (device/ble_remote.h): SysEx packets from the link into a frame, answers into packets
+run ble-remote sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -o $OUT/ble_remote_test tests/ble_remote_test.c && $OUT/ble_remote_test"
 run storage-pool sh -c "$CC -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/storage_pool_test \
     tests/storage_pool_test.c && $OUT/storage_pool_test"     # the pool (APP_STORE_POOL): the move, saves, cuts
 # the same with app.h APP_STORE_BOUNCE: the boot's move, the placeholders and the previous copy through the one page

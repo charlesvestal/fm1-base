@@ -325,6 +325,11 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #ifdef APP_SYSEX_BYTE
 #define FELUCCA_SYSEX_BYTE(b) app_sysex_byte(b)   /* the app's, every SysEx byte from USB (plat.h APP_SYSEX_BYTE) */
 #endif
+#if FM1B_BLE_REMOTE                     /* the remote over Bluetooth (ble_remote.h): every SysEx send asks it first */
+static int br_hook(const uint8_t *p, uint32_t n);
+static int br_pkt(uint32_t pkt, uint32_t now);
+#define FELUCCA_SX_SEND_HOOK br_hook
+#endif
 #include "usb.c"
 #if FM1B_ERASE_SLICED
 static int usb_audio_taken(void)
@@ -475,6 +480,13 @@ static uint8_t backup_streaming(void) { return 0; }
 static int ann_wire_send(const uint8_t *p, uint32_t n)   /* never waits: no room (nobody reading), a backup
                                                           * streaming: not sent */
 {
+#if FM1B_BLE_REMOTE
+    {
+        int r = br_hook(p, n);           /* (the screen reader's lines over Bluetooth: ble_remote.h) */
+        if (r != -2)
+            return r;
+    }
+#endif
     if (!usb.config || usb.suspended || backup_streaming() || sx_busy || SXQ - (so_w - so_r) < (n + 2u) / 3u)
         return -1;
     return ota_wire_send(p, n);
@@ -485,6 +497,12 @@ static int ann_wire_send(const uint8_t *p, uint32_t n)   /* never waits: no room
                                    * MIDI service) */
 #else
 #include "radio_none.c"           /* the build with no radio: nothing of JieLi's linked */
+#endif
+#if FM1B_BLE_REMOTE
+#if !FM1B_BLE_OWN
+#error "FM1B_BLE_REMOTE (fm1.toml ble_remote) needs the own Bluetooth stack (ble_stack = \"own\")"
+#endif
+#include "ble_remote.h"               /* the remote over Bluetooth: SysEx on the computer's link taken as USB's */
 #endif
 #if FM1B_USB_NET && !FM1B_WIFI_OWN
 #error "FM1B_USB_NET (fm1.toml usb_net) needs the own Wi-Fi stack (wifi_stack = \"own\"): its IP layer and Link"
