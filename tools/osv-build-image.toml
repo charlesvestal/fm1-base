@@ -66,79 +66,9 @@ ignoreUntil = 2027-01-15
 reason = "gcc-14 (libstdc++ std::from_chars over-read) in the distroless build image: no fix in any Debian release yet (published 2026-10-30); offline, unprivileged compile-only container"
 
 [[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-84243"
-ignoreUntil = 2027-01-15
-reason = "glibc in the distroless build image: no fix in any Debian release yet (published 2026-10-30); offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
 id = "DEBIAN-CVE-2026-95619"
 ignoreUntil = 2027-01-15
 reason = "gcc-14 in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-107496"
-ignoreUntil = 2027-01-15
-reason = "openssl (CMS to an EC certificate) in the distroless build image: no fix in any Debian release yet (published 2026-11-10); the compiler uses no TLS, QUIC or CMS; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-88822"
-ignoreUntil = 2027-01-15
-reason = "openssl (QUIC peer detection) in the distroless build image: no fix in any Debian release yet (published 2026-11-10); the compiler uses no TLS, QUIC or CMS; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-88823"
-ignoreUntil = 2027-01-15
-reason = "openssl (AES-GCM-SIV with zero-length AAD) in the distroless build image: no fix in any Debian release yet (published 2026-11-10); the compiler uses no TLS, QUIC or CMS; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-95691"
-ignoreUntil = 2027-01-15
-reason = "openssl (a retransmitted QUIC CRYPTO frame) in the distroless build image: no fix in any Debian release yet (published 2026-11-10); the compiler uses no TLS, QUIC or CMS; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-95692"
-ignoreUntil = 2027-01-15
-reason = "openssl (a short AES-GCM-SIV IV) in the distroless build image: no fix in any Debian release yet (published 2026-11-10); the compiler uses no TLS, QUIC or CMS; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-100290"
-ignoreUntil = 2027-01-15
-reason = "glibc (regcomp / regexec after a failed allocation) in the distroless build image: no fix in any Debian release yet; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-115819"
-ignoreUntil = 2027-01-15
-reason = "glibc (wide scanf %s / %[ without l) in the distroless build image: no fix in any Debian release yet; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-107493"
-ignoreUntil = 2027-01-15
-reason = "openssl (PEM_X509_INFO_read_bio_ex frees a stack's entries on failure) in the distroless build image: no fix in any Debian release yet (published 2026-11-17); the compiler reads no PEM; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-124709"
-ignoreUntil = 2027-01-15
-reason = "openssl (a QUIC server's rejected stream kept) in the distroless build image: no fix in any Debian release yet (published 2026-11-17); the compiler uses no TLS, QUIC or CMS; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-35190"
-ignoreUntil = 2027-01-15
-reason = "openssl (a Suite B TLS 1.3 server's group list over-read) in the distroless build image: no fix in any Debian release yet (published 2026-11-17); the compiler uses no TLS, QUIC or CMS; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-121757"
-ignoreUntil = 2027-01-15
-reason = "glibc (iconv from CP949 over-read) in the distroless build image: no fix in any Debian release yet (published 2026-11-17); the compiler converts no character sets; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-121758"
-ignoreUntil = 2027-01-15
-reason = "glibc (iconv from ISO-2022-CN-EXT over-read) in the distroless build image: no fix in any Debian release yet (published 2026-11-17); the compiler converts no character sets; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-124024"
-ignoreUntil = 2027-01-15
-reason = "glibc (iconv from UCS-4 to IBM1390 / IBM1399 over-read) in the distroless build image: no fix in any Debian release yet (published 2026-11-17); the compiler converts no character sets; offline, unprivileged compile-only container"
 
 [[IgnoredVulns]]
 id = "DEBIAN-CVE-2026-125709"
@@ -151,31 +81,21 @@ ignoreUntil = 2027-01-15
 reason = "openssl (out-of-sequence DTLS handshake fragments each take a full-size reassembly buffer) in the distroless build image: no fix in any Debian release yet (published 2026-11-18); the compiler speaks no DTLS, or any network; offline, unprivileged compile-only container"
 
 [[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-84786"
-ignoreUntil = 2027-01-15
-reason = "openssl (a DANE TLS client's NULL dereference on unusual TLSA records) in the distroless build image: no fix in any Debian release yet (published 2026-11-18); the compiler makes no TLS connections, or any network; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-126765"
-ignoreUntil = 2027-01-15
-reason = "glibc (glob frees a name twice when an allocation fails as it prepends the directory) in the distroless build image: no fix in any Debian release yet (published 2026-11-19); reached only by a process close to its memory limit; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-107494"
-ignoreUntil = 2027-01-15
-reason = "openssl (QUIC: a peer's retransmitted NEW_CONNECTION_ID frames queue RETIRE_CONNECTION_ID frames without bound) in the distroless build image: no fix in any Debian release yet (published 2026-11-18); the compiler speaks no QUIC, or any network; offline, unprivileged compile-only container"
-
-[[IgnoredVulns]]
 id = "DEBIAN-CVE-2026-121481"
 ignoreUntil = 2027-01-15
 reason = "openssl (EVP_EncodeBlock's output size overflows for an input near INT_MAX) in the distroless build image: no fix in any Debian release yet (published 2026-11-18); the compiler does no base64 encoding through openssl; offline, unprivileged compile-only container"
 
 [[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-121482"
+id = "DEBIAN-CVE-2026-145112"
 ignoreUntil = 2027-01-15
-reason = "openssl (verifying a crafted CMS / PKCS#7 SignedData with CRL checks takes quadratic time) in the distroless build image: no fix in any Debian release yet (published 2026-11-18); the compiler verifies no signatures; offline, unprivileged compile-only container"
+reason = "glibc (regcomp/regexec use after free on a failed allocation) in the distroless build image: no fix in any Debian release yet (published 2026-12-08); offline, unprivileged compile-only container"
 
 [[IgnoredVulns]]
-id = "DEBIAN-CVE-2026-84785"
+id = "DEBIAN-CVE-2026-146837"
 ignoreUntil = 2027-01-15
-reason = "openssl (QUIC: many small out-of-order STREAM fragments are buffered without bound) in the distroless build image: no fix in any Debian release yet (published 2026-11-24); the compiler speaks no QUIC, or any network; offline, unprivileged compile-only container"
+reason = "glibc (catopen accepts a LANG with '/' or '..') in the distroless build image: no fix in any Debian release yet (published 2026-12-08); offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-146838"
+ignoreUntil = 2027-01-15
+reason = "glibc (MB_CUR_MAX 1 for CP1255, wcrtomb overflow) in the distroless build image: no fix in any Debian release yet (published 2026-12-08); offline, unprivileged compile-only container"

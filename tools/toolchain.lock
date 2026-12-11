@@ -12,9 +12,9 @@ jieli          any           20260730.1                     a1545cddbc451a06bac4
 ac79-sdk       git           AC79NN_SDK_V1.2.1_2023-12-13   d179b4484759423312073f5fbb232501aa491047                          https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git
 # Node: the web page and browser emulator tests (tests/*.mjs) run on it; only the node binary is kept, npm, npx and
 # corepack are deleted after unpacking. The SHASUMS256.txt.asc of each release is signed by a key in
-# github.com/nodejs/release-keys (24.22.3: a security release of 10 November 2026, taken over the cooldown).
-node           darwin-arm64  24.22.3                        1d64136c8a43d648d1b3bad10797a4c995b1ca032d2bde8799de43b37f058fe5  https://nodejs.org/dist/v24.22.3/node-v24.22.3-darwin-arm64.tar.xz
-node           linux-x64     24.22.3                        4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb  https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz
+# github.com/nodejs/release-keys (24.24.0: a security release of 7 December 2026, taken over the cooldown).
+node           darwin-arm64  24.24.0                        b44dda7ea8b483f634fc68905757ce3f75f20a52467d748a12dfc364eb605960  https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.xz
+node           linux-x64     24.24.0                        e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz
 # uv: makes .venv from uv.lock (hash-checked), and the Python it runs on. Only where none is installed, e.g. a fresh
 # CI runner; each archive's GitHub build attestation was verified before pinning (gh attestation verify
 # uv-....tar.gz --repo astral-sh/uv: signed by astral-sh/uv's release.yml).
@@ -29,6 +29,6 @@ osv-scanner    linux-x64     2.7.0                          160c6253e2922e9e0a6a
 fm1-reader     git           main                           2f49d91c142b1304fc5654496b35d40607d8511e                          https://github.com/charlesvestal/fm1-reader.git
 # The container the JieLi tools run in on macOS / non-x86 hosts (tools/build.py): distroless's cc image, which has what
 # the tools need (glibc, libstdc++, libgcc), in its debug variant for busybox's shell, the long-lived container's
-# keep-alive; no package manager. The same distroless build as cc-debian13:nonroot 29ee7076. sha256 is the image index
+# keep-alive; no package manager. The same distroless build as cc-debian13:nonroot 14722696. sha256 is the image index
 # digest (the registry's Docker-Content-Digest). tools/osv_scan.sh build-image says when the tag has moved.
-build-image    linux-amd64   cc-debian13:debug-nonroot      36978857457484568ebc541e7b47b291c30ffa2ae292d3d15ea5d294c0247f27  gcr.io/distroless/cc-debian13:debug-nonroot
+build-image    linux-amd64   cc-debian13:debug-nonroot      c366020d90478ea2a9deee4bc99aac7517a43728d717cf3b5e1c9b61a996b68f  gcr.io/distroless/cc-debian13:debug-nonroot
