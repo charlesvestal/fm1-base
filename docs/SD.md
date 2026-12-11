@@ -103,6 +103,13 @@ in this page then goes to that drive: `plat_sd_start`, FatFs, `plat_sd_read` / `
 
 - The FM-1 gives the port no power: use a powered OTG Y-cable (the drive's power from a charger), or a powered hub.
 - While the USB drive is selected, the port is a host: no USB audio, MIDI or file transfers with a computer.
+- So a web page can't reach the drive through the FM-1 (`card_files`). It writes to the drive plugged into the
+  computer instead: `web/fm1files.js`'s `DriveFiles` has `CardFiles`' calls (`ls`, `stat`, `read`, `write`,
+  `mkdir`, `delete`, `rename`, `sync`) on a folder the user picks (`chooseDrive()`, Chrome and Edge). Then the drive
+  goes on the FM-1.
+- The drive must be FAT (FAT32 for most): exFAT, as cards of 64 GB and up come, only with `-DFM1B_SD_EXFAT=1`.
+- Every buffer the USB controller reads into or sends from is in main SRAM: a caller's buffer elsewhere (cache RAM)
+  goes through felucca-bsp's own packet buffers (`uh_dma_ok`). The controller's DMA into cache RAM was a bus error.
 - A drive found or lost is `USBH_MSG_DRIVE` or `USBH_MSG_LOST` from `plat_usb_host_msg`; then `plat_sd_start`.
 - A reader with no card in it starts as `SD_E_NOCARD`; a drive with 4 KB sectors or over 2 TB as `SD_E_CARD`.
 - Reads wait on the main loop as the m-card's do. A stream's read asks the drive for 16 blocks at a time; its next

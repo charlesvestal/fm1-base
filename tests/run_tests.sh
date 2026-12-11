@@ -155,6 +155,8 @@ run card-files sh -c "FM1B_CARD_FILES=1 $PY tools/build.py examples/sd --host >/
     $OUT/sd_test $OUT/sd_card.img >/dev/null && \
     node tests/card_files_web_test.mjs examples/sd/build/host/sd_host $OUT/sd_card.img && \
     $PY tools/build.py examples/sd --host >/dev/null"
+# the same calls on a drive plugged into the computer (web/fm1files.js DriveFiles), on a drive in memory
+run drive-files node tests/drive_files_web_test.mjs
 run storage-pool sh -c "$CC -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/storage_pool_test \
     tests/storage_pool_test.c && $OUT/storage_pool_test"     # the pool (APP_STORE_POOL): the move, saves, cuts
 # the same with app.h APP_STORE_BOUNCE: the boot's move, the placeholders and the previous copy through the one page

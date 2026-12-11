@@ -9,6 +9,9 @@
 //   card.close();
 // or new CardFiles(link) on a link a page has already (send(bytes), read(ms) -> a SysEx message or null: the backup
 // page's).
+// The same calls on a drive plugged into this computer (the card in a card reader, the m-card in its drive mode, the USB
+// drive an fm1-base firmware reads with usb_drive = true): DriveFiles, in Chrome and Edge (the File System Access API)
+//   const card = await chooseDrive();        // the user picks the drive's top folder: a DriveFiles, or null
 
 import { pairs, IS_BLUETOOTH, usualName } from "./fm1ports.js";
 
@@ -135,7 +138,7 @@ export class CardFiles {
     }
   }
   async stat(path) {                          // { folder, size, date, crc }, or null when it is not there
-    const a = await this.ask(CF.STAT, z(path));
+    const a = await this.ask(CF.STAT, z(path));   // (the CRC always: the FM-1 reads the file for it)
     if (a[0] === CF_E.NONE) return null;
     this.ok(a);
     return { folder: !!(a[1] & 1), size: rd32(a, 2), date: rd32(a, 6), crc: rd32(a, 10) };
@@ -182,13 +185,94 @@ export class CardFiles {
     for (let i = 0; i < files.length; i++) {
       const { name, data } = files[i], path = folder.replace(/\/$/, "") + "/" + name;
       if (onFile) onFile(name, i, files.length);
-      const st = await this.stat(path);
+      const st = await this.stat(path, true);
       if (st && !st.folder && st.size === data.length && st.crc === cfCrc32(data)) continue;
       await this.write(path, data);
       done.push(name);
     }
     return done;
   }
+}
+
+// a drive on this computer, with CardFiles' calls. root: a FileSystemDirectoryHandle, the drive's top folder; top: a
+// folder name the user may have picked instead of the drive's top (paths starting with it then start inside it, as
+// "/samples/x.wav" in the samples folder itself). stat's CRC is read only when asked for (crc true): a drive's files
+// are read whole for it. Writes are the browser's own: a swap file, in place when closed
+const fatDate = (ms) => {                     // (CardFiles' dates: FAT, date << 16 | time)
+  const d = new Date(ms);
+  return ((d.getFullYear() - 1980) << 25 | (d.getMonth() + 1) << 21 | d.getDate() << 16 |
+          d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1) >>> 0;
+};
+export class DriveFiles {
+  constructor(root, top = "") { this.root = root; this.inside = !!top && root.name.toLowerCase() === top.toLowerCase(); this.top = top; }
+  close() {}
+  async dir(path, create) {
+    let d = this.root;
+    const parts = path.split("/").filter(Boolean);
+    if (this.inside && parts[0] && parts[0].toLowerCase() === this.top.toLowerCase()) parts.shift();
+    try {
+      for (const p of parts) d = await d.getDirectoryHandle(p, { create });
+    } catch (e) {
+      throw new CardError(e && e.name === "NotFoundError" ? CF_E.NONE : CF_E.IO, e && e.name === "NotFoundError" ? WHY[2] : `The drive: ${e.message || e}`);
+    }
+    return d;
+  }
+  split(path) { const i = path.lastIndexOf("/"); return [path.slice(0, i), path.slice(i + 1)]; }
+  async file(path, create) {
+    const [at, n] = this.split(path), d = await this.dir(at, create);
+    try { return await d.getFileHandle(n, { create }); }
+    catch (e) { throw new CardError(CF_E.NONE, WHY[2]); }
+  }
+  async ls(path = "/") {
+    const out = [];
+    for await (const [name, h] of (await this.dir(path, false)).entries()) {
+      if (h.kind === "directory") { out.push({ name, folder: true, size: 0, date: 0 }); continue; }
+      const f = await h.getFile();
+      out.push({ name, folder: false, size: f.size, date: fatDate(f.lastModified) });
+    }
+    return out;
+  }
+  async stat(path, crc = false) {
+    const [at, n] = this.split(path);
+    let d;
+    try { d = await this.dir(at, false); } catch (_) { return null; }
+    if (!n) return { folder: true, size: 0, date: 0, crc: 0 };
+    try {
+      const f = await (await d.getFileHandle(n)).getFile();
+      return { folder: false, size: f.size, date: fatDate(f.lastModified), crc: crc ? cfCrc32(new Uint8Array(await f.arrayBuffer())) : undefined };
+    } catch (_) {}
+    try { await d.getDirectoryHandle(n); return { folder: true, size: 0, date: 0, crc: 0 }; } catch (_) { return null; }
+  }
+  async read(path, onPart) {
+    const f = await (await this.file(path, false)).getFile(), out = new Uint8Array(await f.arrayBuffer());
+    if (onPart) onPart(out.length, out.length);
+    return out;
+  }
+  async write(path, data, onPart) {
+    const w = await (await this.file(path, true)).createWritable();
+    await w.write(data);
+    await w.close();
+    if (onPart) onPart(data.length, data.length);
+  }
+  async delete(path) {
+    const [at, n] = this.split(path);
+    try { await (await this.dir(at, false)).removeEntry(n, { recursive: true }); }
+    catch (e) { throw e instanceof CardError ? e : new CardError(CF_E.NONE, WHY[2]); }
+  }
+  async rename(from, to) {                    // (a file: copied, then the old one deleted)
+    await this.write(to, await this.read(from));
+    await this.delete(from);
+  }
+  async mkdir(path) { await this.dir(path, true); }
+}
+DriveFiles.prototype.sync = CardFiles.prototype.sync;
+
+// the user picks a drive's top folder (a user's click must lead here): a DriveFiles, null when they cancelled, or
+// a CardError when the browser can't (no File System Access: not Chrome or Edge). id: the picker remembers where it was
+export async function chooseDrive(top = "", id = "fm1-card") {
+  if (!globalThis.showDirectoryPicker) throw new CardError(-2, "This browser can't write to a drive. Use Chrome or Edge.");
+  try { return new DriveFiles(await globalThis.showDirectoryPicker({ id, mode: "readwrite" }), top); }
+  catch (e) { if (e && e.name === "AbortError") return null; throw new CardError(CF_E.IO, `The drive: ${e.message || e}`); }
 }
 
 // the first FM-1 among midi's ports that answers a card request (a stat of "/"): a CardFiles, or null. want(name) picks
