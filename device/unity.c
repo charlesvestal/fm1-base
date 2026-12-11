@@ -270,6 +270,12 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #ifdef APP_USB_HOST_NO_RAW
 #define FELUCCA_USB_HOST_RAW 0       /* no raw input (plat_usb_host_rx never has a packet): its ring's 256 B */
 #endif
+#ifdef APP_USB_HOST_NO_MIDI
+#define FELUCCA_USB_HOST_MIDI 0      /* no USB-MIDI devices on the host (a firmware that wants only a USB drive) */
+#endif
+#ifdef APP_USB_HOST_NO_HUB
+#define FELUCCA_USB_HOST_HUB 0       /* no devices behind a hub on the host: its probe and port polling */
+#endif
 #if defined APP_USB_HOST_NAME && FM1B_USB_HOST
 #define FELUCCA_USB_HOST_NAME 1      /* the device's product string (plat_usb_host_name) */
 #endif

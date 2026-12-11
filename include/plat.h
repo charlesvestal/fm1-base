@@ -167,7 +167,8 @@ int plat_usb_host_msg(void);
  * app that speaks to the device itself (a Launchpad in Programmer mode); 0 gives them back to the MIDI input. Packets
  * waiting are dropped at each change. TO_USB still sends what the app writes, any cable and SysEx, unchanged.
  * plat_usb_host_rx: 1 and the oldest packet, 0 when none. Without FM1B_USB_HOST, or with app.h APP_USB_HOST_NO_RAW
- * (256 B of RAM saved): nothing comes */
+ * (256 B of RAM saved): nothing comes. A firmware that wants only a USB drive (usb_drive) can leave out MIDI devices
+ * (app.h APP_USB_HOST_NO_MIDI, ~1.3 KB of flash) and devices behind a hub (APP_USB_HOST_NO_HUB, ~0.7 KB) */
 void plat_usb_host_raw(int on);
 int plat_usb_host_rx(uint32_t *pkt);
 int plat_usb_lost(void);
