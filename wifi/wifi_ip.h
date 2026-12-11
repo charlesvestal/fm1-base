@@ -22,13 +22,14 @@
 #define WIFI_IP_DHCP_PORT_CLIENT 68u
 #define WIFI_IP_PORTS 4u                    /* UDP ports bound at once */
 #define WIFI_IP_IBSS 2u
+#define WIFI_IP_DHCP_REST_US 10000000   /* no address after the Discovers: this long, then they start again (never for good) */
 
 enum wifi_ip_dhcp_state {
     WIFI_IP_DHCP_IDLE = 0,
     WIFI_IP_DHCP_DISCOVERING,
     WIFI_IP_DHCP_REQUESTING,
     WIFI_IP_DHCP_BOUND,
-    WIFI_IP_DHCP_FAILED
+    WIFI_IP_DHCP_FAILED                    /* no answer to the last round: resting (WIFI_IP_DHCP_REST_US), then asking again */
 };
 
 struct wifi_arp_entry {

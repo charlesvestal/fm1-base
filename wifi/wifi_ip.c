@@ -720,6 +720,12 @@ uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf)
         wip->dhcp_state = WIFI_IP_DHCP_DISCOVERING;
         return build_dhcp_msg(wip, 1, 0, 0, tx_buf);
     }
+    if (wip->dhcp_state == WIFI_IP_DHCP_FAILED) {     /* (a round without an answer: a rest, then a new one, while joined) */
+        if (now_us - wip->dhcp_t0 < WIFI_IP_DHCP_REST_US)
+            return 0;
+        wip->dhcp_t0 = now_us;
+        return wifi_ip_dhcp_start(wip, tx_buf);
+    }
     if (wip->dhcp_state == WIFI_IP_DHCP_BOUND && wip->group && !wip->ap && now_us >= wip->igmp_t) {
         wip->igmp_t = now_us + 30000000;                /* (a switch that snoops forgets a group nobody reports) */
         return wifi_ip_igmp_join(wip, wip->group, tx_buf);
