@@ -687,6 +687,8 @@ uint32_t plat_sysex_queued(void);      /* the bytes still in the ring, not yet r
 int plat_sysex_begin(void);            /* 0 = the stream is open; -1 = no computer, or a send under way */
 int plat_sysex_put(const uint8_t *p, uint32_t n);   /* 0 = in the ring (the last bytes held until more or end) */
 int plat_sysex_end(void);              /* the last packet out, the ring free again: 0 = the frame went whole */
+int plat_usb_alive(void);              /* 1: a computer has set the FM-1 up and the bus is not idle; 0 when the cable is pulled or the computer
+                                        * sleeps (plat_usb_session stays set until the next bus reset, so it cannot tell) */
 uint32_t plat_usb_session(void);       /* 0: no computer has set the FM-1 up; else a number that changes at every new
                                         * one (a bus reset, the cable out and in): what an app keeps for a connection
                                         * (a client's session) it drops when this changes */
