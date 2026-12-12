@@ -1003,7 +1003,8 @@ typedef struct {
                                                       * (and the last four such answers) */
 } plat_sd_info_t;
 void plat_sd_info(plat_sd_info_t *i);
-/* FatFs's reads of one sector answered from memory the app lends (bytes / 512 sectors, at most 16), the least
+/* FatFs's reads of one sector answered from memory the app lends (word-aligned; bytes / 520 sectors, at most 16:
+ * each sector's 8 B of tags in it too), the least
  * recently used giving way; writes go to the card and to the copy. For a stretch of many small reads (the card's
  * start: its FAT and folders read again and again through FatFs's one window): the app lends, works, then calls
  * plat_sd_cache(0, 0) and has its memory back. A card stopped ends it too. Only FatFs's reads and writes go

@@ -17,18 +17,27 @@ DSTATUS disk_initialize(BYTE pdrv) { return disk_status(pdrv); }   /* the card i
 /* plat_sd_cache: FatFs's reads of one sector answered from memory the app lends (its FAT, its folders and a file's
  * small reads come back again and again with one window, FF_FS_TINY: a card's start read 293 sectors 3,008 times,
  * 2026-12-11; on a USB drive each read is a command, 1.1 ms). The least recently used goes; a write goes to the card
- * and to its copy here. The tags here, the sectors in the app's memory */
+ * and to its copy here. The tags at the start of the app's memory (no RAM of their own), the sectors after them */
 #define SDC_MAX 16u
-static uint8_t *sdc_mem;
-static uint32_t sdc_n, sdc_tick, sdc_lba[SDC_MAX], sdc_use[SDC_MAX];
-static uint32_t sdc_hits, sdc_reads;
+static uint8_t *sdc_mem;                   /* the sectors */
+static uint32_t *sdc_lba, *sdc_use;        /* the tags: a sector's number, its last use (0: none held) */
+static uint32_t sdc_n, sdc_tick;
+#if defined PLAT_HOST || FM1B_SD_PROF
+static uint32_t sdc_hits, sdc_reads;       /* (plat_sd_cache_stats: the host's tests and test builds; 0 elsewhere) */
+#define SDC_COUNT(x) ((x)++)
+#else
+static const uint32_t sdc_hits, sdc_reads;
+#define SDC_COUNT(x) ((void)0)
+#endif
 void plat_sd_cache(void *mem, uint32_t bytes)
 {
-    sdc_n = mem ? bytes / 512u : 0u;
+    sdc_n = mem && !((uintptr_t)mem & 3u) ? bytes / (512u + 8u) : 0u;
     if (sdc_n > SDC_MAX)
         sdc_n = SDC_MAX;
-    sdc_mem = sdc_n ? (uint8_t *)mem : 0;
-    for (uint32_t i = 0; i < SDC_MAX; i++)
+    sdc_lba = (uint32_t *)mem;
+    sdc_use = sdc_lba + sdc_n;
+    sdc_mem = sdc_n ? (uint8_t *)(sdc_use + sdc_n) : 0;
+    for (uint32_t i = 0; i < sdc_n; i++)
         sdc_use[i] = 0;                    /* (none held: 0 is never a use) */
 }
 void plat_sd_cache_stats(uint32_t *hits, uint32_t *reads) { *hits = sdc_hits, *reads = sdc_reads; }
@@ -53,11 +62,11 @@ DRESULT disk_read(BYTE pdrv, BYTE *buf, LBA_t sector, UINT n)
         return RES_NOTRDY;
     if (sdc_n && n == 1u) {
         int i = sdc_find((uint32_t)sector);
-        sdc_reads++;
+        SDC_COUNT(sdc_reads);
         if (i >= 0) {
             sdc_use[i] = ++sdc_tick;
             sdc_copy(buf, sdc_mem + (uint32_t)i * 512u);
-            sdc_hits++;
+            SDC_COUNT(sdc_hits);
             return RES_OK;
         }
         if (plat_sd_read((uint32_t)sector, buf, 1))
