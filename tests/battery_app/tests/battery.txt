@@ -5,3 +5,5 @@ wait 300
 expect app_frames_read >0
 expect app_battery_raw 620
 expect battery_raw 620
+# 620 counts at 6.61 mV is 4098 mV
+expect battery_mv 4098
