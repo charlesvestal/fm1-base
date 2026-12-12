@@ -344,7 +344,7 @@ int32_t plat_battery_raw(void) { return 620; }   /* (full: over the third bar's 
 #endif
 #endif
 #ifdef APP_BATTERY_RAW
-int plat_battery_charging(void) { return 0; }   /* (the host and the emulator: on the cell) */
+int plat_battery_charging(void) { return -1; }   /* (the host and the emulator: not available, as on the device) */
 #endif
 static uint32_t host_bl = PLAT_BACKLIGHT_FULL;   /* plat_backlight's level (expect backlight) */
 void plat_backlight(uint32_t level)
@@ -3312,6 +3312,8 @@ static int expect(const char *what, const char *val)
 #ifdef APP_BATTERY_RAW
     else if (!strcmp(what, "battery_raw"))          /* plat_battery_raw: the battery's reading (the host's: full) */
         got = (int)plat_battery_raw();
+    else if (!strcmp(what, "battery_charging"))     /* plat_battery_charging: -1, the chip cannot tell (as on the device) */
+        got = plat_battery_charging();
 #endif
     else if (!strcmp(what, "backlight"))            /* plat_backlight's level, 0 .. 16 */
         got = (int)host_bl;
