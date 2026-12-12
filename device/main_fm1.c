@@ -344,7 +344,7 @@ void fm1_timer5_irq(void)
 extern void isr_timer5(void);
 
 /* ------------------------------------------------------------- boot --- */
-#define BOOTGUARD_MAGIC 0x42475244u
+#include "bootguard.h"
 struct bootguard_s bootguard __attribute__((section(".noinit")));   /* declared in main.c (ota_commit) */
 
 static void hexs(char *b, uint32_t v)
@@ -1817,19 +1817,8 @@ void fm1_cstart(void)
     src = fm1_boot.rst_src;
     wdt = fm1_boot.wdt_con;
     fm1_wdt_arm(0x0D);
-    if (bootguard.magic != BOOTGUARD_MAGIC) {
-        bootguard.magic = BOOTGUARD_MAGIC;
-        bootguard.failed = 0;
-        bootguard.pending = 0;
-    }
-    if (bootguard.pending)
-        bootguard.failed++;
-    bootguard.pending = 1;
-    if (bootguard.failed >= 4u) {                   /* safe mode failed too: the chip's own update mode */
-        bootguard.failed = 0;
-        bootguard.pending = 0;
+    if (bootguard_start(&bootguard) >= BOOTGUARD_UBOOT)   /* safe mode failed too: the chip's own update mode */
         fm1_enter_uboot();
-    }
     p3 |= (bootguard.failed >= 2u) << 8;            /* two failed boots: safe mode (kept past the .bss clear) */
     fm1_irq_init();
     for (d = _bss_start; d < _bss_end; d++)
