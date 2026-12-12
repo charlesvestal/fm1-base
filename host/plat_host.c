@@ -1984,7 +1984,7 @@ static int host_usb_on(void)
     static int on = -1;
     if (on < 0) {
         const char *v = getenv("FM1B_HOST_USB_TIMING");
-        on = !v || atoi(v) != 0;
+        on = !v ? 1 : atoi(v);
     }
     return on && (host_drive || on == 2) && host_sd_state == 1;   /* (2: the m-card timed as the drive, for any
                                                                  * card scenario) */
@@ -2003,8 +2003,15 @@ static void host_usb_cost(uint32_t cmds, uint32_t blocks)
     host_stall_us += us;
     host_stall_total_us += us;
 }
+static uint64_t host_usb_due;                   /* (us: the open command's first block due; 0 none asked yet) */
 static void host_usb_drain(void)                /* a read stream ended early: its command's blocks still owed */
 {
+    if (host_usb_due && host_sda == 1 && host_usb_on()) {   /* (a command asked for, none of its blocks taken yet: all
+                                                            * of them still come) */
+        uint32_t owed = host_sda_end - host_sda_next < USB_CHUNK ? host_sda_end - host_sda_next : USB_CHUNK;
+        host_usb_cost(1, owed);
+    }
+    host_usb_due = 0;
     if (host_sda == 1 && host_usb_on() && host_sda_k % USB_CHUNK) {
         uint32_t owed = USB_CHUNK - host_sda_k % USB_CHUNK;
         if (owed > host_sda_end - host_sda_next)
@@ -2101,6 +2108,24 @@ int plat_sd_read_next(void *buf, uint32_t wait_us)
         return SD_E_RANGE;
 #if FM1B_USB_DRIVE
     if (host_usb_on()) {                        /* (each block's packets read whole: the loop held; a command each 16) */
+        if (host_sda_k % USB_CHUNK == 0u) {     /* (a command's first block: FM1B_HOST_USB_FIRST_US after its CBW, the
+                                                 * drive fetching; SD_E_BUSY until then unless wait_us covers it, as
+                                                 * usbdisk.c ud_read_next) */
+            static int first_us = -1;
+            const uint64_t t = (uint64_t)now_ms * 1000u + host_stall_us;
+            if (!host_usb_due)
+                host_usb_due = t + (uint64_t)(host_env_n("FM1B_HOST_USB_FIRST_US", &first_us) > 0 ? first_us : 1500);
+            if (t + wait_us < host_usb_due) {
+                host_stall_us += wait_us;       /* (the wait spent) */
+                host_stall_total_us += wait_us;
+                return SD_E_BUSY;
+            }
+            if (host_usb_due > t) {
+                host_stall_us += host_usb_due - t;
+                host_stall_total_us += host_usb_due - t;
+            }
+            host_usb_due = 0;
+        }
         host_usb_cost(host_sda_k % USB_CHUNK == 0u, 1);
         host_sda_k++;
         rc = host_sd_io(host_sda_next, buf, 1, 0);

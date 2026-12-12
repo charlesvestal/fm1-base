@@ -2135,6 +2135,8 @@ def opt_flags():
         flags.append(f"-DFM1B_SD_AHEAD={ahead}")
     if CONF.get("sd") and os.environ.get("FM1B_SD_PROF") == "1":    # (a test: plat_sd_bench, the card's reads timed)
         flags.append("-DFM1B_SD_PROF=1")
+    if CONF.get("sd") and os.environ.get("FM1B_UD_PROF") == "1":    # (the USB drive's counters alone)
+        flags.append("-DFM1B_UD_PROF=1")
     if CONF.get("sd") and os.environ.get("FM1B_SD_CHECK") == "2":   # (the check on while samples play too)
         flags.append("-DFM1B_SD_CHECK=2")
     elif CONF.get("sd") and os.environ.get("FM1B_SD_CHECK") == "1":   # (a test build: every block a read stream gives

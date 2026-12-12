@@ -27,7 +27,11 @@
 #ifndef FM1B_SD_PROF
 #define FM1B_SD_PROF 0
 #endif
-#if FM1B_SD_PROF                           /* a test build's counters (plat_drive_stats; card_stat.py): */
+#ifndef FM1B_UD_PROF
+#define FM1B_UD_PROF FM1B_SD_PROF            /* (the USB drive's counters alone: 36 B, for a build without room
+                                            * for the card's; FM1B_UD_PROF=1) */
+#endif
+#if FM1B_UD_PROF                           /* a test build's counters (plat_drive_stats; card_stat.py): */
 enum { UDS_CMDS, UDS_BLOCKS, UDS_BUSY, UDS_RESETS, UDS_STALLS, UDS_LOST, UDS_HOLD, UDS_WAIT, UDS_ERRS, UDS_N };
 static uint32_t ud_st[UDS_N];              /* commands; stream blocks; SD_E_BUSY; resets; stalls; drives lost; the
                                             * longest a stream's block held the caller and the longest its first packet
@@ -46,7 +50,7 @@ static struct {
     uint32_t next, left;                   /* the stream's next block; blocks left of a planned read */
     uint32_t owed;                         /* blocks the READ(10) under way still sends (0: none under way) */
     uint32_t t0;                           /* plat_ms: the block asked for */
-#if FM1B_SD_PROF
+#if FM1B_UD_PROF
     uint32_t t0t;                          /* (UD_TICKS: the same) */
 #endif
     uint32_t sense;                        /* the last sense: key << 16 | ASC << 8 | ASCQ */
@@ -358,7 +362,7 @@ static int ud_read_next(void *buf, uint32_t wait_us)
         usb_msc_rx_req(0, 0);              /* (into the host's buffer: the next call's buf may be another) */
         ud.asked = 1;
         ud.t0 = plat_ms();
-#if FM1B_SD_PROF
+#if FM1B_UD_PROF
         ud.t0t = UD_TICKS();
 #endif
     }
@@ -378,7 +382,7 @@ static int ud_read_next(void *buf, uint32_t wait_us)
         }
     }
     ud.asked = 0;
-#if FM1B_SD_PROF
+#if FM1B_UD_PROF
     UD_MAX(UDS_WAIT, UD_TICKS() - ud.t0t);
 #endif
     if (r != 64)
@@ -509,6 +513,8 @@ static int ud_bench(uint32_t lba, uint32_t k, int hw, uint32_t *o)
     return 0;
 }
 
+#endif
+#if FM1B_UD_PROF
 void plat_drive_stats(uint32_t *v)         /* UDS_N values (plat.h) */
 {
     for (uint32_t i = 0; i < UDS_N; i++)
