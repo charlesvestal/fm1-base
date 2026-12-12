@@ -7,6 +7,7 @@ static uint8_t drv_sel;                    /* PLAT_DRIVE_* */
 void plat_drive_select(int drive)
 {
     drive = drive == PLAT_DRIVE_USB;
+    usb_host_prefer(drive ? UH_DEV_MSC : UH_DEV_MIDI);   /* (a hub's scan: the drive first, or a MIDI device first) */
     if (drive == drv_sel)
         return;
     plat_sd_stop();                        /* the files and the drive let go */

@@ -23,6 +23,9 @@ uint32_t plat_disk_idle_ms(void) { return 0; }
 
 /* ------------------------------------------------------------------ the stick, as usb_msc_* see it --- */
 enum { USB_MSC_ERR = -1, USB_MSC_STALL = -2, USB_MSC_GONE = -3 };
+enum { UH_DEV_NONE, UH_DEV_MIDI, UH_DEV_MSC };     /* (felucca-bsp usb_host.c's: the kind a hub's scan takes first) */
+static uint32_t host_prefer;
+static void usb_host_prefer(uint32_t cls) { host_prefer = cls; }
 #define UM_BLOCKS 4096u
 static struct {
     uint8_t *img;
