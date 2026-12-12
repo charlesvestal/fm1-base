@@ -272,6 +272,9 @@ void fm1_timer5_irq(void)
     if (sub % FM1B_T5_SCAN_DIV == FM1B_T5_SCAN_DIV - 1u)   /* (a slower input_hz: not on the app's tick) */
 #endif
         fm1_input_tick();
+#if FELUCCA_USB_HOST && FELUCCA_USB_HOST_MSC
+    usb_msc_tick();                                 /* a USB drive's packets, nested in the render too (usb_host.c) */
+#endif
     /* 2 kHz (2.5 at input_hz 5000): all USB SIE traffic lives here. This ISR now nests into the audio render (so the key
      * matrix keeps its rhythm, below); USB shares the MIDI queues with the audio ISR, so a poll that
      * falls inside the render waits for the first tick outside it, as it did before the nesting. */
