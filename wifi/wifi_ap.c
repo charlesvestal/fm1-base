@@ -271,12 +271,12 @@ static uint32_t ap_build_info(struct wifi_ap *ap, uint8_t fc0, const uint8_t ra[
     tx_buf[off++] = 0x01;
     tx_buf[off++] = ap->channel;
     if (beacon) {
-        tx_buf[off++] = 0x05;                       /* Tag 5: TIM, DTIM count 0, period 1, no group traffic buffered */
+        tx_buf[off++] = 0x05;                       /* Tag 5: TIM, DTIM count 0, period 1, no group traffic buffered, */
         tx_buf[off++] = 0x04;
         tx_buf[off++] = 0x00;
         tx_buf[off++] = 0x01;
         tx_buf[off++] = 0x00;
-        tx_buf[off++] = 0x00;
+        tx_buf[off++] = ap->tim;                    /* .. and the clients (AIDs 1..7) whose frames are held: power save */
     }
     memcpy(tx_buf + off, ap_ext_rates, sizeof(ap_ext_rates));
     off += sizeof(ap_ext_rates);
