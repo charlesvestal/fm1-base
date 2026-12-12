@@ -296,12 +296,24 @@ int wifi_sta_rx_eapol(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, ui
 
         /* Message 3 from AP: Key ACK=1, MIC=1 */
         if ((key_info & (1u << 7)) && (key_info & (1u << 8))) {
-            if (sta->state != WIFI_STA_STATE_WAIT_M3 || replay <= sta->replay_cnt)
+            /* Joined already: the AP sends it again when our Message 4 did not reach it. Unanswered, it gives up on us. */
+            int again = sta->state == WIFI_STA_STATE_CONNECTED;
+            if ((sta->state != WIFI_STA_STATE_WAIT_M3 && !again) || replay <= sta->replay_cnt)
                 return -1;
 
             if (verify_eapol_mic(sta->ptk.kck, pkt, len) != 0 || memcmp(pkt + 17, sta->anonce, 32) != 0) {
-                sta->state = WIFI_STA_STATE_FAILED;
+                if (!again)
+                    sta->state = WIFI_STA_STATE_FAILED;
                 return -1;
+            }
+
+            if (again) {
+                /* Only Message 4 again. The keys stay as they are: installed again, their packet numbers would start over,
+                 * which lets what is sent be decrypted (the KRACK attack). */
+                sta->replay_cnt = replay;
+                build_eapol_99(sta, pkt + 9, 0x030Au, tx_buf);
+                *tx_len = 99;
+                return 1;
             }
 
             /* If Key Data is encrypted, unwrap GTK */

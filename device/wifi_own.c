@@ -1028,6 +1028,16 @@ static void wc_on_join(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)
     if (wifi_sta_rx_frame(&wc.sta, f, len, own_frame(), &tx_len) == 1 && tx_len)
         wc_send(tx_len);                          /* (M2, M4: the station built them) */
 }
+static void wc_on_link(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /* joined, DHCP not yet: the AP's key frames
+                                                   * answered (Message 3 again when our Message 4 was lost, a group key) */
+{
+    uint32_t tx_len = 0;
+    (void)now;
+    if (len >= 24u && !memcmp(f + 10, wl.sta.bssid, 6))
+        wt_heard(rssi);
+    if (wifi_sta_rx_frame(&wl.sta, f, len, own_frame(), &tx_len) == 1 && tx_len)
+        wl_send(tx_len);
+}
 static void wc_drop_frame(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now) { (void)f, (void)len, (void)rssi, (void)now; }
 
 static void wc_leave(void)                        /* joined (UP, LINK): tell the AP (deauth, reason 3), the MAC's key cleared
@@ -1308,7 +1318,7 @@ static void wc_poll(void)                         /* once a main-loop pass: one 
         }
         break;
     case WC_LINK:
-        own_rx(wc_drop_frame, 24u);
+        own_rx(wc_on_link, 24u);
         if (now - wc.t0 >= WC_LINK_MS) {
             wl_start();                           /* DHCP, then the app's ports */
             wc_to(WC_UP);

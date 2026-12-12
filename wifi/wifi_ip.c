@@ -424,7 +424,9 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
     dhcp[2] = 0x06;                                 /* HLen 6 */
     dhcp[3] = 0x00;
     wip_write_u32_be(dhcp + 4, wip->dhcp_xid);
-    wip_write_u16_be(dhcp + 10, 0x8000u);           /* Broadcast flag */
+    /* The broadcast flag, every other try: a broadcast answer is sent once, so a weak signal loses it, where one to our
+     * MAC is sent again until we acknowledge it. That is asked for first, and broadcast for a server that cannot. */
+    wip_write_u16_be(dhcp + 10, (wip->dhcp_retries & 1u) ? 0x8000u : 0u);
     memcpy(dhcp + 28, wip->mac, 6);
 
     /* Magic Cookie (0x63, 0x82, 0x53, 0x63) */
