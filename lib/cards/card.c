@@ -208,16 +208,31 @@ static void dd_sector(const uint8_t *b, int ch, uint32_t skip, uint32_t n, int16
 cs_stat_t cs_stat;
 static uint8_t cs_buf0[CS_BOUNCE * 512] __attribute__((aligned(4)));   /* the pump's reads (DMA: aligned, main RAM) */
 static uint8_t *cs_buf = cs_buf0;
-static uint32_t cs_bn = CS_BOUNCE;               /* (its sectors: the app's bigger one, cs_bounce) */
+static uint8_t cs_bn = CS_BOUNCE;               /* (its sectors: the app's bigger one, cs_bounce) */
+static uint8_t cs_next_n = CS_BOUNCE;           /* (cs_bounce's, for the pump to take: beside cs_bn, no padding) */
 #define CS_BUF_BYTES (cs_bn * 512u)
 /* a bigger buffer for the pump's reads (main RAM, aligned, n sectors): a read up to n sectors at once, each card
  * command's 1-5 ms shared by more (4 a read kept the user's card at ~330-400 KB/s: three high notes on a long file ran
- * dry, 2026-12-09) */
+ * dry, 2026-12-09). b 0: the pump's own again. Called from the render or the main loop; the pump takes it at the
+ * start of its next pass (bounce_take), never during a read; cs_bounce_held says when a buffer given back is free */
+static uint8_t *volatile cs_next;          /* the buffer the pump takes next (cs_buf0: its own), 0 none */
 void cs_bounce(uint8_t *b, uint32_t n)
 {
-    if (b && n >= CS_BOUNCE) {
+    if (b && (n < CS_BOUNCE || n > 255u))
+        return;
+    cs_next_n = (uint8_t)(b ? n : CS_BOUNCE);
+    cs_next = b ? b : cs_buf0;
+}
+int cs_bounce_held(const uint8_t *b) { return cs_buf == b || cs_next == b; }
+static void bounce_take(void)              /* (main loop, between reads) */
+{
+    uint8_t *const b = cs_next;
+    if (b) {
+        cs_bn = b == cs_buf0 ? CS_BOUNCE : cs_next_n;
         cs_buf = b;
-        cs_bn = n;
+        __asm__ volatile("" ::: "memory");
+        cs_next = 0;                       /* (after: b is held, cs_bounce_held, until the pump is on it; a post this
+                                            * clears is posted again, synth.c) */
     }
 }
 static int fil_rd(void *ctx, uint32_t off, void *buf, uint32_t n)
@@ -990,6 +1005,7 @@ int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
 {
     uint32_t done = 0, tried = 0;
     int rc = 0, fresh = 0, waited = 0;
+    bounce_take();
     if (n > 32)
         n = 32;
     while (done < max_sec) {
@@ -1227,6 +1243,7 @@ int cs_pump(cs_stream_t *const *st, int n, uint32_t max_sec)
 {
     uint32_t done = 0, tried = 0;          /* tried: the streams with nothing to do this call (a bit each) */
     int rc = 0;
+    bounce_take();
     if (n > 32)
         n = 32;
     while (done < max_sec) {

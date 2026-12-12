@@ -12,7 +12,8 @@ enum { CS_E_IO = -1,                     /* the card or the file system failed *
        CS_E_FRAG = -5,                   /* in more than CS_RUNS pieces on the card */
        CS_E_EMPTY = -6,                  /* no frames */
        CS_E_PACK = -7 };                 /* the packed copy could not be written (the card full or read-only) */
-void cs_bounce(uint8_t *b, uint32_t n);   /* (card.c: a bigger buffer for the pump's reads, the app's) */
+void cs_bounce(uint8_t *b, uint32_t n);   /* (card.c: a bigger buffer for the pump's reads, the app's; 0: its own) */
+int cs_bounce_held(const uint8_t *b);     /* (... the pump may still read into b) */
 #ifndef CS_BOUNCE
 #define CS_BOUNCE 4                      /* sectors the pump reads at once at most (its buffer: 512 B each) */
 #endif
