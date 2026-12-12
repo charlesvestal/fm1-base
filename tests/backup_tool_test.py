@@ -101,6 +101,7 @@ class FakeFM1:
             got += r
             ln = struct.unpack_from("<H", r, 2)[0]
             pos += 8
+            ln = 0 if ln == B.LEFT else ln         # (left out)
             for k in range(0, ln, 512):
                 got += (yield (pos + k, min(512, ln - k)))
             pos += ln
@@ -263,6 +264,20 @@ def main(img_path):
     dev = FakeFM1(other)
     ok(run(["restore", path], dev, ask=lambda p: False) == 1 and dev.req is None,
        "not confirmed here: cancelled, nothing sent")
+
+    # parts the firmware couldn't reach (its card out): left out of the backup, said, restored as they are
+    part = B.build([(o, None if i >= 10 else d) for i, (o, d) in enumerate(objs)], magic=b"TSTB", version=3)
+    ok([d for _, d in B.parse(part)[1]] == [d for _, d in objs[:10]] + [None] * (len(objs) - 10) and
+       B.split(B.join(part, [("LSMP", b"abc")])) == (part, [("LSMP", b"abc")]), "parts left out: parsed, its sections found")
+    dev, out = FakeFM1(part), io.StringIO()
+    ok(run(["backup", path + "p", "--magic", "TSTB"], dev, out=out) == 0 and open(path + "p", "rb").read() == part and
+       "8 of 18 parts are not in this backup" in out.getvalue(), "... a backup: kept, and said")
+    dev, out = FakeFM1(other), io.StringIO()
+    ok(run(["restore", path + "p", "--yes"], dev, out=out) == 0 and dev.image == part and
+       "leaves those as they are" in out.getvalue(), "... a restore: sent whole, and said")
+    out = io.StringIO()
+    B.info(path + "p", out)
+    ok(out.getvalue().count("left out") == 8, "... info lists them")
 
     # a firmware's own tool: its kind (magic, version, parts, identity)
     kind = B.Kind(b"TSTB", 3, [o for o, _ in objs], lambda o: f"part {o}", "FM-1_11", "Template")

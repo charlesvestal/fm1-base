@@ -136,7 +136,7 @@ const PB = (() => {
   const OK_ADDR = 0xC0000000, ASK_ADDR = 0xC1000000, FAIL_ADDR = 0xCF000000;
   const NAME = FW.name, MAGIC = [...FW.magic].map((c) => c.charCodeAt(0)), VERSION = FW.version;   // app.h's
   const VERSION_MIN = Number.isInteger(FW.versionMin) ? FW.versionMin : VERSION;   // (unfilled: its own only)
-  const HEAD = 16, REC = 8, PAYLOAD_MAX = 3840, MAXDATA = 512;
+  const HEAD = 16, REC = 8, PAYLOAD_MAX = 3840, LEFT = 0xFFFF, MAXDATA = 512;
   const PLAYING = 10, DECLINED = 11, TIMEOUT = 13;
   const ID = FW.id;                                                // the firmware's package identity (its prefix)
   const DELAY = { poll: 500, idle: 10000, ask: 75000, first: 3000, hs: 1000, hsFull: 600 };   // ms, as fm1_backup.py
@@ -147,6 +147,7 @@ const PB = (() => {
     10: `${NAME} is playing`, 11: "HOME was pressed on the FM-1",
     12: `writing the last step (${NAME} finishes it when it's switched on again)`,
     13: "no answer on the FM-1 within a minute",
+    14: "the room in the FM-1's memory. If your FM-1 has a card, put it in and turn the FM-1 off and on",
   };
 
   function fail(code, msg) { const e = new Error(msg); e.code = code; return e; }
@@ -221,7 +222,8 @@ const PB = (() => {
     return /^[^_]+_\d+$/.test(txt) ? txt : null;
   }
 
-  // a backup file checked whole -> {flags, objs: [{obj, data}]}; throws (code "file") with what is wrong in plain words
+  // a backup file checked whole -> {flags, objs: [{obj, data, left}], left: how many the firmware couldn't reach and
+  // left out (device/backup.c BU_LEFT: a card's, the card out; a restore leaves them as they are)}; throws (code "file") with what is wrong in plain words
   function parse(image) {
     const bad = (m) => fail("file", m);
     if (image.length < HEAD + 4) throw bad(`This file is too short to be a ${NAME} backup.`);
@@ -238,13 +240,14 @@ const PB = (() => {
       if (pos + REC > image.length) throw bad("This backup is cut short.");
       const obj = u16(image, pos), ln = u16(image, pos + 2), crc = u32(image, pos + 4);
       pos += REC;
+      if (ln === LEFT && !crc) { objs.push({ obj, data: new Uint8Array(0), left: true }); continue; }
       if (ln > PAYLOAD_MAX || pos + ln + 4 > image.length) throw bad(`This backup is damaged (part ${k + 1}).`);
       if (crc32(image, pos, pos + ln) !== crc) throw bad(`This backup is damaged (part ${k + 1}: a byte changed).`);
       objs.push({ obj, data: image.subarray(pos, pos + ln) });
       pos += ln;
     }
     if (pos + 4 !== image.length || u32(image, pos) !== crc32(image, 0, pos)) throw bad("This backup is damaged (the whole file's check).");
-    return { flags, objs };
+    return { flags, objs, left: objs.filter((o) => o.left).length };
   }
   // a file -> {image: the backup itself, sections: [{tag, data}]}: the firmware's sections after the backup's own
   // CRC (EXTRAS); throws (code "file") on a damaged one. The backup itself is checked by parse.
@@ -253,7 +256,7 @@ const PB = (() => {
     let pos = HEAD;
     if (file.length >= HEAD) {
       const n = u16(file, 6);
-      for (let k = 0; k < n && pos + REC <= file.length; k++) pos += REC + u16(file, pos + 2);
+      for (let k = 0; k < n && pos + REC <= file.length; k++) { const ln = u16(file, pos + 2); pos += REC + (ln === LEFT ? 0 : ln); }
     }
     pos += 4;
     if (pos >= file.length) return { image: file, sections: [] };
@@ -385,7 +388,7 @@ const PB = (() => {
         onProgress(got.length);
       } else if (f.cmd === BU_END && f.body.length >= 10) {
         const n = u32(f.body, 0), crc = u32(f.body, 4), status = f.body[8], flags = f.body[9];
-        if (status) throw fail("flash", `${NAME} could not read its memory (status ${status}). Try again.`);
+        if (status) throw fail("flash", `${NAME} could not read everything it saves, in its memory or on its card (status ${status}). Try again.`);
         const image = Uint8Array.from(got);
         if (n !== image.length || crc !== crc32(image)) throw fail("lost", "The backup arrived damaged. Press Back up again.");
         try { parse(image); } catch (e) { throw fail("lost", `The backup arrived damaged (${e.message}). Press Back up again.`); }
@@ -459,6 +462,11 @@ class Link {
   }
   close() { this.input.onmidimessage = null; }
 }
+
+// a backup without the parts the firmware couldn't reach: what the page says after making one, and on opening one (the
+// firmware's own words in EXTRAS.left)
+const LEFT_SAID = { made: "Some of what you saved isn't in this backup, because the FM-1 couldn't reach it. If it has a card, put it in, turn the FM-1 off and on, and back up again.",
+                    opened: "Some parts were out of reach when it was made, so they aren't in it. Restoring leaves those as they are on the FM-1.", ...EXTRAS.left };
 
 const $ = (id) => document.getElementById(id);
 const bar = $("bar");
@@ -565,8 +573,10 @@ $("backup").addEventListener("click", async () => {
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     progress(null);
-    say(`Done. <b>${esc(name)}</b> is in your downloads. It holds ${esc(PB.summary(PB.parse(image).objs))}` +
-        sections.map((s) => `, and ${esc(s.ex.check(s.data))}`).join("") + "." +
+    const { objs, left } = PB.parse(image);
+    say(`Done. <b>${esc(name)}</b> is in your downloads. It holds ${esc(PB.summary(objs))}` +
+        sections.filter((s) => s.ex.what).map((s) => `, and ${esc(s.ex.check(s.data))}`).join("") + "." +
+        (left ? `<br><b>Not everything is in it.</b> ${esc(LEFT_SAID.made)}` : "") +
         (flags & 1 ? `<br>${esc(FW.name)} was playing, so changes it hadn't saved yet aren't in it. To include them, stop ${esc(FW.name)} and back up again.` : ""));
   } catch (e) {
     progress(null);
@@ -591,14 +601,15 @@ $("file").addEventListener("change", async (e) => {
   if (f) {
     try {
       const { image, sections } = PB.split(new Uint8Array(await f.arrayBuffer()));
-      const { flags, objs } = PB.parse(image);
+      const { flags, objs, left } = PB.parse(image);
       const known = sections.map((s) => ({ ...s, ex: EXTRAS.find((ex) => ex.tag === s.tag) })).filter((s) => s.ex);
       const checked = known.map((s) => ({ s, c: s.ex.check(s.data) }));   // (a {said, note}: left out, said why)
       const said = checked.map(({ c }) => `, and ${typeof c === "string" ? c : c.said}`).join("");
       const notes = checked.filter(({ c }) => typeof c !== "string").map(({ c }) => c.note);
       const missing = EXTRAS.filter((ex) => ex.what && !known.some((s) => s.ex === ex));   // (a mark: not missed)
-      picked = { image, sections: checked.filter(({ c }) => typeof c === "string").map(({ s }) => s), notes, name: f.name };
+      picked = { image, left, sections: checked.filter(({ c }) => typeof c === "string").map(({ s }) => s), notes, name: f.name };
       info.innerHTML = `<b>${esc(f.name)}</b>: ${esc(PB.summary(objs))}${esc(said)}${flags & 1 ? `, taken while ${esc(FW.name)} was playing` : ""}.` +
+        (left ? ` ${esc(LEFT_SAID.opened)}` : "") +
         (missing.length ? ` It doesn't hold ${esc(missing.map((ex) => ex.what).join(" or "))}, so ${missing.length > 1 ? "those stay" : "they stay"} as they are.` : "") +
         notes.map((n) => ` ${esc(n)}`).join("");
       info.hidden = false;
@@ -614,7 +625,7 @@ $("file").addEventListener("change", async (e) => {
 
 $("restore").addEventListener("click", () => {
   if (busy || !picked) return;
-  $("askText").innerHTML = `Replace everything on ${esc(FW.name)} with <b>${esc(picked.name)}</b>? ${esc(FW.name)} asks too, on its screen.`;
+  $("askText").innerHTML = `Replace ${picked.left ? "what's in this backup" : "everything"} on ${esc(FW.name)} with <b>${esc(picked.name)}</b>? ${esc(FW.name)} asks too, on its screen.`;
   $("ask").hidden = false;
   $("askYes").focus();
 });
@@ -655,6 +666,7 @@ $("askYes").addEventListener("click", async () => {
     else if (code === PB.PLAYING) say(`<b>STOP FIRST.</b> ${esc(FW.name)} is playing. Press <kbd>PLAY</kbd> on the FM-1 to stop it, then press Restore again. Nothing changed.`, "err");
     else if (code === PB.TIMEOUT) say("Not restored. Nobody answered on the FM-1 within a minute. Nothing changed. Press Restore again, then press <kbd>SEL</kbd> on the FM-1.", "err");
     else if (code === PB.DECLINED) say("Not restored. <kbd>HOME</kbd> was pressed on the FM-1. Nothing changed.", "err");
+    else if (code === 4 && picked.left) say(`Not restored. This ${esc(FW.name)} can't take a backup that leaves parts out. Update it on the Install page, then restore again. Nothing changed.`, "err");
     else say(`Not restored. There was a problem with ${esc(PB.ERRORS[code] || "code " + code)}.` + (code === 12 ? "" : " Nothing changed. Try again."), "err");
   } catch (e) {
     progress(null);

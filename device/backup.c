@@ -8,14 +8,17 @@
  *   head  the app's magic (APP_BACKUP_MAGIC), u16 its version (APP_BACKUP_VERSION), u16 the count of objects,
  *         u32 flags (bit 0: taken while playing, changes not yet saved left out), u32 CRC-32 of the 12 bytes before
  *   the records, in APP_BACKUP_OBJS's order: u16 object id, u16 length, u32 CRC-32 of the payload, the payload
- *         (length 0: the object absent; a restore makes it absent)
+ *         (length 0: the object absent; a restore makes it absent. Length BU_LEFT, CRC 0, no payload: left out, the
+ *         app's and out of reach at the backup (APP_BACKUP_ELSEWHERE: the card out); a restore leaves it as it is. A
+ *         firmware or a tool from before 2026-12-12 refuses a file with one)
  *   tail  u32 CRC-32 of everything before
  * (CRC-32: zlib's, as storage.c's st_crc32)
  *
  * Backup (cmd 0x42 from the host, body the app's magic): the device streams the image from its main loop, one frame
  * at a time (cmd 0x42, body: u32 offset + up to BU_CHUNK bytes; 161 wire bytes, 54 packets: it fits the SysEx TX
  * ring whole, so a frame never waits and the notes between frames go out as ever), then cmd 0x43 (u32 length, u32
- * CRC-32 of the whole image, u8 status, u8 flags). It plays on meanwhile. Stopped, what is not saved yet is saved
+ * CRC-32 of the whole image, u8 status: 0, or 1 an object could not be read, the backup given up; u8 flags). It plays
+ * on meanwhile. Stopped, what is not saved yet is saved
  * first (app_backup_flush); the app does not save until the stream ends (app_backup_hold). Each object is read from
  * the flash at its turn (one in RAM at a time).
  *
@@ -87,13 +90,14 @@ static const uint16_t bu_objs[] = APP_BACKUP_OBJS;
 #define BU_NOBJ ((uint32_t)(sizeof bu_objs / sizeof bu_objs[0]))
 #define BU_HEAD 16u
 #define BU_REC 8u
+#define BU_LEFT 0xFFFFu                               /* a record's length: the object left out */
 #define BU_CHUNK 128u                                 /* a backup frame's data */
 #define BU_STALL_MS 2000u                             /* no frame out for this long: the backup given up */
 #define BU_MAXIMG (BU_HEAD + BU_NOBJ * (BU_REC + ST_PAYLOAD_MAX) + 4u)
 #define RS_REC 0x000E1000u                            /* the journal record: the update's staging area's 2nd sector */
 #define RS_REC_MAGIC 0x31534C50u                      /* "PLS1" */
 enum { RS_E_SIZE = 1, RS_E_FETCH, RS_E_HEAD, RS_E_OBJ, RS_E_CRC, RS_E_TOTAL, RS_E_ERASE, RS_E_PROG, RS_E_VERIFY,
-       RS_E_PLAYING, RS_E_NO, RS_E_COMMIT, RS_E_TIMEOUT };
+       RS_E_PLAYING, RS_E_NO, RS_E_COMMIT, RS_E_TIMEOUT, RS_E_ROOM };
 enum { RS_ASK_HOME = 0, RS_ASK_PLAYING = -1, RS_ASK_TIMEOUT = -2 };   /* rs_ask's answers but yes (1): all "not now" once,
                                                                       * one code, so a decline nobody made could not be told apart */
 
@@ -177,6 +181,7 @@ static int bu_frame(uint32_t cmd, const uint8_t *body, uint32_t n)   /* ota.c's 
 static int bu_next(void)
 {
     st_hdr_t h;
+    uint32_t left = 0;
     switch (bu.state) {
     case BU_S_HEAD:
         bu_wr32(bu.seg, BU_MAGIC);
@@ -203,10 +208,10 @@ static int bu_next(void)
         {
             uint32_t al, ac;
             const int w = app_backup_get(bu_obj(bu.i), &al, &ac);
-            if (w < 0) {                              /* (the app's, out of reach now: the card out) */
-                bu.state = BU_S_END;
+            if (w == -1)                              /* (the app's, out of reach now: the card out) */
+                left = 1;
+            else if (w < 0)                           /* (it can't be read) */
                 return -1;
-            }
             if (w > 0) {
                 bu.app = 1;
                 bu.len = al;
@@ -214,7 +219,7 @@ static int bu_next(void)
                 h.crc = ac;
             }
         }
-        if (!bu.app)
+        if (!bu.app && !left)
 #endif
         {
             int c = st_current(bu_obj(bu.i), &h);     /* (its payload checked against h.crc) */
@@ -225,8 +230,8 @@ static int bu_next(void)
                 h.crc = 0;
         }
         bu_wr16(bu.seg, bu_obj(bu.i));
-        bu_wr16(bu.seg + 2, bu.len);
-        bu_wr32(bu.seg + 4, h.crc);
+        bu_wr16(bu.seg + 2, left ? BU_LEFT : bu.len);
+        bu_wr32(bu.seg + 4, left ? 0u : h.crc);
         bu.p = bu.seg;
         bu.n = BU_REC;
         bu.state = BU_S_BODY;
@@ -263,6 +268,17 @@ static void bu_stop(void)
     bu_hold(0);
 }
 
+static void bu_end(uint32_t status)                   /* the end: the length and the whole image's CRC-32 */
+{
+    uint8_t b[10];
+    bu_wr32(b, bu.off);
+    bu_wr32(b + 4, bu.crc);
+    b[8] = (uint8_t)status;
+    b[9] = bu.flags;
+    bu_frame(BU_END, b, sizeof b);
+    bu_stop();
+}
+
 /* the main loop: the next frame when the ring has room for it (one frame a pass) */
 static void bu_step(void)
 {
@@ -282,7 +298,7 @@ static void bu_step(void)
         if (!bu.n) {
             const int r = bu_next();
             if (r < 0) {
-                bu_stop();                            /* (the host sees no end: the backup failed) */
+                bu_end(1);
                 return;
             }
             if (!r)
@@ -296,7 +312,7 @@ static void bu_step(void)
 #else
             if (st_read(bu.at, b + 4 + n, k)) {
 #endif
-                bu_stop();                            /* (the host sees no end: the backup failed) */
+                bu_end(1);
                 return;
             }
             bu.at += k;
@@ -316,12 +332,7 @@ static void bu_step(void)
         bu.last = ota_now_ms();
         return;
     }
-    bu_wr32(b, bu.off);                               /* the end: the length and the whole image's CRC-32 */
-    bu_wr32(b + 4, bu.crc);
-    b[8] = 0;
-    b[9] = bu.flags;
-    bu_frame(BU_END, b, 10);
-    bu_stop();
+    bu_end(0);
 }
 
 /* ------------------------------------------------------------ restore --- */
@@ -352,6 +363,7 @@ static void rs_head(const rs_ent_t *e, st_hdr_t *h)   /* the header storage.c wo
 /* object e->obj's payload (bu_buf, e->len bytes) into the copy its next save would take, without its header (so
  * not there yet for st_load); the seq that will make it current */
 #define RS_DROP 0xFFFFu                               /* a pooled object's entry: none (its copies erased) */
+#define RS_KEEP 0xFFFEu                               /* an entry left out of the backup: its object stays as it is */
 #ifdef APP_STORE_POOL
 static uint32_t rs_taken;                             /* the pool's sectors this restore staged into */
 _Static_assert(APP_STORE_POOL_N <= 32u, "rs_taken: a bit a pool sector");
@@ -388,6 +400,7 @@ static int rs_stage(rs_ent_t *e)
             e->copy = RS_DROP;
             return 0;
         }
+        e->copy = 0;                                  /* (rs_late: rs_rewrite finds its sector) */
         if (rs_late)
             return 0;
         for (i = 0; i < RS_POOL_ROOM && ((rs_taken >> i & 1u) || st_pool_rank(0xFFFFu, i) == 0xFFu); i++)
@@ -439,7 +452,7 @@ static int rs_heads(void)
         st_hdr_t h, f;
         const rs_ent_t *e = &rs_rec.e[i];
         uint32_t base;
-        if (e->copy == RS_DROP)
+        if (e->copy == RS_DROP || e->copy == RS_KEEP)
             continue;
         base = st_sector(e->obj, e->copy);
         rs_head(e, &h);
@@ -453,7 +466,7 @@ static int rs_heads(void)
                                                        * already: the highest seq) */
         st_hdr_t h;
         const rs_ent_t *e = &rs_rec.e[i];
-        if (!st_pooled(e->obj))
+        if (!st_pooled(e->obj) || e->copy == RS_KEEP)
             continue;
         for (uint32_t j = 0; j < st_pool_scan; j++)
             if (j != e->copy && st_head(e->obj, j, &h) == 0 && st_erase(APP_STORE_POOL_BASE + j * ST_SECTOR))
@@ -463,7 +476,10 @@ static int rs_heads(void)
     for (uint32_t i = 0; i < BU_NOBJ; i++) {          /* each the current copy now (a dropped one: none) */
         st_hdr_t h;
         const rs_ent_t *e = &rs_rec.e[i];
-        int cur = st_current(e->obj, &h);
+        int cur;
+        if (e->copy == RS_KEEP)
+            continue;
+        cur = st_current(e->obj, &h);
         if (e->copy == RS_DROP ? cur >= 0
                                : cur != (int)e->copy || h.seq != e->seq || h.crc != e->crc || h.len != e->len)
             rc = -1;
@@ -472,7 +488,7 @@ static int rs_heads(void)
 }
 
 #ifdef APP_STORE_POOL                                /* a pooled object's copy in a record: past the pool, not RS_DROP */
-#define RS_COPY_BAD(c) ((c) != RS_DROP && (c) >= APP_STORE_POOL_N)
+#define RS_COPY_BAD(c) ((c) != RS_DROP && (c) != RS_KEEP && (c) >= APP_STORE_POOL_N)
 #else                                                 /* (no pool: c >= 0 would fail -Wtype-limits) */
 #define RS_COPY_BAD(c) ((c) != RS_DROP)
 #endif
@@ -494,7 +510,7 @@ static int rs_boot(void)
     for (i = 0; i < BU_NOBJ; i++)                     /* (a record of objects storage.c does not have: ignored) */
         if (rs_rec.e[i].obj != bu_obj(i) || rs_rec.e[i].len > ST_PAYLOAD_MAX ||
             (st_pooled(rs_rec.e[i].obj) ? RS_COPY_BAD(rs_rec.e[i].copy)
-                                        : rs_rec.e[i].copy > 1u)) {
+                                        : rs_rec.e[i].copy > 1u && rs_rec.e[i].copy != RS_KEEP)) {
             rs_rec_erase();
             return 0;
         }
@@ -532,6 +548,24 @@ static int rs_commit(void)
 }
 
 #ifdef APP_STORE_POOL
+#ifndef RS_FITS_N
+#define RS_FITS_N APP_STORE_POOL_N                    /* (a test's: fewer) */
+#endif
+/* rs_late: the pool's sectors hold what is left after the old copies go: the backup's objects (those not the app's) and
+ * the ones that stay (left out of the backup, or not its) */
+static int rs_fits(void)
+{
+    uint32_t n = 0;
+    for (uint32_t o = APP_STORE_POOL_OBJ0; o < ST_POOL_LAST; o++) {
+        st_hdr_t h;
+        const rs_ent_t *e = 0;
+        for (uint32_t i = 0; i < BU_NOBJ && !e; i++)
+            if (rs_rec.e[i].obj == o)
+                e = &rs_rec.e[i];
+        n += e && e->copy != RS_KEEP ? e->copy != RS_DROP : st_current(o, &h) >= 0;
+    }
+    return n <= RS_FITS_N;
+}
 /* the pool's restore after the question when the pool had no room to stage the backup (rs_late): the copies of every pooled object the backup holds erased (a pooled object
  * it does not, the radio's keys say, kept), then each object of the image (fetched again, each record's CRC checked
  * again) saved; 0 = done */
@@ -539,7 +573,7 @@ static int rs_rewrite(void)
 {
     uint32_t pos = BU_HEAD, i, k;
     for (i = 0; i < BU_NOBJ; i++)
-        if (st_pooled(bu_obj(i)) && st_pool_drop(bu_obj(i)))
+        if (st_pooled(bu_obj(i)) && rs_rec.e[i].copy != RS_KEEP && st_pool_drop(bu_obj(i)))
             return RS_E_ERASE;
     for (i = 0; i < BU_NOBJ; i++) {
         uint8_t r[BU_REC];
@@ -554,6 +588,8 @@ static int rs_rewrite(void)
         pos += BU_REC;
         len = bu_rd16(r + 2);
         crc = bu_rd32(r + 4);
+        if (bu_rd16(r) == bu_obj(i) && len == BU_LEFT && rs_rec.e[i].copy == RS_KEEP)
+            continue;
         if (bu_rd16(r) != bu_obj(i) || len > ST_PAYLOAD_MAX)
             return RS_E_OBJ;
         for (k = 0; k < len; k += 512u) {
@@ -646,6 +682,11 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
         e->obj = (uint16_t)bu_rd16(r);
         e->len = bu_rd16(r + 2);
         e->crc = bu_rd32(r + 4);
+        if (e->obj == bu_obj(i) && e->len == BU_LEFT && !e->crc) {   /* left out: the object stays as it is */
+            e->len = 0;
+            e->copy = RS_KEEP;
+            continue;
+        }
         if (e->obj != bu_obj(i) || e->len > ST_PAYLOAD_MAX || pos + e->len + 4u > len) {
             rc = RS_E_OBJ;
             goto out;
@@ -678,6 +719,12 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
             goto out;
         }
     }
+#ifdef APP_STORE_POOL
+    if (rs_late && !rs_fits()) {
+        rc = RS_E_ROOM;
+        goto out;
+    }
+#endif
     if (rs_playing()) {                               /* (started meanwhile: MIDI start) */
         rc = RS_E_PLAYING;
         goto out;

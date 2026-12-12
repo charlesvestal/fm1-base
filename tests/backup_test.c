@@ -41,9 +41,24 @@ enum { OBJ_PROJ, OBJ_PANEL, OBJ_SONGS, OBJ_PAT0, OBJ_KEYS = OBJ_PAT0 + 16, OBJ_N
 #endif
 #ifdef BACKUP_TEST_NOROOM                /* the pool with no room to stage a restore (backup.c rs_late) */
 #define RS_POOL_ROOM 2u
+static unsigned fits_n = 24u;
+#define RS_FITS_N fits_n
 #endif
 #define APP_BACKUP_MAGIC 0x42545354u     /* "TSTB" */
 #define APP_BACKUP_VERSION 3u
+
+#ifdef BACKUP_TEST_ELSEWHERE             /* the slots from GONE0 on are the app's, on its card: out (gone), or broken */
+#define APP_BACKUP_ELSEWHERE
+#define GONE0 (OBJ_PAT0 + 8)
+static int gone, broken;
+static int app_backup_get(uint32_t obj, uint32_t *len, uint32_t *crc)
+{
+    (void)len, (void)crc;
+    return broken && obj == GONE0 + 2 ? -2 : gone && obj >= GONE0 ? -1 : 0;
+}
+static int app_backup_read(uint32_t obj, uint32_t off, void *dst, uint32_t n) { (void)obj, (void)off, (void)dst, (void)n; return -1; }
+static int app_backup_put(uint32_t obj, const void *src, uint32_t len) { (void)obj, (void)src, (void)len; return 0; }
+#endif
 
 static uint8_t nor[0x100000];
 static int fails, cut_at = -1, ops, fetch_left = -1, flip_at = -1, playing, play_after = -1, answer = 1;
@@ -282,6 +297,36 @@ static int restore(void)
     nnotes = 0;
     fetches = 0;
     return restore_rx(img_n, bu_crc(0, img, img_n), 0);
+}
+
+/* img without object `from`'s record on: each left out (BU_LEFT), the CRCs made again */
+static void leave_out(uint32_t from)
+{
+    uint32_t p = BU_HEAD, w = BU_HEAD;
+    for (uint32_t i = 0; i < BU_NOBJ; i++) {
+        const uint32_t len = bu_rd16(img + p + 2);
+        if (bu_obj(i) >= from) {
+            bu_wr16(img + w, bu_obj(i));
+            bu_wr16(img + w + 2, BU_LEFT);
+            bu_wr32(img + w + 4, 0);
+            w += BU_REC;
+        } else {
+            memmove(img + w, img + p, BU_REC + len);
+            w += BU_REC + len;
+        }
+        p += BU_REC + len;
+    }
+    bu_wr32(img + w, bu_crc(0, img, w));
+    img_n = w + 4u;
+}
+/* what a restore of a backup without the objects from `from` on gives: the others from a, those from b */
+static void merged(set_t *m, const set_t *a, const set_t *b, uint32_t from)
+{
+    for (uint32_t i = 0; i < BU_NOBJ; i++) {
+        const set_t *s = bu_obj(i) >= from ? b : a;
+        m->n[i] = s->n[i];
+        memcpy(m->d[i], s->d[i], ST_PAYLOAD_MAX);
+    }
 }
 
 int main(int argc, char **argv)
@@ -623,6 +668,101 @@ int main(int argc, char **argv)
 #endif
         check("... the panel's calibration untouched through all of it", panel_same());
     }
+    /* ---- a backup with objects left out (the app's, out of reach): a restore changes the others alone */
+    {
+        static uint8_t start[sizeof nor];
+        static set_t want;
+        const uint32_t from = OBJ_PAT0 + 8;
+        int k, total, mixed = 0, done = 0;
+        save(OBJ_PROJ, 140, 4);
+        save(OBJ_SONGS, 3000, 5);
+        save(OBJ_PAT0 + 1, 2000, 6);
+        save(OBJ_PAT0 + 12, 222, 7);
+        save(OBJ_PAT0 + 15, 3840, 8);
+        snap(&set_b);
+#ifdef BACKUP_TEST_ELSEWHERE
+        {                                         /* made by the device: the records, then an object that can't be read */
+            uint32_t n;
+            leave_out(from);                      /* (set A's, for the restore below) */
+            n = bu_rd16(img + 6);
+            gone = 1;
+            backup(0);
+            gone = 0;
+            uint32_t pos = BU_HEAD, left = 0, whole = 1;
+            for (uint32_t i = 0; i < BU_NOBJ; i++) {
+                const uint32_t len = bu_rd16(got + pos + 2);
+                if (bu_obj(i) >= from)
+                    left += len == BU_LEFT && !bu_rd32(got + pos + 4);
+                else
+                    whole &= (int)len == (set_b.n[i] < 0 ? 0 : set_b.n[i]);
+                pos += BU_REC + (len == BU_LEFT ? 0u : len);
+            }
+            check("the app's objects out of reach: left out, the others whole, status 0",
+                  end_seen && !end_status && !gap && left == 8 && whole && n == BU_NOBJ && pos + 4u == got_n &&
+                  end_len == got_n && end_crc == bu_crc(0, got, got_n));
+            broken = 1;
+            backup(0);
+            broken = 0;
+            check("an object that can't be read: an end frame with status 1, the autosave free",
+                  end_seen && end_status == 1 && !gap && !holding);
+        }
+#else
+        leave_out(from);
+#endif
+        merged(&want, &set_a, &set_b, from);
+        memcpy(start, nor, sizeof nor);
+        answer = 1;
+        ops = 0;
+        cut_at = 1 << 30;
+        rc = restore();
+        total = ops;
+        cut_at = -1;
+        snap(&now);
+        check("a backup with objects left out: restored, those as they were", rc == 0 && same(&now, &want) && !same(&now, &set_a));
+        for (k = 0; k < total; k++) {             /* a power cut at each write: those left out never touched */
+            memcpy(nor, start, sizeof nor);
+#ifdef APP_STORE_POOL
+            st_pool_scan = APP_STORE_POOL_OLD;
+            st_pool_boot();
+#endif
+            ops = 0;
+            cut_at = k;
+            if (!setjmp(cut)) {
+                restore();
+                mixed++;
+                continue;
+            }
+            cut_at = -1;
+            rs_boot();
+#ifdef APP_STORE_POOL
+            st_pool_scan = APP_STORE_POOL_OLD;
+            st_pool_boot();
+#endif
+            snap(&now);
+            for (uint32_t i = 0; i < BU_NOBJ; i++)
+                if (bu_obj(i) >= from && (now.n[i] != set_b.n[i] ||
+                                          (now.n[i] > 0 && memcmp(now.d[i], set_b.d[i], (size_t)now.n[i]))))
+                    mixed++;
+            done += same(&now, &want);
+            ops = 0;
+            if (restore() != 0 || (snap(&now), !same(&now, &want)))
+                mixed++;
+        }
+        cut_at = -1;
+        printf("  %d flash writes, finished at the boot after %d of the cuts\n", total, done);
+        check("... a power cut at each write: those left out never change; restoring again finishes it", !mixed);
+    }
+#if defined APP_STORE_POOL && defined BACKUP_TEST_NOROOM
+    {                                             /* more than the pool's sectors hold: refused before the question */
+        snap(&set_b);
+        fits_n = 8;                               /* (the backup's 5 in the pool, the 8 left out, the radio's keys: more) */
+        asks = 0;
+        rc = restore();
+        fits_n = 24;
+        snap(&now);
+        check("more than the pool holds: RS_E_ROOM, never asked, nothing changed", rc == RS_E_ROOM && !asks && same(&now, &set_b));
+    }
+#endif
     printf("%s\n", fails ? "BACKUP TEST FAILED" : "backup test passed");
     return fails != 0;
 }

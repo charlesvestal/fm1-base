@@ -250,6 +250,8 @@ run backup-noroom sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function
     -o $OUT/backup_noroom_test tests/backup_test.c && $OUT/backup_noroom_test"   # a pool with no room to stage (rs_late)
 run backup-appbuf sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 -DBACKUP_TEST_POOL -DBACKUP_TEST_APPBUF \
     -o $OUT/backup_appbuf_test tests/backup_test.c && $OUT/backup_appbuf_test"   # the app's buffer lent (APP_BACKUP_BUF)
+run backup-elsewhere sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -O2 -DBACKUP_TEST_POOL -DBACKUP_TEST_ELSEWHERE \
+    -o $OUT/backup_elsewhere_test tests/backup_test.c && $OUT/backup_elsewhere_test"   # objects the app keeps elsewhere, out of reach
 run backup-tool "$PY" tests/backup_tool_test.py $OUT/backup.bin
 # fm1.toml lcd_panel: device/lcd.c's init table walked with and without the panel's setup, and the build's flag
 run lcd-panel "$PY" tests/lcd_panel_test.py

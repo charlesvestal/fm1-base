@@ -19,7 +19,9 @@ USB? SEL yes, HOME no. A cut cable, a damaged file, another firmware's or anothe
 nothing.
 
 The file (little-endian): the magic, u16 version, u16 count, u32 flags (bit 0: taken while playing), u32 CRC-32 of
-those 12 bytes; each object: u16 id, u16 length, u32 CRC-32, the payload; u32 CRC-32 of everything before.
+those 12 bytes; each object: u16 id, u16 length, u32 CRC-32, the payload; u32 CRC-32 of everything before. A length of
+0xFFFF (CRC 0, no payload): an object the firmware couldn't reach (LOOM-8 SD's projects on the card, the card out), left
+out of the backup; a restore leaves it as it is on the FM-1.
 After that a file may carry the firmware's own sections, which the web backup page reads and writes over the
 firmware's own SysEx (web/backup/index.html EXTRAS: LOOM-8's samples): each a 4-letter tag, u32 length, the bytes,
 u32 CRC-32 of the bytes. This tool restores the backup itself and leaves the sections alone (split, the firmware's
@@ -47,6 +49,7 @@ RS_REQ, BU_REQ, BU_END = 0x41, 0x42, 0x43
 OK_ADDR, ASK_ADDR, FAIL_ADDR = 0xC0000000, 0xC1000000, 0xCF000000
 HEAD, REC, PAYLOAD_MAX = 16, 8, 3840
 PLAYING, DECLINED, TIMEOUT = 10, 11, 13
+LEFT = 0xFFFF                                     # a record's length: left out (its payload None here)
 DELAY = {"poll": 0.5, "idle": 10.0, "ask": 75.0, "first": 3.0}
 EXIT = dict(I.EXIT, playing=5)
 
@@ -76,7 +79,7 @@ class Kind:
 
     def summary(self, objs):
         used = sum(1 for _, d in objs if d)
-        return f"{sum(len(d) for _, d in objs)} bytes: {used} of {len(objs)} parts hold something"
+        return f"{sum(len(d or b'') for _, d in objs)} bytes: {used} of {len(objs)} parts hold something"
 
 
 ANY = Kind()
@@ -111,9 +114,16 @@ def parse_frame(pkt):
     return u[2], u[6:6 + n]
 
 
+def left_out(objs):
+    """the note for a backup without some of its parts ("" when it has all)"""
+    n = sum(1 for _, d in objs if d is None)
+    return (f"{n} of {len(objs)} parts are not in this backup: the FM-1 couldn't reach them, as when its card is out. "
+            "A restore leaves those as they are") if n else ""
+
+
 def parse(image, kind=ANY):
-    """check a backup file whole -> (flags, [(obj, payload)]); BackupError if it is not one (of kind's) or is
-    damaged"""
+    """check a backup file whole -> (flags, [(obj, payload)]), a payload None for an object left out; BackupError if it
+    is not one (of kind's) or is damaged"""
     what = f"a {kind.name} backup" if kind.magic else "a backup"
     if len(image) < HEAD + 4:
         raise BackupError(f"too short for {what}")
@@ -136,6 +146,9 @@ def parse(image, kind=ANY):
         obj, ln, crc = struct.unpack_from("<HHI", image, pos)
         pos += REC
         part = kind.names(want if want is not None else obj)
+        if ln == LEFT and not crc and (want is None or obj == want):
+            objs.append((obj, None))
+            continue
         if (want is not None and obj != want) or ln > PAYLOAD_MAX or pos + ln + 4 > len(image):
             raise BackupError(f"part {part}: a wrong header")
         data = image[pos:pos + ln]
@@ -157,7 +170,8 @@ def split(data):
         for _ in range(n):
             if pos + REC > len(data):
                 break
-            pos += REC + struct.unpack_from("<H", data, pos + 2)[0]
+            ln = struct.unpack_from("<H", data, pos + 2)[0]
+            pos += REC + (0 if ln == LEFT else ln)
     pos += 4
     if pos >= len(data):
         return bytes(data), []
@@ -195,6 +209,9 @@ def build(objs, flags=0, magic=None, version=None, kind=ANY):
     head = magic + struct.pack("<HHI", version, len(objs), flags)
     out = bytearray(head + struct.pack("<I", zlib.crc32(head)))
     for obj, data in objs:
+        if data is None:
+            out += struct.pack("<HHI", obj, LEFT, 0)
+            continue
         out += struct.pack("<HHI", obj, len(data), zlib.crc32(data)) + data
     out += struct.pack("<I", zlib.crc32(out))
     return bytes(out)
@@ -250,7 +267,7 @@ def receive(link, out, kind=ANY):
             n, crc, status, flags = struct.unpack_from("<IIBB", body)
             print(file=out)
             if status:
-                raise I.InstallError("badreq", f"the FM-1 could not read its flash (status {status})")
+                raise I.InstallError("badreq", f"the FM-1 could not read all it saves, in its memory or on its card (status {status})")
             if n != len(got) or crc != zlib.crc32(got):
                 raise I.InstallError("lost", "the backup arrived damaged: run this again")
             return bytes(got)
@@ -285,6 +302,8 @@ def backup(backend, path, port=None, out=sys.stdout, kind=ANY, magic=None):
     if flags & 1:
         print(f"note: {kind.who} was playing, so changes it had not saved yet are not in it (stop, then back up "
               "again to have them)", file=out)
+    if left_out(objs):
+        print(f"note: {left_out(objs)}. Put the card in, turn the FM-1 off and on, and back up again to have them", file=out)
     return 0
 
 
@@ -331,7 +350,8 @@ def errors(kind):
             7: "a flash erase", 8: "a flash write", 9: "the read-back (the flash does not hold what was written)",
             10: f"{kind.who} is playing: STOP FIRST, then restore", 11: "answered HOME (no) on the FM-1",
             12: "writing the headers (the FM-1 finishes it when switched on again)",
-            13: "no answer on the FM-1 within a minute"}
+            13: "no answer on the FM-1 within a minute",
+            14: "no room in the FM-1's memory for all of it (with a card: put it in, turn the FM-1 off and on, then restore again)"}
 
 
 def restore(backend, path, port=None, yes=False, ask=I.ask_tty, out=sys.stdout, kind=ANY):
@@ -346,6 +366,8 @@ def restore(backend, path, port=None, yes=False, ask=I.ask_tty, out=sys.stdout, 
     except BackupError as e:
         raise I.InstallError("badpkg", f"{path}: {e}")
     print(f"backup: {kind.summary(objs)}", file=out)
+    if left_out(objs):
+        print(f"note: {left_out(objs)}", file=out)
     if sections:
         print(f"note: its section{'s' if len(sections) > 1 else ''} {', '.join(t for t, _ in sections)} "
               f"({sum(len(b) for _, b in sections)} bytes) {'are' if len(sections) > 1 else 'is'} not restored by "
@@ -394,7 +416,8 @@ def info(path, out=sys.stdout, kind=ANY):
         f"{struct.unpack_from('<H', image, 4)[0]})"
     print(f"{path}: {what}, {kind.summary(objs)}" + (" (taken while playing)" if flags & 1 else ""), file=out)
     for o, d in objs:
-        print(f"  {kind.names(o):10s} {len(d):5d} bytes" if d else f"  {kind.names(o):10s}     -", file=out)
+        print(f"  {kind.names(o):10s} {len(d):5d} bytes" if d else
+              f"  {kind.names(o):10s}     " + ("-" if d is not None else "left out"), file=out)
     for tag, body in sections:
         print(f"  section {tag} {len(body)} bytes (the firmware's own: not restored by this tool)", file=out)
     return 0

@@ -2529,6 +2529,12 @@ static size_t sim_backup_image(void)              /* the image into sim_img: its
 #ifdef APP_BACKUP_ELSEWHERE
         uint32_t ac;
         const int w = app_backup_get(o, &len, &ac);   /* (the app's: elsewhere, as backup.c asks) */
+        if (w == -1) {                                /* (left out: backup.c BU_LEFT) */
+            r[0] = (uint8_t)o, r[1] = (uint8_t)(o >> 8), r[2] = r[3] = 0xFF;
+            sim_wr32(r + 4, 0);
+            n += 8;
+            continue;
+        }
         if (w < 0 || (w > 0 && len && app_backup_read(o, 0, r + 8, len)))
             return 0;
         if (!w) {
@@ -2576,6 +2582,8 @@ static int sim_restore_image(size_t n)            /* sim_img's n bytes: 0, or ba
     for (int i = 0; i < nf; i++) {                /* all checked before anything changes */
         const uint8_t *r = sim_img + pos;
         uint32_t len = r[2] | r[3] << 8;
+        if (len == 0xFFFFu && !sim_rd32(r + 4))      /* (left out) */
+            len = 0;
         if (pos + 8 + len + 4 > n || (uint32_t)(r[0] | r[1] << 8) != sim_objs[i] || len > PLAT_STORE_MAX)
             return 4;
         if (sim_rd32(r + 4) != sim_crc32(0, r + 8, len))
@@ -2590,6 +2598,10 @@ static int sim_restore_image(size_t n)            /* sim_img's n bytes: 0, or ba
         uint32_t o = sim_objs[i], len = i < nf ? (uint32_t)(r[2] | r[3] << 8) : 0u;   /* (past an older image's: none) */
         if (i >= nf) {
             store_len[o] = -1;
+            continue;
+        }
+        if (len == 0xFFFFu) {                        /* (left out: as it is) */
+            pos += 8;
             continue;
         }
         pos += 8 + len;
