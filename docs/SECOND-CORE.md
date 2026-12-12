@@ -65,6 +65,10 @@ These calls do the work:
   was given up and the job dropped. Then do the work yourself.
 - `plat_cpu2_busy()` tells you whether the job is still running, without waiting.
 
+You can also leave a job running when the render returns, and wait for it in the next one, before you hand over
+another. Flash reads, saves and erases from the main loop then wait for it first, with the interrupts off, so keep
+the job short.
+
 It takes one job at a time, and every job must be back within 8 ms. A job that takes longer counts as a failure.
 Keep each job well inside one audio block.
 
@@ -92,9 +96,8 @@ __attribute__((section(".c1_text"))) static void half_job(uint32_t arg) { /* ...
 ```
 
 `.c1_text` is copied to RAM at boot with `.ram_text`. Unlike `PLAT_RAM_CODE`, the build doesn't check its calls into
-the flash, because the second core only runs while the first core waits for it in the audio interrupt, and the flash
-is never off then. The RAM code region is shared, 32 KiB (24 KiB with Wi-Fi), so keep it for code that pays for its
-room.
+the flash, because the flash is never off while a job runs: fm1-base waits for the job before it turns the flash off.
+The RAM code region is shared, 32 KiB (24 KiB with Wi-Fi), so keep it for code that pays for its room.
 
 ## When it fails
 

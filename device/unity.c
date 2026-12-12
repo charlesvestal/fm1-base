@@ -140,10 +140,17 @@ static uint32_t flash_held;               /* erases that held the sound for the 
 #define FM1B_BACKLIGHT 0          /* 1: the screen's brightness (fm1.toml backlight = true: plat_backlight); 0: always
                                    * full, plat_backlight does nothing, and none of its code is built */
 #endif
+#if defined FM1B_CPU2 && FM1B_CPU2
+static void cpu2_flash_wait(void);               /* (cpu2.c: the XIP goes off in a window, so no job may be running) */
+#else
+#define cpu2_flash_wait() ((void)0)
+#endif
 #if FM1B_BACKLIGHT
 /* the backlight lit in every flash window (interrupts off: the tick that dims it stops, perhaps with it dark, and a dark
  * spell of over ~0.5 ms latches the FM-1's backlight driver off until a power-off; plat_fm1.c plat_backlight) */
-#define FM1_FLASH_ENTER() fm1_lcd_backlight(1)
+#define FM1_FLASH_ENTER() (cpu2_flash_wait(), fm1_lcd_backlight(1))
+#else
+#define FM1_FLASH_ENTER() cpu2_flash_wait()
 #endif
 #if FM1B_ERASE_SLICED
 static void erase_gap(void);                     /* (between an erase's windows: plat_erase_gap's) */
@@ -380,7 +387,9 @@ static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off wi
     uint8_t *d = dst;
     while (n) {
         uint32_t k = n > 256u ? 256u : n, f = irq_save();
-        int rc = FL_FAR(fl_read_ram)(off, d, k);
+        int rc;
+        cpu2_flash_wait();
+        rc = FL_FAR(fl_read_ram)(off, d, k);
         irq_restore(f);
         if (rc)
             return rc;

@@ -34,6 +34,10 @@ int plat_cpu2_set(int on)
 int plat_cpu2_on(void) { return fm1_cpu1_on; }
 int plat_cpu2_run(void (*fn)(uint32_t), uint32_t arg) { return fm1_cpu1_run(fn, arg); }
 int plat_cpu2_wait(void) { return fm1_cpu1_wait(); }
+/* first in every flash window (unity.c FM1_FLASH_ENTER, st_read), the interrupts off: a window turns the XIP off, and a
+ * job runs from the flash. An app may leave one out from a render to the next, so the main loop can find one running.
+ * As the render's own wait: a job that failed or is late is retired here, and that wait then says so (-1) */
+static void cpu2_flash_wait(void) { (void)fm1_cpu1_wait(); }
 void plat_cpu2_sync(void) { fm1_cpu1_sync(); }
 int plat_cpu2_busy(void) { return fm1_cpu1_busy(); }
 int plat_cpu2_gave_up(void) { return fm1_cpu1_gave_up; }
