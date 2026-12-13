@@ -173,6 +173,7 @@ void ble_app_midi_in(uint32_t pkt, uint16_t ts, uint16_t last)
     in_n++;
 }
 void ble_app_state(void) { state_calls++; }
+void ble_app_aux_rx(const uint8_t *p, uint16_t n) { (void)p, (void)n; }
 #if BLE_SMP_LEGACY
 static struct {
     int n;

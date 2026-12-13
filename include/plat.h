@@ -275,6 +275,19 @@ int plat_ble_device_fail(uint32_t *code);   /* why the last connection to a devi
                                         * code (the link layer's reason, the ATT error or the SMP reason) */
 uint32_t plat_ble_device_flags(void);  /* PLAT_BLE_DF_* */
 int plat_ble_rpa_resolve(const uint8_t irk[16], const uint8_t addr[6]);   /* 1: addr is a private address made from irk */
+/* A device's own settings service beside its MIDI (app.h APP_BLE_AUX, the own stack's central only; else none of this
+ * does anything): plat_ble_aux_want names its 16-bit service UUID (e.g. M-VAVE's 0xAE40) before connecting; once the
+ * device is READY its services are listed and that one's first writable characteristic is found, and
+ * plat_ble_aux_ready says so; plat_ble_aux_write sends bytes to it (0 sent, -1 not ready or too long, -2/-3 not now:
+ * try again later); its notifications come to app_ble_aux_rx (the radio's interrupt: short). plat_ble_aux_svc lists
+ * the device's services (uuid: 2 or 16 bytes, least significant first) for a tool. */
+#ifdef APP_BLE_AUX
+void plat_ble_aux_want(uint16_t uuid16);
+int plat_ble_aux_ready(void);
+int plat_ble_aux_write(const uint8_t *d, uint32_t n);
+int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len);
+void app_ble_aux_rx(const uint8_t *d, uint32_t n);
+#endif
 void app_ble_scan_report(const uint8_t *pdu, uint32_t n, uint32_t rssi);
 void app_ble_device_keys(const struct plat_ble_keys *k);
 /* Bluetooth on or off, as the player asks: off ends every link, stops advertising and scanning (the radio quiet);

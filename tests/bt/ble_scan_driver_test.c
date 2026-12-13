@@ -40,6 +40,7 @@ static int ble_app_midi_peek(uint32_t *pkt, uint32_t *t) { (void)pkt, (void)t; r
 static void ble_app_midi_pop(void) {}
 static void ble_app_midi_in(uint32_t pkt, uint16_t ts, uint16_t last) { (void)pkt, (void)ts, (void)last; }
 static void ble_app_state(void) {}
+static void ble_app_aux_rx(const uint8_t *p, uint16_t n) { (void)p, (void)n; }
 #if BLE_SMP_LEGACY
 static void ble_app_bond(const uint8_t rand[8], uint16_t ediv, const uint8_t ltk[16]) { (void)rand, (void)ediv, (void)ltk; }
 static void ble_app_peer_id(const uint8_t irk[16], const uint8_t a[6], uint8_t r) { (void)irk, (void)a, (void)r; }
