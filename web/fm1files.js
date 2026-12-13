@@ -113,7 +113,11 @@ export class CardFiles {
         if (!p) break;
         if (echo(p)) continue;                // (a loopback port, macOS's IAC Driver say: the request itself, not an answer)
         const f = cfParse(p);
-        if (f && f.cmd === cmd && f.body.length) return f.body;
+        if (f && f.cmd === cmd && f.body.length) {
+          // (asked twice, as the FM-1 was busy: both are answered, and the second one is not the next request's)
+          if (t) while (await this.link.read(300));
+          return f.body;
+        }
       }
     }
     throw new CardError(-1, "The FM-1 doesn't answer. Its firmware may not have card files.");
@@ -124,15 +128,16 @@ export class CardFiles {
   }
   async ls(path = "/") {                      // [{ name, folder, size, date }]
     const out = [];
-    for (let skip = 0; ;) {
+    for (let skip = 0, again = 0; ;) {
       const a = this.ok(await this.ask(CF.LIST, [skip & 0xFF, skip >> 8, ...z(path)]));
+      const next = a[1] | a[2] << 8;
+      if (skip && next === skip && again++ < 20) continue;   // (the page before this one, answered again)
       let k = 3;
       while (k + 9 < a.length) {
         const end = a.indexOf(0, k + 9);
         out.push({ name: dec.decode(Uint8Array.from(a.slice(k + 9, end))), folder: !!(a[k] & 1), size: rd32(a, k + 1), date: rd32(a, k + 5) });
         k = end + 1;
       }
-      const next = a[1] | a[2] << 8;
       if (next === 0xFFFF) return out;
       skip = next;
     }

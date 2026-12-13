@@ -64,7 +64,7 @@ class Card:
         stat holds up the requests after it (a rename sent twice behind one deleted the file it had just made).
         wait: how long to wait for the answer instead (probe's)"""
         once = cmd == STAT
-        for _ in range(1 if once else 2):
+        for t in range(1 if once else 2):
             self.link.send(B.frame(cmd, body))
             end = time.monotonic() + (wait if wait is not None else max(self.timeout, STAT_WAIT) if once else self.timeout)
             while time.monotonic() < end:
@@ -75,6 +75,9 @@ class Card:
                     continue
                 f = B.parse_frame(pkt)
                 if f and f[0] == cmd and f[1]:
+                    end = time.monotonic() + (0.3 if t else 0)   # (asked again, so answered again: not the next
+                    while time.monotonic() < end:                 # request's)
+                        self.link.read(0.05)
                     return bytes(f[1])
         raise FilesError(-1, "the FM-1 does not answer (a firmware without card_files?)")
 

@@ -10,9 +10,16 @@ import { findCard } from "../web/fm1files.js";
 const [sim, img] = process.argv.slice(2);
 const p = spawn(sim, ["--serve"], { env: { ...process.env, FM1B_SD_IMAGE: img }, stdio: ["pipe", "pipe", "inherit"] });
 const lines = createInterface({ input: p.stdout });
+let busy = 0;
+const held = [];
 const input = { name: "SD FM-1", state: "connected", onmidimessage: null, open: async () => {} };
 const output = { name: "SD FM-1", state: "connected", open: async () => {},
-  send: (d) => p.stdin.write("sx " + Buffer.from(d).toString("hex").toUpperCase() + "\nrun 1\n") };
+  send: (d) => {
+    const go = () => p.stdin.write("sx " + Buffer.from(d).toString("hex").toUpperCase() + "\nrun 1\n");
+    if (!busy) return go();
+    held.push(go);                                 // (the FM-1 busy: what comes meanwhile waits, then is all answered)
+    if (held.length === 1) setTimeout(() => { busy = 0; held.splice(0).forEach((g) => g()); }, busy);
+  } };
 let ready;
 const started = new Promise((r) => { ready = r; });
 lines.on("line", (l) => {
@@ -44,6 +51,18 @@ files[5] = { name: files[5].name, data: new Uint8Array([1, 2, 3]) };
 const again = await card.sync(files, "/FM1/WEB/SET");
 check(again.length === 1 && again[0] === files[5].name, "sync again: only the changed one");
 check((await card.ls("/FM1/WEB/SET")).length === 16, "16 entries over several pages");
+{
+  const wait = card.timeout, names = files.map((f) => f.name).sort();
+  card.timeout = 400;
+  busy = 600;
+  const got = (await card.ls("/FM1/WEB/SET")).map((f) => f.name).sort();
+  check(got.length === 16 && got.every((n, i) => n === names[i]), `asked for twice, answered twice: every file listed once (${got.length} of 16)`);
+  busy = 600;
+  await card.ls("/FM1/WEB/SET");
+  const other = (await card.ls("/FM1/WEB")).map((f) => f.name);
+  check(other.includes("SET") && !other.some((n) => names.includes(n)), "... another folder right after it: its own files");
+  card.timeout = wait;
+}
 check(await card.stat("/FM1/WEB/none") === null, "stat of a missing file: null");
 await card.delete("/FM1/WEB/one.bin");
 check(!(await card.ls("/FM1/WEB")).some((e) => e.name === "one.bin"), "deleted");
