@@ -82,6 +82,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   bt_audio_jobs = true       with bt_audio and cpu2: the app runs the stream's SBC frames as render jobs (plat.h plat_bta_job*,
                              FM1B_BTA_JOBS): 1,280 B more pool for the two kept frames. Off by default: the feed
                              encodes them, and the calls do nothing. Not with cpu2_fallback
+  bt_audio_buffer = 12       with bt_audio: packets (8.7 ms each, 24 at most) held back when the stream starts, then sent
+                             evenly, so a render that falls behind for a moment leaves no gap in the headphones (FM1B_BTA_BUFFER,
+                             bt/br/bt_pace.c). It adds that much latency and no RAM. Off (0) by default
   bt_audio_sim = true        with bt_audio: the host simulator and the browser emulator built with FM1B_BT_AUDIO, on
                              fm1-base's stand-in for plat_bta_* (the script's "bta add NAME"); off by default, so an
                              app keeps its own stand-in there (without FM1B_BT_AUDIO)
@@ -1141,6 +1144,14 @@ def bta_mem_flags():
     return ["-DFM1B_BTA_MEM=1"] if v == "app" and CONF.get("bt_audio") else []
 
 
+def bta_buffer_flags():
+    """fm1.toml bt_audio_buffer = N (with bt_audio): N packets of the stream held back, then sent evenly (bt/br/bt_pace.c)"""
+    v = CONF.get("bt_audio_buffer", 0)
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 24:
+        raise SystemExit(f"build: fm1.toml bt_audio_buffer = {v!r}: 0 to 24 packets (8.7 ms each)")
+    return [f"-DFM1B_BTA_BUFFER={v}"] if v else []
+
+
 def bta_jobs_flags():
     """fm1.toml bt_audio_jobs = true (with bt_audio): the app runs the stream's SBC frames as render jobs (plat.h
     plat_bta_job*, FM1B_BTA_JOBS). It needs cpu2 (the jobs' lock is the two cores'), and not cpu2_fallback: a second core
@@ -1422,6 +1433,7 @@ def build_app():
                 flags.append("-DBLE_CENTRAL=3")
         if CONF.get("bt_audio"):                   # Bluetooth audio out (A2DP source, bt/br)
             flags += ["-DFM1B_BT_AUDIO=1", *bta_mem_flags()]
+            flags += bta_buffer_flags()            # the stream's buffer (bt_pace.c)
             flags += bta_jobs_flags()              # the app's render jobs encode the SBC frames (plat_bta_job*)
             if CONF.get("bt_log"):                 # its step-by-step lines on the radio's log (fm1_remote.py log)
                 flags.append("-DFM1B_BT_LOG=1")

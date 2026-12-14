@@ -4,10 +4,11 @@
 
 Reads the counters four times a second and writes each stage's worst time since the last read, in ms:
   feed  between two blocks of audio handed to the encoder (the render)
-  wait  a packet in the queue before the radio took it (the air, or the device refusing)
+  wait  a packet in the queue before the radio took it (the buffer, the air, or the device refusing)
   load  between two packets given to the radio (8.7 when all is well)
   ans   between two good answers from the device
   poll  between two passes of the main loop
+With fm1.toml's bt_audio_buffer: its packets, the most blocks owed at once, how long it ran dry (ms), its refills.
 A line is marked <<< when a stage took longer than LIMIT. Every 30 s: the answers on each channel."""
 import datetime
 import sys
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fm1_remote as fr  # noqa: E402
 
 LA = [0x7D, 0x4C, 0x41, 0x10]
-LIMIT = {"feed": 20, "wait": 40, "load": 50, "ans": 50}
+LIMIT = {"feed": 20, "wait": 200, "load": 50, "ans": 50}
 
 
 def main():
@@ -38,6 +39,7 @@ def main():
     base, prev, w, row, hexes = {}, {}, [], {}, []
     worst = dict.fromkeys(("feed", "wait", "load", "ans", "poll", "deep"), 0)
     marks = reads = 0
+    pace = []
     while time.time() - t0 < dur:
         now = time.time()
         if now - ask >= 0.25:
@@ -51,6 +53,9 @@ def main():
                 continue
             t = bytes(x for x in m.data[4:] if 31 < x < 127).decode()
             p = t.split()
+            if p and p[0] == "P" and len(p) == 5:
+                pace = [int(x) for x in p[1:]]
+                continue
             if p and p[0] in "WABC" and len(p) > 4:
                 v = [int(x) for x in p[1:]]
                 if p[0] == "W":
@@ -70,12 +75,14 @@ def main():
                     reads += 1
                     if reads > 1:                  # (the first read: the worst since the build started)
                         worst = {k: max(worst[k], st[k]) for k in st}
-                    bad = reads > 1 and any(st[k] > n for k, n in LIMIT.items()) or dl["drop"] or dl["ring"]
+                    bad = reads > 1 and any(st[k] > n for k, n in LIMIT.items()) or dl["drop"] or dl["ring"] or \
+                        (reads > 1 and pace and pace[0] and pace[2] > 4)
                     marks += bool(bad)
                     say(" ".join(f"{k} {n}" for k, n in st.items()) + " | " +
                         " ".join(f"{k} +{dl[k]}" for k in ("sent", "drop", "good", "repeat", "header", "other", "ring",
                                                             "lmp", "inline", "caught") if k in dl) +
                         f" | channels {row['used']} switches {row['switch']} op {row['op']} rssi {row['rssi']}" +
+                        (f" | buffer {pace[0]} owed {pace[1]} dry {pace[2]} refills {pace[3]}" if pace else "") +
                         (" <<<" if bad else ""), always=bool(bad))
             elif len(t) == 40 and all(c in "0123456789ABCDEF" for c in t):
                 hexes.append(t)

@@ -186,6 +186,10 @@ void fm1_alnk0_irq(void)                            /* via isr_alnk0 (hal/fm1_is
                                                      * 99 %, the watchdog's ~8 s far off) */
 #if FM1B_BT_AUDIO
         bt_catch_block(&bta_catch, at, HALF_FRAMES * 544u, bta_streamed);
+#if FM1B_BT_STATS
+        if (bta_catch.on && !bta_catch.learn && (int32_t)(at - bta_catch.t) > (int32_t)(bta_owed * HALF_FRAMES * 544u))
+            bta_owed = (at - bta_catch.t) / (HALF_FRAMES * 544u);
+#endif
         if (bt_catch_due(&bta_catch, at, fm1_ticks(), HALF_FRAMES * 544u, (fm1_audio_pending() & FM1_AUDIO_HALF) != 0)) {
             render_block(aside);                    /* (for the stream: our own output is muted, so aside is zeros
                                                      * either way) */

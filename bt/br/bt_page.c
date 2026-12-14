@@ -83,6 +83,8 @@ static struct {
                                                     * the deepest queue */
     uint32_t rep, hdr, oth;                        /* bad receptions by rxstat's high byte: 0xAF a repeat, 0x83, other */
     uint32_t dm1, lmp_op;
+    uint32_t dry, refill;                          /* how late the buffer (bt_pace.c) ran with nothing queued, ms (the worst);
+                                                    * how often it filled again */
     uint16_t qms[BP_MQ];
     uint8_t ch[80];                                /* the last window's answers a channel */
 } bts;
@@ -148,6 +150,44 @@ static int bp_media_queue(const uint8_t *frame, uint32_t len)   /* 1 queued; 0 d
         bp.mq_hi = bp_mq.w - bp_mq.r;
     return 1;
 }
+/* the stream's buffer (bt_pace.c): fm1.toml bt_audio_buffer packets of 8.7 ms, 0 none (each sent as soon as it is made) */
+#ifndef FM1B_BTA_BUFFER
+#define FM1B_BTA_BUFFER 0
+#endif
+#if FM1B_BTA_BUFFER
+#include "bt_pace.c"
+_Static_assert(FM1B_BTA_BUFFER <= 24u, "fm1.toml bt_audio_buffer: 24 at most, the queue's rest for the radio's pauses");
+static struct bt_pace bp_pace;                     /* (IRQ 40's; the feed only clears `on`: a new stream fills it) */
+#if FM1B_BT_STATS
+static uint8_t bp_pace_n = FM1B_BTA_BUFFER;        /* (the remote's bta 13: another length, live) */
+#else
+#define bp_pace_n FM1B_BTA_BUFFER
+#endif
+#define BP_PK_FRAMES (bp.slots5 == 2u ? 3u : 1u)   /* (bt_acl.c BA_MFRAMES in a DH5; a DH3 one) */
+static int bp_media_ready(void)
+{
+    const uint32_t n = bp_mq.w - bp_mq.r, now = fm1_ticks();
+    const uint8_t was = bp_pace.on;
+    int r;
+    (void)was;
+    if (!BTI_MEM_HAVE)
+        return 0;
+    if (!n) {
+        BTS(if (bp_pace.on && bp_pace_n && (int32_t)(now - bp_pace.t) > 0) bts_max(&bts.dry, (now - bp_pace.t) / 24000u));
+        return 0;
+    }
+    r = bt_pace_ready(&bp_pace, n, bp.slots5 == 2u ? bp_pace_n : 2u * bp_pace_n > 32u ? 32u : 2u * bp_pace_n, bp.mq_drop,
+                      BP_PK_FRAMES, now);
+    BTS(bts.refill += was && !bp_pace.on);
+    return r;
+}
+#define BP_PACE_SENT() bt_pace_next(&bp_pace, BP_PK_FRAMES)
+#define BP_PACE_NEW() (bp_pace.on = 0)
+#else
+#define bp_media_ready() (BTI_MEM_HAVE && bp_mq.r != bp_mq.w)
+#define BP_PACE_SENT() ((void)0)
+#define BP_PACE_NEW() ((void)0)
+#endif
 /* the next audio packet into TX buffer i (BR §5.5), DH5 / DH3 / DH1 by its length: IRQ 40 itself (each reception and
  * each alarm: the stream needs 172 DH5 a second and the main loop runs ~65 times, measured 2026-10-20 on the
  * WH-1000XM4: audio_sent 2,008, dropped 3,527 in 30 s), or the main loop with IRQ 40 held (bt_ltx.c blt_fill) */
@@ -163,6 +203,7 @@ static void bp_media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
     f->linkcntl[i] = (uint16_t)((f->linkcntl[i] & 0x80B0u) | t | 0x4000u);
     f->txbufcntl[i] &= (uint8_t)~1u;
     bp_mq.r++;
+    BP_PACE_SENT();
     bp.mq_sent++;
 }
 /* the TX side: the signalling queue, the hand-over from IRQ 40, the AFH switch at its instant (bt_ltx.c) */
@@ -170,7 +211,7 @@ static void bp_media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
 #define BLT_AFH_MAP(w) fm1_br_afh_map(0, (w))       /* (map 0 goes with hop table 1: btctrler.a bdhw_set_afh) */
 #define BLT_OFF_TX0 BP_OFF_TX0
 #define BLT_OFF_TX1 BP_OFF_TX1
-#define BLT_MEDIA_READY() (BTI_MEM_HAVE && bp_mq.r != bp_mq.w)
+#define BLT_MEDIA_READY() bp_media_ready()
 #define BLT_MEDIA_LOAD(f, tab, i) bp_media_load((f), (tab), (i))
 #define BLT_NOTE_SIG(llid) (bp.lmp_out += (llid) == 3u)
 #define BLT_NOTE_BUSY() (bp.mq_busy++)

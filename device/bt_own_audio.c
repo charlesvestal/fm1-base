@@ -180,6 +180,7 @@ static void own_bta_attach(void)
     irq_restore(f);
 }
 
+static uint32_t bta_owed __attribute__((unused));     /* (FM1B_BT_STATS: the most halves owed at once since the last read) */
 static uint32_t bta_caught __attribute__((unused));   /* halves made up for the stream (main_fm1.c fm1_alnk0_irq, bt_catch.c) */
 /* ---- the render's output (main_fm1.c render_block, the audio interrupt): 24-bit in int32 -> 16-bit for the SBC
  * encoder, a block of REND_FRAMES in pieces (o 0: silence, the app's app_bt_frames). 1: it streams (the FM-1's own
@@ -391,9 +392,26 @@ static int bta_frame(const uint8_t *p, uint32_t n)
         v[5] = plat_bta_job_inline(), v[6] = fm1_br_frame(bti_tab, 0)->rssi[1], v[7] = bta_caught;
         for (k = 0, q = b, *q++ = 'C'; k < 8u; k++)
             *q++ = ' ', q = put_dec(q, v[k]);
-        bta_line(b);
+#if FM1B_BTA_BUFFER
+        {                                         /* the buffer (bt_pace.c): its packets, the most halves owed at once, the
+                                                   * longest it ran dry (ms), both since the last read; its fillings again */
+            char c[48];
+            v[0] = bp_pace_n, v[1] = bta_owed, v[2] = bts.dry, v[3] = bts.refill;
+            bta_owed = bts.dry = 0;
+            for (k = 0, q = c, *q++ = 'P'; k < 4u; k++)
+                *q++ = ' ', q = put_dec(q, v[k]);
+            bta_line(c);
+        }
+#endif
+        bta_line(b);                              /* (the last: tools/bt_stats.py prints at it) */
         break;
     }
+#if FM1B_BTA_BUFFER
+    case 13:                                      /* the buffer's length, packets: live, to compare by ear */
+        bp_pace_n = (uint8_t)(arg > 24 ? 24 : arg);
+        bp_pace.on = 0;
+        break;
+#endif
     case 12: {                                    /* the last window's answers a channel, two hex digits each */
         uint32_t k;
         for (k = 0, q = b; k < 80u; k++) {

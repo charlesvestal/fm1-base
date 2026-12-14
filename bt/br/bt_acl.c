@@ -397,6 +397,7 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
     if (!ba_live) {
         ba_qavg = (bp_mq.w - bp_mq.r) << 8;        /* (the mean from the depth now) */
         bt_rate_init(&ba_rate);
+        BP_PACE_NEW();                             /* (a new stream: its buffer fills first, bt_pace.c) */
     }
     ba_live = 1;
     BTS(bts_max(&bts.feed, fm1_ms - bts.feed_ms); bts.feed_ms = fm1_ms);

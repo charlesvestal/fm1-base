@@ -31,6 +31,18 @@ def flags(conf):
         return f"stop: {e}"
 
 
+def buffer(v):
+    build.CONF = {"bt_audio": True, **({} if v is None else {"bt_audio_buffer": v})}
+    try:
+        return build.bta_buffer_flags()
+    except SystemExit:
+        return "stopped"
+
+
+ok(buffer(None) == [] and buffer(0) == [], "no bt_audio_buffer, or 0: no flag")
+ok(buffer(12) == ["-DFM1B_BTA_BUFFER=12"], "bt_audio_buffer = 12: the flag")
+ok(buffer(25) == buffer(-1) == buffer("12") == buffer(True) == "stopped", "bt_audio_buffer out of range or not a number: the build stops")
+
 ok(flags({}) == [], "no bt_audio_jobs: no flag")
 ok(flags({"cpu2": True, "cpu2_fallback": True}) == [], "bt_audio_jobs off: cpu2 and cpu2_fallback leave the build as it was")
 ok(flags({"bt_audio_jobs": True, "cpu2": True}) == ["-DFM1B_BTA_JOBS=1"], "bt_audio_jobs with cpu2: FM1B_BTA_JOBS=1")
