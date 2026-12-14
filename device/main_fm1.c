@@ -159,6 +159,11 @@ static void render_block(int32_t *o)                /* ALNK0: one half, measured
                                                      * FM1B_AUDIO_ASIDE 0 (the default): straight into the DMA's half */
 #endif
 
+#if FM1B_BT_AUDIO && FM1B_AUDIO_ASIDE && FM1B_AUDIO_AHEAD
+#include "bt_catch.c"                               /* the halves missed, made up for Bluetooth audio */
+static bt_catch_t bta_catch;
+#endif
+
 void fm1_alnk0_irq(void)                            /* via isr_alnk0 (hal/fm1_isr.S) */
 {
     uint8_t p = fm1_audio_pending();
@@ -167,6 +172,7 @@ void fm1_alnk0_irq(void)                            /* via isr_alnk0 (hal/fm1_is
         uint32_t half = fm1_audio_free_half();
 #if FM1B_AUDIO_ASIDE && FM1B_AUDIO_AHEAD
         uint32_t ok;
+        const uint32_t at = fm1_ticks();
         fm1_audio_ack_half();
         ok = audio_commit(half);                    /* the block rendered last time */
         render_block(aside);                        /* the next: one running past its half leaves the next half
@@ -178,6 +184,16 @@ void fm1_alnk0_irq(void)                            /* via isr_alnk0 (hal/fm1_is
                                                      * gets its time. Lateness never passes a block, so the main loop
                                                      * waits at most while the load stays just under 100 %: 0.6 s at
                                                      * 99 %, the watchdog's ~8 s far off) */
+#if FM1B_BT_AUDIO
+        bt_catch_block(&bta_catch, at, HALF_FRAMES * 544u, bta_streamed);
+        if (bt_catch_due(&bta_catch, at, fm1_ticks(), HALF_FRAMES * 544u, (fm1_audio_pending() & FM1_AUDIO_HALF) != 0)) {
+            render_block(aside);                    /* (for the stream: our own output is muted, so aside is zeros
+                                                     * either way) */
+            bta_caught++;
+        }
+#else
+        (void)at;
+#endif
         if (!ok) {
 #elif FM1B_AUDIO_ASIDE
         uint32_t ok;
