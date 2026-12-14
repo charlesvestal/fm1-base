@@ -322,6 +322,8 @@ static uint8_t ba_live;                            /* bt_audio_feed streams (the
 #if BA_KEEP
 #include "bt_keep.c"                               /* the frames kept for the app's render jobs (plat_bta_job*) */
 #endif
+#include "bt_rate.c"                               /* the I2S clock's 44,117.6 Hz to the stream's 44,100 */
+static struct bt_rate ba_rate;
 static uint32_t ba_qavg;                           /* the audio packets queued (bt_page.c bp_mq), mean over ~0.7 s, Q8 */
 
 /* how much later than the FM-1's own output the Bluetooth stream leaves us, TIMER4 ticks; -1 not streaming
@@ -392,8 +394,10 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
 #endif
         return 0;
     }
-    if (!ba_live)
+    if (!ba_live) {
         ba_qavg = (bp_mq.w - bp_mq.r) << 8;        /* (the mean from the depth now) */
+        bt_rate_init(&ba_rate);
+    }
     ba_live = 1;
     ba_qavg += ((int32_t)((bp_mq.w - bp_mq.r) << 8) - (int32_t)ba_qavg) >> 9;
     if (!ba_sbc_init_done) {
@@ -410,8 +414,8 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
         int32_t r = q15_pcm[2u * i + 1u];
         if (l < -32768) l = -32768; else if (l > 32767) l = 32767;
         if (r < -32768) r = -32768; else if (r > 32767) r = 32767;
-        ba_pcm_acc[2u * ba_pcm_cnt] = (int16_t)l;
-        ba_pcm_acc[2u * ba_pcm_cnt + 1u] = (int16_t)r;
+        if (!bt_rate_put(&ba_rate, l, r, &ba_pcm_acc[2u * ba_pcm_cnt]))
+            continue;
         ba_pcm_cnt++;
         if (ba_pcm_cnt >= BT_SBC_SAMPLES_PER_FRAME) {
             uint8_t frame[128];

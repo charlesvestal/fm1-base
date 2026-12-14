@@ -22,9 +22,10 @@ SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 san_runs "$SAN" || SAN="-fsanitize=undefined -fno-sanitize-recover=all"
 san_runs "$SAN" || SAN=""
 T=tests/bt
+TLIBS=
 t() {   # t NAME SOURCE [FLAGS...]: build SOURCE with FLAGS as NAME and run it
     name="$1"; src="$2"; shift 2
-    if $CC -Wextra $SAN "$@" -o "$OUT/$name" "$T/$src" > "$OUT/$name.log" 2>&1 && "$OUT/$name" >> "$OUT/$name.log" 2>&1; then
+    if $CC -Wextra $SAN "$@" -o "$OUT/$name" "$T/$src" $TLIBS > "$OUT/$name.log" 2>&1 && "$OUT/$name" >> "$OUT/$name.log" 2>&1; then
         echo "  ok   bt/$name"
     else
         echo "  FAIL bt/$name (see $OUT/$name.log)"
@@ -32,6 +33,7 @@ t() {   # t NAME SOURCE [FLAGS...]: build SOURCE with FLAGS as NAME and run it
         FAIL=1
     fi
 }
+TLIBS=-lm t bt_rate bt_rate_test.c   # Bluetooth audio from the I2S clock to 44,100 (bt/br/bt_rate.c)
 t ble_prim ble_prim_test.c
 t ble_time ble_time_test.c
 t ble_stack ble_stack_test.c
