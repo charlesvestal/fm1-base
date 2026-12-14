@@ -29,6 +29,10 @@ const MAXDATA = 512;
 const FAST_CMD = 0x31, CHECK_CMD = 0x32, FAST_CHUNK = 4096, TABLE = 0xD0000000, TABLE_END = 0xE0000000;
 const LOADER_MARK = [..."FELUCCA-LOADER-1"].map((c) => c.charCodeAt(0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Linux and ChromeOS: a 4 KiB answer of the fast install is a 4.7 KB SysEx message, and ALSA's sequencer drops what does
+// not fit its 4096-byte output buffer (snd_seq_midi output_buffer_size; LOOM-8 #72). Web MIDI can't send a message in
+// parts, so the classic install (512 B a read) there. Android has its own MIDI stack
+export const isAlsa = (ua) => /Linux|CrOS/.test(ua || "") && !/Android/.test(ua || "");
 const IS_OTA = (id) => /^ota-/i.test(id.model);
 
 
@@ -288,7 +292,7 @@ export class Updater {
     this.allowed = new Set();               // ports the user picked although their names are none of the usual ones
     this.baseline = null;                   // the ports when an update started (watch)
     this.answered = new Set();              // ports found by answering() (a page may remember them, as the user's picks)
-    this.classic = false;                   // never the fast install (write)
+    this.classic = isAlsa(globalThis.navigator && navigator.userAgent);   // never the fast install (write)
     this.pause = 10;                        // ms before each answer of the classic protocol (tests: 0)
   }
 

@@ -241,6 +241,8 @@ def installs():
     dev = FakeFM1(image, identity="ota-FM-1_900", name="Felucca Update")
     rc, out, err = cli([p, "--yes", "--classic"], dev)
     ok(rc == 0 and dev.bad == 0 and I.FAST_HELLO not in dev.sent, "install --classic: no hello")
+    ok(I.is_alsa("linux") and not I.is_alsa("darwin") and not I.is_alsa("win32"),
+       "Linux takes the classic install (ALSA's 4096-byte buffer)")
 
     dev = FakeFM1(image)
     rc, out, err = cli([p], dev, answer=False)

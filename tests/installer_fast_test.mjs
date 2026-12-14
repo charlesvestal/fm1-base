@@ -10,7 +10,7 @@ import { spawn, execFileSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Updater, FAST_HELLO, sectorTable, parseFrame, unpack7 } from "../web/fm1ota.js";
+import { Updater, isAlsa, FAST_HELLO, sectorTable, parseFrame, unpack7 } from "../web/fm1ota.js";
 
 let fails = 0;
 const check = (ok, msg) => { console.log(`${msg.padEnd(78)} ${ok ? "ok" : "FAIL"}`); if (!ok) fails++; };
@@ -162,6 +162,11 @@ const nApp = (APP_HI - APP_LO) / CHUNK;
   await p.catch(() => {});
   check(/session -12/.test(L.err) && Buffer.compare(fs.readFileSync(flash), before) === 0 && Date.now() - t0 < 10000,
     "a damaged package: the table refused (-12), nothing erased or written");
+}
+{
+  const X = "Mozilla/5.0 (X11; ", A = [X + "Linux x86_64) Chrome/142", X + "CrOS x86_64 14541.0.0) Chrome/142"];
+  const B = ["Mozilla/5.0 (Linux; Android 10; K) Chrome/142 Mobile", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Mozilla/5.0 (Macintosh)", undefined];
+  check(A.every(isAlsa) && !B.some(isAlsa), "Linux and ChromeOS take the classic install (ALSA's 4096-byte buffer)");
 }
 check(hex(FAST_HELLO) === "f0003245190000400000203807f7", "the hello: the vector shared with the other hosts");
 {
