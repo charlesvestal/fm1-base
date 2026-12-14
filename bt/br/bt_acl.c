@@ -399,6 +399,7 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
         bt_rate_init(&ba_rate);
     }
     ba_live = 1;
+    BTS(bts_max(&bts.feed, fm1_ms - bts.feed_ms); bts.feed_ms = fm1_ms);
     ba_qavg += ((int32_t)((bp_mq.w - bp_mq.r) << 8) - (int32_t)ba_qavg) >> 9;
     if (!ba_sbc_init_done) {
         uint8_t bp_max = ba.conf[3] < BA_BITPOOL ? ba.conf[3] : (uint8_t)BA_BITPOOL;   /* (the agreed range) */

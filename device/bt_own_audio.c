@@ -180,6 +180,7 @@ static void own_bta_attach(void)
     irq_restore(f);
 }
 
+static uint32_t bta_caught __attribute__((unused));   /* halves made up for the stream (main_fm1.c fm1_alnk0_irq, bt_catch.c) */
 /* ---- the render's output (main_fm1.c render_block, the audio interrupt): 24-bit in int32 -> 16-bit for the SBC
  * encoder, a block of REND_FRAMES in pieces (o 0: silence, the app's app_bt_frames). 1: it streams (the FM-1's own
  * output is muted then) */
@@ -318,7 +319,7 @@ _Static_assert(PLAT_BTA_STREAMING == BTA_S_STREAMING && PLAT_BTA_READY == BTA_S_
  *   7 i: connect remembered i  8 the remembered devices  9 hang up  10 i: forget remembered i */
 static void bta_line(const char *t)
 {
-    uint8_t f[64];
+    uint8_t f[64 + 40 * FM1B_BT_STATS];
     uint32_t n = 0;
     f[n++] = 0xF0; f[n++] = 0x7D; f[n++] = 0x4C; f[n++] = 0x41; f[n++] = 0x10;
     while (*t && n < sizeof f - 1u)
@@ -331,7 +332,7 @@ static int bta_frame(const uint8_t *p, uint32_t n)
     static const char *const ST[] = {"off", "scanning", "found", "none", "paging", "linked", "setup", "streaming",
                                      "refused", "no-last", "failed", "ready"};
     static const uint8_t end[6] = {0xF0, 0x7D, 0x4C, 0x41, 0x11, 0xF7};
-    char b[48], *q;
+    char b[48 + 40 * FM1B_BT_STATS], *q;          /* (the counters' longest line: 7 numbers) */
     int i, arg = n >= 5u ? p[4] : 0;
     if (n < 4u || p[0] != 0x7Du || p[1] != 0x4Cu || p[2] != 0x41u)
         return 0;
@@ -365,6 +366,48 @@ static int bta_frame(const uint8_t *p, uint32_t n)
         break;
     case 9: plat_bta_hangup(); break;
     case 10: plat_bta_forget(arg); break;
+#if FM1B_BT_STATS
+    case 11: {                                    /* the worst since the last read (feed wait load answer poll, ms; the
+                                                   * deepest queue), then the totals */
+        uint32_t w[6], v[8], k, used = 0;
+        fm1_br_irqs_hold(1);
+        w[0] = bts.feed, w[1] = bts.wait, w[2] = bts.load, w[3] = bts.ans, w[4] = bts.poll, w[5] = bts.hi;
+        bts.feed = bts.wait = bts.load = bts.ans = bts.poll = bts.hi = 0;
+        fm1_br_irqs_hold(0);
+        for (k = 0, q = b, *q++ = 'W'; k < 6u; k++)
+            *q++ = ' ', q = put_dec(q, w[k]);
+        bta_line(b);
+        v[0] = bp.mq_sent, v[1] = bp.mq_drop, v[2] = bp.good, v[3] = bp.nobuf;
+        for (k = 0, q = b, *q++ = 'A'; k < 4u; k++)
+            *q++ = ' ', q = put_dec(q, v[k]);
+        bta_line(b);
+        v[0] = bts.rep, v[1] = bts.hdr, v[2] = bts.oth, v[3] = bti_st.dropped;
+        for (k = 0, q = b, *q++ = 'B'; k < 4u; k++)
+            *q++ = ' ', q = put_dec(q, v[k]);
+        bta_line(b);
+        for (k = 0; k < 79u; k++)
+            used += (uint32_t)bt_afh_used(bp.afh_map, k);
+        v[0] = used, v[1] = blt.afh_switches, v[2] = bp.lmp_in, v[3] = bts.lmp_op, v[4] = bp.mq_busy;
+        v[5] = plat_bta_job_inline(), v[6] = fm1_br_frame(bti_tab, 0)->rssi[1], v[7] = bta_caught;
+        for (k = 0, q = b, *q++ = 'C'; k < 8u; k++)
+            *q++ = ' ', q = put_dec(q, v[k]);
+        bta_line(b);
+        break;
+    }
+    case 12: {                                    /* the last window's answers a channel, two hex digits each */
+        uint32_t k;
+        for (k = 0, q = b; k < 80u; k++) {
+            *q++ = "0123456789ABCDEF"[bts.ch[k] >> 4];
+            *q++ = "0123456789ABCDEF"[bts.ch[k] & 15u];
+            if (k % 20u == 19u) {
+                *q = 0;
+                bta_line(b);
+                q = b;
+            }
+        }
+        break;
+    }
+#endif
     default: break;
     }
     ota_wire_send(end, sizeof end);

@@ -70,6 +70,31 @@ static struct {
     uint8_t afh_map[10], afh_on;                   /* the hop set (79 bits, all at a new link), AFH wanted (a switch
                                                     * under way: bt_ltx.c blt.afh_state) */
 } bp;
+/* FM1B_BT_STATS=1 (a build to find a dropout with: tools/bt_stats.py, the remote's bta 11 and 12): each stage's worst
+ * time since the last read, ms, and its totals */
+#ifndef FM1B_BT_STATS
+#define FM1B_BT_STATS 0
+#endif
+#if FM1B_BT_STATS
+static struct {
+    uint32_t feed_ms, load_ms, poll_ms;            /* when it last happened */
+    uint32_t feed, wait, load, ans, poll, hi;      /* the worst: between feeds, a packet in the queue, between packets
+                                                    * given to the radio, between good answers, between main loop polls;
+                                                    * the deepest queue */
+    uint32_t rep, hdr, oth;                        /* bad receptions by rxstat's high byte: 0xAF a repeat, 0x83, other */
+    uint32_t dm1, lmp_op;
+    uint16_t qms[BP_MQ];
+    uint8_t ch[80];                                /* the last window's answers a channel */
+} bts;
+static void bts_max(uint32_t *w, uint32_t v)
+{
+    if (v < 0x80000000u && v > *w)
+        *w = v;
+}
+#define BTS(x) do { x; } while (0)
+#else
+#define BTS(x) do { } while (0)
+#endif
 #define BP_CH_SEC 30u                              /* the channel assessment's window, s (~2 answers a channel a second) */
 /* the audio packets (bt_acl.c ba_media_send, from the audio interrupt): whole L2CAP frames, each one DH5 (or DH3 / DH1
  * when shorter), never cut; IRQ 40 sends them after the LMP and L2CAP signalling (bt_ltx.c blt_fill) */
@@ -116,7 +141,9 @@ static int bp_media_queue(const uint8_t *frame, uint32_t len)   /* 1 queued; 0 d
     for (i = 0; i < len; i++)
         BP_MQ_D(k)[i] = frame[i];
     BP_MQ_N(k) = (uint16_t)len;
+    BTS(bts.qms[k] = (uint16_t)fm1_ms);
     bp_mq.w++;
+    BTS(bts_max(&bts.hi, bp_mq.w - bp_mq.r));
     if (bp_mq.w - bp_mq.r > bp.mq_hi)
         bp.mq_hi = bp_mq.w - bp_mq.r;
     return 1;
@@ -127,6 +154,7 @@ static int bp_media_queue(const uint8_t *frame, uint32_t len)   /* 1 queued; 0 d
 static void bp_media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
 {
     uint32_t q = bp_mq.r % BP_MQ, n = BP_MQ_N(q), k, t;
+    BTS(bts_max(&bts.wait, (uint16_t)(fm1_ms - bts.qms[q])); bts_max(&bts.load, fm1_ms - bts.load_ms); bts.load_ms = fm1_ms);
     for (k = 0; k < n; k++)
         tab[(i ? BP_OFF_TXB1 : BP_OFF_TXB0) + k] = BP_MQ_D(q)[k];
     t = n > 183u ? 15u : n > 27u ? 11u : 4u;       /* DH5, DH3, DH1 (BR §5.2) */
@@ -340,6 +368,7 @@ static void bp_stat_note(uint32_t stat)            /* IRQ 40: one rxstat into th
 static void bp_good_note(const struct fm1_br_frame *f)   /* IRQ 40: a good reception's RF channel (and, BT_DIAG, its gap) */
 {
     uint32_t c = f->rxfreq & 0x7Fu;
+    BTS(bts_max(&bts.ans, fm1_ms - bp.last_good_ms));
     if (c > 78u)
         c = 79u;
     if (bp.ch_good[c] < 0xFFFFu)
@@ -397,6 +426,7 @@ static void bp_conn_rx(void)                       /* a packet in the connection
             }
         } else {
             bp.bad++;
+            BTS(if (stat >> 8 == 0xAFu) bts.rep++; else if (stat >> 8 == 0x83u) bts.hdr++; else bts.oth++);
         }
         f->rxbufcntl[i] &= (uint8_t)~1u;            /* re-armed (BR §5.5) */
         f->linkcntl[i] |= 1u << 14;
@@ -516,6 +546,7 @@ static void bp_lmp_in(const struct bti_rx *r)
     uint8_t out[BTL_MAX + 8];
     uint32_t tid = 0, op = btl_opcode(r->data, r->len, &tid), n, i;
     bp.lmp_in++;
+    BTS(bts.lmp_op = op);
     con_puts("btpage: LMP in  ");
     con_puts(btl_name(op));
     bti_kv(" op=", op);
@@ -803,6 +834,7 @@ static void bp_sec_tick(void)                      /* the main loop, once a seco
         bp.ch_good[i] = 0;
     }
     ch[79] = bp.ch_good[79];
+    BTS(for (i = 0; i < 80u; i++) bts.ch[i] = (uint8_t)(ch[i] > 255u ? 255u : ch[i]));
     bp.ch_good[79] = 0;
     fm1_br_irqs_hold(0);
 #if FELUCCA_CDC && FELUCCA_BT_DIAG
@@ -822,6 +854,7 @@ static void bp_sec_tick(void)                      /* the main loop, once a seco
 }
 static void bp_poll(void)                          /* the main loop, page / connection modes */
 {
+    BTS(bts_max(&bts.poll, fm1_ms - bts.poll_ms); bts.poll_ms = fm1_ms);
     bp_tx_service();
     ba_poll();
     if (bti.mode == BTI_M_CONN && bti_st.phase == BTI_INQ_RUN) {
