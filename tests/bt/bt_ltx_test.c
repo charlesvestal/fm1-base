@@ -56,14 +56,17 @@ static struct {
     uint16_t n[MQ];
     uint32_t w, r, busy;
 } mq;
+static uint16_t mq_off;                                 /* bt_page.c bp.mq_off */
+static uint32_t max_slot = 5u;                          /* bt_page.c bp.max_slot */
+static uint32_t blt_part(uint32_t len, uint16_t *off, uint32_t slots, uint32_t *type, uint32_t *llid);
 static void media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)   /* bt_page.c bp_media_load */
 {
-    uint32_t n = mq.n[mq.r % MQ], t = n > 183u ? 15u : n > 27u ? 11u : 4u;
+    uint32_t t, llid, n = blt_part(mq.n[mq.r % MQ], &mq_off, max_slot, &t, &llid);
     (void)tab;
-    f->txphdr[i] = (uint16_t)(n << 3 | 1u << 2 | 2u);
+    f->txphdr[i] = (uint16_t)(n << 3 | 1u << 2 | llid);
     f->linkcntl[i] = (uint16_t)((f->linkcntl[i] & 0x80B0u) | t | 0x4000u);
     f->txbufcntl[i] &= (uint8_t)~1u;
-    mq.r++;
+    mq.r += !mq_off;
 }
 #define BLT_CLKN() clk
 #define BLT_AFH_MAP(w) (map_writes++, memcpy(map_words, (w), sizeof map_words))
@@ -71,6 +74,8 @@ static void media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)   /* bt
 #define BLT_OFF_TX1 4292u
 #define BLT_MEDIA_READY() (mq.r != mq.w)
 #define BLT_MEDIA_LOAD(f, tab, i) media_load((f), (tab), (i))
+#define BLT_MEDIA_PART() (mq_off != 0u)
+#define BLT_MAX_SLOT() max_slot
 #define BLT_NOTE_BUSY() (mq.busy++)
 #include "../../bt/br/bt_lmp.c"
 #include "../../bt/br/bt_ltx.c"
@@ -335,6 +340,65 @@ static void sig_before_media(void)   /* a published PDU goes before the stream; 
     check("then published: it goes before the next audio packet", blt.r == 2u && mq.r == 2u);
 }
 
+/* LMP_max_slot: the headphones lower their limit a minute in and raise it a minute later; from then on they get nothing
+ * longer. The stream as it was (`obey` 0) and cut to the limit; L2CAP answers of 3 fragments in between, as main_pass's */
+static void slot_limit(uint32_t limit, int obey, uint32_t *made, uint32_t *got, uint32_t *broken, uint32_t *after)
+{
+    struct fm1_br_frame *f = (struct fm1_br_frame *)(void *)(tab + FM1_BR_OFF_FRAME);
+    uint32_t busy_until = 0, frame = 0, whole = 0, media = 0, x_buf = 0, x_len = 0;
+    uint8_t out[BTL_MAX];
+    memset(tab, 0, sizeof tab);
+    memset(&blt, 0, sizeof blt);
+    memset(&mq, 0, sizeof mq);
+    memset(out, 0x5A, sizeof out);
+    mq_off = 0, max_slot = 5u, rng = 77u;
+    *made = *got = *broken = *after = 0;
+    f->txbufcntl[0] = f->txbufcntl[1] = 1;
+    for (clk = 0; clk < 180u * SLOTS_S; clk++) {
+        uint32_t low = clk >= 60u * SLOTS_S && clk < 120u * SLOTS_S, takes = low ? limit : 5u;
+        max_slot = obey ? takes : 5u;
+        if (clk % PKT_EVERY == 0) {
+            *made += low;
+            if (mq.w - mq.r < MQ)
+                mq.n[mq.w++ % MQ] = 332u;
+        }
+        if (clk % 400u == 0) {                          /* an answer (bt_acl.c ba_send) */
+            (void)blt_put(out, BTL_MAX, 2u), (void)blt_put(out, BTL_MAX, 1u), (void)blt_put(out, 5u, 1u);
+            (void)blt_put(out, 3u, 3u);
+            blt_publish();
+        }
+        if (clk < busy_until)
+            continue;
+        if (x_len) {                                    /* the exchange over: 85 % arrive, none longer than it takes */
+            uint32_t h = f->txphdr[x_buf], n = h >> 3, llid = h & 3u, sig = (f->linkcntl[x_buf] & 15u) == 3u;
+            if (x_len - 1u <= takes && rnd(100) < 85u) {
+                if (llid == 2u) {                       /* a frame starts: the last one must have been whole */
+                    *broken += frame != whole;
+                    frame = n, whole = sig ? 2u * BTL_MAX + 5u : 332u, media = !sig;
+                } else if (llid == 1u) {
+                    *broken += media == sig;            /* (a piece of the other frame) */
+                    frame += n;
+                }
+                if (llid != 3u && media && frame == whole) {
+                    *got += low;
+                    *after += clk >= 121u * SLOTS_S;
+                }
+                f->txbufcntl[x_buf] |= 1u;
+                f->txtog ^= 1u;
+            }
+        }
+        blt_fill(f, tab);
+        x_buf = f->txtog & 1u;
+        x_len = 0;
+        if (!(f->txbufcntl[x_buf] & 1u)) {
+            uint32_t t = f->linkcntl[x_buf] & 15u;
+            x_len = t == 15u ? 6u : t == 11u ? 4u : 2u;
+        }
+        busy_until = clk + (x_len ? x_len : 2u);
+    }
+    mq_off = 0, max_slot = 5u;
+}
+
 int main(void)
 {
     static const uint32_t loads[] = {50u, 100u, 130u, 200u};
@@ -366,6 +430,25 @@ int main(void)
           old_apart > 0u);
     switch_at_instant();
     sig_before_media();
+    {
+        uint32_t lim, obey, made, got, broken, after, full = 59u * SLOTS_S / PKT_EVERY;
+        for (lim = 1; lim <= 3u; lim += 2u)
+            for (obey = 0; obey < 2u; obey++) {
+                slot_limit(lim, (int)obey, &made, &got, &broken, &after);
+                printf("the headphones take %u slots at most, %s: %u packets made, %u arrived; %u cut short or mixed; after it %u of %u\n",
+                       (unsigned)lim, obey ? "followed" : "not followed", (unsigned)made, (unsigned)got, (unsigned)broken,
+                       (unsigned)after, (unsigned)full);
+                if (!obey)
+                    check("a limit not followed: the stream stops", got < made / 20u);
+                else {
+                    check(lim == 3u ? "a limit of 3 slots followed: the whole stream arrives" :
+                                      "a limit of 1 slot followed: what DH1 can carry arrives (about half)",
+                          lim == 3u ? got + 3u >= made : got * 10u >= made * 4u);
+                    check("two packets cut at most, no other L2CAP frame inside one, full speed again after the limit",
+                          broken <= 2u && after + 5u >= full);
+                }
+            }
+    }
     printf("%s\n", fails ? "FAIL" : "all ok");
     return fails ? 1 : 0;
 }

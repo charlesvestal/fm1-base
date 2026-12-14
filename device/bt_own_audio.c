@@ -394,11 +394,12 @@ static int bta_frame(const uint8_t *p, uint32_t n)
             *q++ = ' ', q = put_dec(q, v[k]);
 #if FM1B_BTA_BUFFER
         {                                         /* the buffer (bt_pace.c): its packets, the most halves owed at once, the
-                                                   * longest it ran dry (ms), both since the last read; its fillings again */
+                                                   * longest it ran dry (ms), both since the last read; its fillings again, and the
+                                                   * longest packet the device takes, slots */
             char c[48];
-            v[0] = bp_pace_n, v[1] = bta_owed, v[2] = bts.dry, v[3] = bts.refill;
+            v[0] = bp_pace_n, v[1] = bta_owed, v[2] = bts.dry, v[3] = bts.refill, v[4] = bp.max_slot;
             bta_owed = bts.dry = 0;
-            for (k = 0, q = c, *q++ = 'P'; k < 4u; k++)
+            for (k = 0, q = c, *q++ = 'P'; k < 5u; k++)
                 *q++ = ' ', q = put_dec(q, v[k]);
             bta_line(c);
         }

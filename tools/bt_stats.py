@@ -8,7 +8,8 @@ Reads the counters four times a second and writes each stage's worst time since 
   load  between two packets given to the radio (8.7 when all is well)
   ans   between two good answers from the device
   poll  between two passes of the main loop
-With fm1.toml's bt_audio_buffer: its packets, the most blocks owed at once, how long it ran dry (ms), its refills.
+With fm1.toml's bt_audio_buffer: its packets, the most blocks owed at once, how long it ran dry (ms), its refills, and the longest
+packet the device takes (slots: 5, 3 or 1).
 A line is marked <<< when a stage took longer than LIMIT. Every 30 s: the answers on each channel."""
 import datetime
 import sys
@@ -53,7 +54,7 @@ def main():
                 continue
             t = bytes(x for x in m.data[4:] if 31 < x < 127).decode()
             p = t.split()
-            if p and p[0] == "P" and len(p) == 5:
+            if p and p[0] == "P" and len(p) in (5, 6):
                 pace = [int(x) for x in p[1:]]
                 continue
             if p and p[0] in "WABC" and len(p) > 4:
@@ -82,7 +83,8 @@ def main():
                         " ".join(f"{k} +{dl[k]}" for k in ("sent", "drop", "good", "repeat", "header", "other", "ring",
                                                             "lmp", "inline", "caught") if k in dl) +
                         f" | channels {row['used']} switches {row['switch']} op {row['op']} rssi {row['rssi']}" +
-                        (f" | buffer {pace[0]} owed {pace[1]} dry {pace[2]} refills {pace[3]}" if pace else "") +
+                        (f" | buffer {pace[0]} owed {pace[1]} dry {pace[2]} refills {pace[3]}" +
+                         (f" slots {pace[4]}" if len(pace) > 4 else "") if pace else "") +
                         (" <<<" if bad else ""), always=bool(bad))
             elif len(t) == 40 and all(c in "0123456789ABCDEF" for c in t):
                 hexes.append(t)

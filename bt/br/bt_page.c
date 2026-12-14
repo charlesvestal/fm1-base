@@ -46,6 +46,9 @@ static struct {
     uint32_t stop_ms;
     uint8_t slots5;                                /* the multi-slot request: 0 not asked, 1 asked for 5, 2 granted 5, 3
                                                     * asked for 3 (5 refused), 4 granted 3, 5 refused both */
+    uint8_t max_slot;                              /* the longest packet the device takes now, slots (LMP_max_slot) */
+    uint8_t slot_ask;                              /* 3 slots asked for after a lower limit */
+    uint16_t mq_off;                               /* bytes sent of the queue's first packet (blt_part) */
     uint32_t mq_drop, mq_sent;                     /* audio packets dropped (the queue full), sent */
     uint32_t mq_hi, mq_busy;                       /* the queue's deepest this second; audio waiting with both TX
                                                     * buffers still held by the engine (its retransmissions) */
@@ -119,7 +122,7 @@ static void bp_mem_set(void *p)                    /* (the interrupts off: bp_me
 {
     bp_mqp = (struct bp_mq_mem *)p;
     bti_ringp = p ? (struct bti_rx *)((uint8_t *)p + ((sizeof(struct bp_mq_mem) + 3u) / 4u * 4u)) : 0;
-    bp_mq.r = bp_mq.w;                             /* (nothing queued from before) */
+    bp_mq.r = bp_mq.w, bp.mq_off = 0;              /* (nothing queued from before) */
     bti_rr = bti_rw;
 }
 #else
@@ -172,6 +175,8 @@ static int bp_media_ready(void)
     (void)was;
     if (!BTI_MEM_HAVE)
         return 0;
+    if (bp.mq_off)
+        return 1;                                  /* (the rest of a packet begun) */
     if (!n) {
         BTS(if (bp_pace.on && bp_pace_n && (int32_t)(now - bp_pace.t) > 0) bts_max(&bts.dry, (now - bp_pace.t) / 24000u));
         return 0;
@@ -191,17 +196,20 @@ static int bp_media_ready(void)
 /* the next audio packet into TX buffer i (BR §5.5), DH5 / DH3 / DH1 by its length: IRQ 40 itself (each reception and
  * each alarm: the stream needs 172 DH5 a second and the main loop runs ~65 times, measured 2026-10-20 on the
  * WH-1000XM4: audio_sent 2,008, dropped 3,527 in 30 s), or the main loop with IRQ 40 held (bt_ltx.c blt_fill) */
+static uint32_t blt_part(uint32_t len, uint16_t *off, uint32_t slots, uint32_t *type, uint32_t *llid);   /* bt_ltx.c */
 static void bp_media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
 {
-    uint32_t q = bp_mq.r % BP_MQ, n = BP_MQ_N(q), k, t;
+    uint32_t q = bp_mq.r % BP_MQ, from = bp.mq_off, t, llid, k;
+    uint32_t n = blt_part(BP_MQ_N(q), &bp.mq_off, bp.max_slot, &t, &llid);
     BTS(bts_max(&bts.wait, (uint16_t)(fm1_ms - bts.qms[q])); bts_max(&bts.load, fm1_ms - bts.load_ms); bts.load_ms = fm1_ms);
     for (k = 0; k < n; k++)
-        tab[(i ? BP_OFF_TXB1 : BP_OFF_TXB0) + k] = BP_MQ_D(q)[k];
-    t = n > 183u ? 15u : n > 27u ? 11u : 4u;       /* DH5, DH3, DH1 (BR §5.2) */
+        tab[(i ? BP_OFF_TXB1 : BP_OFF_TXB0) + k] = BP_MQ_D(q)[from + k];
     f->txptr[i] = (uint16_t)(i ? BP_OFF_TXB1 : BP_OFF_TXB0);
-    f->txphdr[i] = (uint16_t)(n << 3 | 1u << 2 | 2u);   /* LLID 2: an L2CAP start, whole; FLOW 1 */
+    f->txphdr[i] = (uint16_t)(n << 3 | 1u << 2 | llid);   /* FLOW 1 */
     f->linkcntl[i] = (uint16_t)((f->linkcntl[i] & 0x80B0u) | t | 0x4000u);
     f->txbufcntl[i] &= (uint8_t)~1u;
+    if (bp.mq_off)
+        return;                                    /* (more of it to come) */
     bp_mq.r++;
     BP_PACE_SENT();
     bp.mq_sent++;
@@ -212,6 +220,8 @@ static void bp_media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
 #define BLT_OFF_TX0 BP_OFF_TX0
 #define BLT_OFF_TX1 BP_OFF_TX1
 #define BLT_MEDIA_READY() bp_media_ready()
+#define BLT_MEDIA_PART() (bp.mq_off != 0u)
+#define BLT_MAX_SLOT() (bp.max_slot ? bp.max_slot : 5u)   /* (0: not granted yet, only DM1 goes) */
 #define BLT_MEDIA_LOAD(f, tab, i) bp_media_load((f), (tab), (i))
 #define BLT_NOTE_SIG(llid) (bp.lmp_out += (llid) == 3u)
 #define BLT_NOTE_BUSY() (bp.mq_busy++)
@@ -625,8 +635,21 @@ static void bp_lmp_in(const struct bti_rx *r)
         }
     } else if (op == BTL_ACCEPTED && r->len > 1u && r->data[1] == BTL_MAX_SLOT_REQ && (bp.slots5 == 1u || bp.slots5 == 3u)) {
         bp.slots5 = bp.slots5 == 1u ? 2u : 4u;
+        bp.max_slot = bp.slots5 == 2u ? 5u : 3u;
         con_puts(bp.slots5 == 2u ? "btpage: 5-slot packets granted: the audio in DH5, two SBC frames each\r\n"
                                  : "btpage: 3-slot packets granted: the audio in DH3, one SBC frame each\r\n");
+    } else if (op == BTL_ACCEPTED && r->len > 1u && r->data[1] == BTL_MAX_SLOT_REQ && bp.slot_ask) {
+        bp.max_slot = 3;                               /* (asked for below) */
+    } else if (op == BTL_MAX_SLOT && r->len > 1u) {    /* its limit from now on, lower or higher (Part C 4.1.10) */
+        bp.max_slot = r->data[1];
+        if (bp.max_slot >= 3u) {
+            bp.slot_ask = 0;
+        } else if (!bp.slot_ask) {                     /* (DH1 alone cannot carry the stream: 3 asked for, once) */
+            bp.slot_ask = 1;
+            out[0] = (uint8_t)(BTL_MAX_SLOT_REQ << 1 | 0u);
+            out[1] = 3;
+            bp_queue(out, 2, "3-slot packets at least");
+        }
     } else if (op == BTL_NAME_RES && r->len >= 3u) {   /* a fragment of its name (offset, whole length, 14 bytes) */
         uint32_t off = r->data[1], whole = r->data[2];
         if (off + 14u < whole && off + 14u < 248u) {
@@ -972,7 +995,7 @@ static int bp_start(const uint8_t addr[6], uint32_t slots)
     f->rxptr[1] = FM1_BR_OFF_FHS;
     bp.page_ids = bp.fhs_acked = bp.good = bp.bad = bp.nobuf = bp.acl = bp.lmp_in = bp.lmp_out = 0;
     bp.setup_out = bp.setup_in = bp.stopping = 0;
-    bp.slots5 = 0;
+    bp.slots5 = bp.max_slot = bp.slot_ask = 0;
     bp.name_done = 0;
     bp.mq_drop = bp.mq_sent = bp.mq_hi = bp.mq_busy = bp.flow0 = bp.rs_sum = bp.rs_n = bp.rs_max = 0;
     bp.rs_min = 0xFFFFFFFFu;
@@ -989,7 +1012,7 @@ static int bp_start(const uint8_t addr[6], uint32_t slots)
     bp.afh_map[9] = 0x7Fu;
     bp.afh_on = FELUCCA_BT_AFH && !FELUCCA_BT_DIAG;   /* (a diagnostics build switches only when told: btpage afh=) */
     blt_reset();                                   /* (a new link: no signalling queued, no switch due) */
-    bp_mq.r = bp_mq.w;                            /* (a new link: no audio queued) */
+    bp_mq.r = bp_mq.w, bp.mq_off = 0;             /* (a new link: no audio queued) */
     ba_reset();
     for (i = 0; i < 16u; i++)
         bp.type_n[i] = 0;

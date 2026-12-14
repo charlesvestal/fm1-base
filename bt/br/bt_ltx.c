@@ -28,8 +28,9 @@
  *   BLT_OFF_TX0 / BLT_OFF_TX1  the two DM1 TX payloads in the table
  *   BLT_MEDIA_READY()          an audio packet waits (and its memory is there)
  *   BLT_MEDIA_LOAD(f, tab, i)  the next audio packet into TX buffer i (DH5 / DH3 / DH1)
- * and may define BLT_NOTE_SIG(llid) (a signalling PDU handed over) and BLT_NOTE_BUSY() (audio waits, both buffers
- * held by the engine). struct fm1_br_frame and FM1_BR_OFF_FRQ are hal/fm1_bredr.h's. */
+ * and may define BLT_MEDIA_PART() (an audio packet is partly sent, blt_part), BLT_MAX_SLOT() (the longest packet the
+ * device takes, slots), BLT_NOTE_SIG(llid) (a signalling PDU
+ * handed over) and BLT_NOTE_BUSY() (audio waits, both buffers held by the engine). struct fm1_br_frame and FM1_BR_OFF_FRQ are hal/fm1_bredr.h's. */
 #include <stdint.h>
 #include "bt_lmp.h"
 
@@ -38,6 +39,12 @@
 #endif
 #ifndef BLT_NOTE_BUSY
 #define BLT_NOTE_BUSY() ((void)0)
+#endif
+#ifndef BLT_MEDIA_PART
+#define BLT_MEDIA_PART() 0
+#endif
+#ifndef BLT_MAX_SLOT
+#define BLT_MAX_SLOT() 5u
 #endif
 #define BLT_Q 32u                                  /* signalling PDUs queued (DM1 payloads) */
 #define BLT_AFH_AHEAD 320u                         /* the switch this many slots (200 ms) after the hand-over */
@@ -104,13 +111,45 @@ static void blt_load_sig(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
     BLT_NOTE_SIG(blt.qllid[k]);
     blt.r++;
 }
+/* the next piece of an audio packet of `len` bytes, `*off` of them sent, when the device takes packets of `slots` slots
+ * at most (LMP_max_slot, sent at any time; not followed, a TMA-2 got about 10 % of the stream from the second it
+ * sent one, 2026-12-14) -> its length; *off moves on, 0 again after the last piece; *type: DH5, DH3 or
+ * DH1 (BR §5.2); *llid: 2 the L2CAP frame's start, 1 its continuation */
+static uint32_t blt_most(uint32_t slots)
+{
+    return slots >= 5u ? 339u : slots >= 3u ? 183u : 27u;
+}
+static uint32_t blt_part(uint32_t len, uint16_t *off, uint32_t slots, uint32_t *type, uint32_t *llid)
+{
+    uint32_t most = blt_most(slots), n = len - *off;
+    if (n > most)
+        n = most;
+    *llid = *off ? 1u : 2u;
+    *type = n > 183u ? 15u : n > 27u ? 11u : 4u;
+    *off = (uint16_t)(*off + n < len ? *off + n : 0u);
+    return n;
+}
+/* a lower limit with longer packets already in the TX buffers: the engine would repeat them for ever and hold up all the
+ * rest. They are cut to the limit; the device drops the short L2CAP frame at the next one's start (two packets at most) */
+static void blt_shorten(struct fm1_br_frame *f, uint32_t slots)
+{
+    uint32_t i, most = blt_most(slots);
+    for (i = 0; i < 2u; i++)
+        if (!(f->txbufcntl[i] & 1u) && (uint32_t)(f->txphdr[i] >> 3) > most) {
+            f->txphdr[i] = (uint16_t)(most << 3 | (f->txphdr[i] & 7u));
+            f->linkcntl[i] = (uint16_t)((f->linkcntl[i] & ~15u) | (most > 27u ? 11u : 4u));
+        }
+}
 /* every empty TX buffer (BR §5.5: bit 0 of txbufcntl set = empty): the published signalling first, the stream after it
- * (never ahead of a published PDU). IRQ 40, or the main loop with IRQ 40 held */
+ * (never ahead of a published PDU, but the rest of a packet partly sent: an L2CAP frame's pieces may have LMP between
+ * them, not another L2CAP frame). IRQ 40, or the main loop with IRQ 40 held */
 static void blt_fill(struct fm1_br_frame *f, uint8_t *tab)
 {
     uint32_t pass, i;
+    if (BLT_MAX_SLOT() < 5u)
+        blt_shorten(f, BLT_MAX_SLOT());
     for (pass = 0; pass < 2u; pass++) {
-        int sig = blt.r != blt.pub;
+        int sig = blt.r != blt.pub && (blt.qllid[blt.r % BLT_Q] == 3u || !BLT_MEDIA_PART());
         if (!sig && !BLT_MEDIA_READY())
             return;
         i = f->txtog & 1u;
