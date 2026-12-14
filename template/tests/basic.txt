@@ -157,3 +157,17 @@ tap REC
 wait 100
 expect ble_dev 0
 expect room_ble_dev 0
+# a key held while the octave changes keeps its note: its note off is the one it started, and it sounds until let go
+out
+key 7 down
+wait 50
+expect_out USB 90 48 64
+tap OCT+
+wait 30
+expect octave 2
+expect note 72
+key 7 up
+wait 50
+expect_out USB 80 48 00
+expect_no_out USB 80 54 00
+expect note -1
