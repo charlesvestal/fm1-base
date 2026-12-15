@@ -86,7 +86,8 @@ static void um_byte(uint32_t b)
     }
     if (b & 0x80u) {
         um.sysex = b == 0xF0u;
-        um.st = b < 0xF0u ? (uint8_t)b : 0;        /* system common / SysEx end running status */
+        um.st = b < 0xF0u || b == 0xF2u ? (uint8_t)b : 0;   /* system common / SysEx end running status (Song Position
+                                                   * Pointer, F2: its two bytes taken, then none) */
         um.need = (uint8_t)um_len(b);
         um.got = 0;
         return;
@@ -99,9 +100,11 @@ static void um_byte(uint32_t b)
         return;
     }
     {
-        uint32_t d1 = um.need == 2u ? um.d0 : b, d2 = um.need == 2u ? b : 0u;
+        uint32_t d1 = um.need == 2u ? um.d0 : b, d2 = um.need == 2u ? b : 0u, st = um.st, cin = st >> 4;
         um.got = 0;
-        if (um_put((um.st >> 4) | (uint32_t)um.st << 8 | d1 << 16 | d2 << 24))
+        if (st == 0xF2u)                           /* (USB-MIDI's three-byte system common; no running status) */
+            cin = 3u, um.st = 0;
+        if (um_put(cin | st << 8 | d1 << 16 | d2 << 24))
             um.msgs++;
         else
             um.drops++;
