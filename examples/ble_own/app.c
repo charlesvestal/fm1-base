@@ -29,6 +29,7 @@ static const char *const ENC_NAME[NE] = {"SELECT", "ALGO", "PRESET", "K1", "K2",
 static volatile int32_t voice_note = -1;     /* MIDI note, -1 = released */
 static volatile float voice_vel = 1.0f;      /* the note's velocity, 0..1 */
 static float voice_phase, voice_level, gain_now;   /* gain_now glides to MASTER: no step at a block's edge */
+static float voice_inc;                      /* the last note's, kept in its release: a frozen phase thumps at key up */
 
 static void note_on(int32_t note, uint32_t vel)
 {
@@ -65,14 +66,15 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     uint32_t i;
     int32_t note = voice_note;
     float target = note >= 0 ? 0.25f * voice_vel : 0.0f;
-    float inc = note >= 0 ? 440.0f * fm_exp2f((float)(note - 69) / 12.0f) / 44100.0f : 0.0f;
     float gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
+    if (note >= 0)
+        voice_inc = 440.0f * fm_exp2f((float)(note - 69) / 12.0f) / 44100.0f;
     midi_in();
     for (i = 0; i < n; i++) {
         float s;
         voice_level += (target - voice_level) * 0.002f;          /* ~10 ms attack and release */
         gain_now += (gain - gain_now) * 0.004f;                  /* ~5 ms: turning MASTER does not click */
-        voice_phase += inc;
+        voice_phase += voice_inc;
         if (voice_phase >= 1.0f)
             voice_phase -= 1.0f;
         s = set.wave ? 4.0f * fm_fabsf(voice_phase - 0.5f) - 1.0f : fm_sinf(voice_phase * 6.2831853f);
@@ -110,6 +112,7 @@ static struct {
     uint32_t msg_until;
     uint32_t keys, btn;                  /* held at the last input */
     uint8_t vel[NKEYS], prs[NKEYS];      /* each key's last velocity, and its pressure while held */
+    uint8_t note[NKEYS];                 /* the note each held key started: the octave only moves the next press */
     int32_t last_key;                    /* the key pressed last: its numbers in the header */
     uint8_t looking;                     /* Bluetooth MIDI devices: REC pressed, the scan's list up (lib/btdev) */
     uint32_t rec_t;                      /* REC went down (0: not held, or its hold already acted) */
@@ -220,7 +223,6 @@ static void octave_step(int32_t d)
     char t[4];
     if (o == set.octave)
         return;
-    voice_note = -1;                         /* a key held across the change would not find its note off */
     set.octave = (int8_t)o;
     set_dirty = 1;
     octave_text(t);
@@ -269,8 +271,10 @@ static void input(void)
     keys = touch_keys();
     for (k = 0; k < NKEYS; k++) {            /* key 0 is F3 (MIDI 53) */
         uint32_t bit = 1u << k, v;
-        int32_t note = 53 + (int32_t)k + 12 * set.octave;
+        int32_t note = ui.note[k];
         if ((keys & bit) && !(ui.keys & bit)) {
+            note = 53 + (int32_t)k + 12 * set.octave;
+            ui.note[k] = (uint8_t)note;
             v = touch_vel(k);
             ui.vel[k] = (uint8_t)v;
             ui.prs[k] = 0;
