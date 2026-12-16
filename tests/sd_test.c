@@ -25,7 +25,8 @@ static void lcd_sync(void)                 /* as device/lcd.c's: a card stream e
 }
 #define LCD_BAUD 0u
 static uint32_t lcd_baud_run = LCD_BAUD;    /* (lcd.c's: the panel's clock after lcd_init) */
-uint32_t plat_ms(void) { return sdm_ms; }
+static int ms_still;                        /* as before TIMER5 starts: plat_ms stands still */
+uint32_t plat_ms(void) { return ms_still ? 0u : sdm_ms; }
 
 #define FM1B_MSC 1                      /* plat_sd_disk, on a disk mode always mounted */
 int plat_disk_poll(void) { return PLAT_DISK_MOUNTED; }
@@ -139,6 +140,42 @@ static void fs_test(int fmt, const char *img_out)
     }
 }
 
+/* sd_wake (lcd.c lcd_init, before the panel's first command): the card left ready, never idle after CMD0 alone; plat_ms
+ * stands still there, so no card and a stuck one must end by the counts */
+static void wake_test(const char *what, int hc, int v2)
+{
+    printf("sd: the start before the panel: %s\n", what);
+    card(65536, hc, v2);
+    ms_still = 1;
+    sd_wake(4u);
+    ms_still = 0;
+    CHECK(sdm.idle == 0);
+    CHECK(sdm.sel == 0 || sdm.open == 0);          /* (the bus the panel's again) */
+    CHECK(plat_sd_start() == SD_E_NOFS);           /* the start proper, on a card already ready */
+}
+static void wake_none_test(void)
+{
+    uint32_t t0;
+    printf("sd: the start before the panel: no card, a stuck card, one never ready\n");
+    card(65536, 1, 1);
+    ms_still = 1;
+    sdm.absent = 1;
+    t0 = sdm_ms;
+    sd_wake(4u);
+    CHECK(sdm_ms - t0 < 20u);
+    sdm.absent = 0;
+    sdm.stuck = 1;
+    t0 = sdm_ms;
+    sd_wake(4u);
+    CHECK(sdm_ms - t0 < 20u);
+    sdm.stuck = 0;
+    sdm.init_left = 1000000;                       /* never ready */
+    t0 = sdm_ms;
+    sd_wake(4u);
+    CHECK(sdm_ms - t0 < 2000u);
+    ms_still = 0;
+}
+
 int main(int argc, char **argv)
 {
     plat_sd_info_t in;
@@ -170,6 +207,10 @@ int main(int argc, char **argv)
         CHECK(reads > r0 && hits > h0);
     }
 
+    wake_test("SDHC", 1, 1);
+    wake_test("SDSC v2", 0, 1);
+    wake_test("SDSC v1", 0, 0);
+    wake_none_test();
     printf("sd: SDSC v2 32 MiB\n");
     card(65536, 0, 1);
     CHECK(plat_sd_start() == SD_E_NOFS);
