@@ -390,7 +390,7 @@ static void ble_poll(void)
     for (l = 0; l < BLINKS; l++) {
         if (!(conn >> l & 1u)) {
             ble_out[l].r = ble_out[l].w;          /* a link gone: nothing stale for the next one */
-            ble_out[l].cr = ble_out[l].cw;
+            bclk_clear(&ble_out[l].clk);
         }
         ble_midi_drain(l);
     }

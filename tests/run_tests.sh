@@ -181,6 +181,9 @@ run announce sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o $
     $OUT/announce_test"
 # the halves the render missed, made up while Bluetooth audio streams (device/bt_catch.c)
 run bt-catch sh -c "$CC -std=c99 -Wall -Wextra -Werror -O2 -Idevice -o $OUT/bt_catch_test tests/bt_catch_test.c && $OUT/bt_catch_test"
+# Bluetooth MIDI clock (device/ble_clock.c): the hold of ticks coming in back to its level after one late burst, a DAW's
+# early clock still held evenly; going out, no tick lost when the main loop stalls
+run ble-clock sh -c "$CC -std=c99 -Wall -Wextra -Werror -O2 -Idevice -o $OUT/ble_clock_test tests/ble_clock_test.c && $OUT/ble_clock_test"
 # the half rendered aside (device/audio_commit.c) over a simulated audio DMA: copied only while its half is free
 run audio-commit sh -c "$CC -std=c99 -Wall -Wextra -Werror -O2 -Idevice -o $OUT/audio_commit_test \
     tests/audio_commit_test.c && $OUT/audio_commit_test"
