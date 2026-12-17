@@ -46,6 +46,11 @@ jobs:
       - name: "The template's package (without the radio: its SDK is not pinned here)"
         run: .venv/bin/python tools/build.py template --no-ble
 
+      - name: UPKR for the boot decoder tests
+        run: |
+          cargo install --locked --git https://github.com/exoticorn/upkr --rev a9e56d9d50d1f64cab7590f2c584a12b173e7715 --root "$RUNNER_TEMP/upkr" upkr
+          echo "UPKR=$RUNNER_TEMP/upkr/bin/upkr" >> "$GITHUB_ENV"
+
       - name: Host tests
         env:
           PYTHON: .venv/bin/python

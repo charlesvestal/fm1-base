@@ -11,6 +11,8 @@
   (`device/boot_lzma.h`, `tools/boot_pack.py`), and the designs fm1-base's resource region (`device/res.c`,
   `tools/fm1_resources.py`, the installer's step) and pooled store (`device/storage.c` APP_STORE_POOL) follow, with
   permission.
+- **Dennis Ranke** ([@exoticorn](https://github.com/exoticorn)): [UPKR](https://github.com/exoticorn/upkr)
+  and its public-domain C unpacker, which the optional boot decoder in `device/boot_upkr.h` follows.
 - **Henri David** (hdavid): the own Bluetooth stack in `bt/` and felucca-bsp's radio
   drivers, from [Optimist](https://github.com/w0ts/optimist): BLE MIDI, pairing, the central role, and Bluetooth
   audio (BR/EDR, Secure Simple Pairing, A2DP), written from the Bluetooth specifications and measurements of the
