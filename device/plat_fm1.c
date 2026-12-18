@@ -99,16 +99,11 @@ int plat_battery(void)                           /* (a level moves once the read
 }
 #ifdef APP_BATTERY_RAW
 int32_t plat_battery_raw(void) { return batt_raw; }
-/* the supply (plat_battery_charging): the chip's P33 power registers, read by the main loop (device/main_fm1.c, twice a second,
- * interrupts off: the P33 bus is shared). JieLi AC79 SDK include_lib/driver/cpu/wl82/asm/p33.h: LDO5V_DET_GET = P3_LDO5V_CON
- * (0xA1) bit 5, IS_CHARGE_EN = P3_CHG_CON0 (0x1A) bit 0, CHARGE_FULL_FLAG_GET = P3_CHG_READ (0x19) bit 0 */
-static int8_t supply_st = -1;
-static void plat_supply_read(void)
-{
-    uint8_t ldo = fm1_p33_read(0xA1u), con = fm1_p33_read(0x1Au), rd = fm1_p33_read(0x19u);
-    supply_st = !(ldo & 0x20u) ? 0 : (con & 1u) && !(rd & 1u) ? 2 : 1;
-}
-int plat_battery_charging(void) { return supply_st; }
+/* plat_battery_charging: -1, the chip cannot tell. Measured on an FM-1: with USB power connected the chip's 5 V detect and
+ * charger registers (P33: P3_LDO5V_CON 0xA1, P3_CHG_CON0 0x1A, P3_CHG_READ 0x19) all read 0 (a dump of the whole P33 block
+ * with and without USB power differs nowhere), the PMU's LDO5V ADC channel reads about 0, and the AC7911B's QFN48 has no LDO5V
+ * pin. The charger is a separate IC with its own LED. They used to be read here, and said "on the cell" while it charged. */
+int plat_battery_charging(void) { return -1; }
 #endif
 
 
