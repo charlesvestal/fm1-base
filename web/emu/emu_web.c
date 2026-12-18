@@ -101,6 +101,48 @@ __attribute__((used, visibility("default"))) uint32_t web_buttons_get(void) { re
 __attribute__((used, visibility("default"))) uint32_t web_master_get(void) { return master; }
 __attribute__((used, visibility("default"))) uint32_t web_listening(void) { return sim_listen != 0; }
 #endif
+#if FM1B_SD
+/* the card, in memory (host/plat_host.c web_sd): a page puts files on it before web_boot (the export page of a card
+ * firmware: the card's files read from the FM-1). web_card_new: an empty card of n sectors, formatted (FAT) and
+ * mounted: 0, or -1 (no memory), or FatFs's code + 100; web_card_put: a file (its folders made), 0 or FatFs's code;
+ * web_alloc / web_free: the page's buffers for them */
+__attribute__((used, visibility("default"))) void *web_alloc(uint32_t n) { return malloc(n ? n : 1u); }
+__attribute__((used, visibility("default"))) void web_free(void *p) { free(p); }
+__attribute__((used, visibility("default"))) int web_card_new(uint32_t sectors)
+{
+    static uint8_t work[4096];
+    const MKFS_PARM opt = {FM_ANY | FM_SFD, 0, 0, 0, 0};
+    FRESULT r;
+    plat_sd_stop();
+    free(web_sd);
+    web_sd = calloc(sectors, 512u);
+    web_sd_n = web_sd ? sectors : 0u;
+    if (!web_sd)
+        return -1;
+    if (sd_card_start())
+        return -1;
+    if ((r = f_mkfs("", &opt, work, sizeof work)) != FR_OK)
+        return 100 + (int)r;
+    return plat_sd_start() ? -1 : 0;
+}
+__attribute__((used, visibility("default"))) int web_card_put(char *path, const uint8_t *data, uint32_t n)
+{
+    FIL f;
+    UINT w = 0;
+    FRESULT r;
+    for (char *s = path + 1; *s; s++)                  /* its folders */
+        if (*s == '/') {
+            *s = 0;
+            f_mkdir(path);
+            *s = '/';
+        }
+    if ((r = f_open(&f, path, FA_WRITE | FA_CREATE_ALWAYS)) != FR_OK)
+        return (int)r;
+    r = f_write(&f, data, n, &w);
+    f_close(&f);
+    return r != FR_OK ? (int)r : w != n ? (int)FR_DENIED : 0;
+}
+#endif
 __attribute__((used, visibility("default"))) void web_boot(void)
 {
 #if FM1B_EMU_REBOOT

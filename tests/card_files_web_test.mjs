@@ -61,7 +61,7 @@ check(back.length === data.length && back.every((v, i) => v === data[i]), "a 300
   const lost = await card.readFast("/FM1/WEB/big.bin", big.length);
   check(drop === 0 && lost.every((v, i) => v === big[i]), "readFast: a frame lost on the way, asked for again from its sector");
   const small = await card.readFast("/FM1/WEB/one.bin");
-  check(small.length === data.length && small.every((v, i) => v === data[i]), "readFast: a 3000-byte file (its size from ls)");
+  check(small.length === data.length && small.every((v, i) => v === data[i]), "readFast: a 3000-byte file (its size from the answer)");
 }
 const files = Array.from({ length: 16 }, (_, i) => ({ name: `a_long_file_name_${String(i).padStart(2, "0")}.wav`, data: new Uint8Array(50 + i).fill(i) }));
 check((await card.sync(files, "/FM1/WEB/SET")).length === 16, "sync: 16 written");

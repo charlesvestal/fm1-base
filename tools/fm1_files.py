@@ -136,17 +136,10 @@ class Card:
         return bytes(got)
 
     def read_fast(self, path, size=None, progress=None):
-        """a file at the FM-1's full pace (its streamed read, 0x77: device/files.c), the pieces lost on the way asked
-        for again; a firmware without it: read()"""
-        if size is None:
-            folder, name = path.rsplit("/", 1)
-            hit = [e for e in self.ls(folder or "/") if e[0] == name and not e[1]]
-            if not hit:
-                raise FilesError(E_NONE, f"{path}: not a file on the card")
-            size = hit[0][2]
-        out, have = bytearray(size), bytearray((size + 511) // 512)
-        frm, tries, got = 0, 0, 0
-        while frm < size:
+        """a file at the FM-1's full pace (its streamed read, 0x77: device/files.c), its size from the answer, the
+        pieces lost on the way asked for again; a firmware without it: read()"""
+        parts, frm, tries, got = {}, 0, 0, 0
+        while True:
             self.link.send(B.frame(SREAD, struct.pack("<II", frm, 0) + z(path)))
             done, last = None, time.monotonic()
             while done is None and time.monotonic() - last < (2.0 if got else self.timeout):
@@ -158,15 +151,12 @@ class Card:
                     continue
                 if f[0] == SDATA and len(f[1]) > 4:
                     at = struct.unpack_from("<I", f[1], 0)[0]
-                    d = f[1][4:]
-                    if at % 512 or at + len(d) > size:
+                    if at % 512 or at in parts:
                         continue
-                    out[at:at + len(d)] = d
-                    if not have[at // 512]:
-                        have[at // 512] = 1
-                        got += len(d)
-                        if progress:
-                            progress(got, size)
+                    parts[at] = bytes(f[1][4:])
+                    got += len(f[1]) - 4
+                    if progress:
+                        progress(got, size or 0)
                     last = time.monotonic()
                 elif f[0] == SREAD:
                     done = bytes(f[1])
@@ -174,13 +164,23 @@ class Card:
                 return self.read(path, progress)  # (an older firmware: never answers 0x77)
             if done is not None:
                 self.check(done, path)
-            nxt = have.find(0)
-            if nxt < 0:
+                if len(done) >= 9:
+                    size = struct.unpack_from("<I", done, 5)[0]
+            if size is None:
+                raise FilesError(-1, f"{path}: a piece went missing")
+            nxt = 0
+            while nxt < size and nxt in parts:
+                nxt += 512
+            if nxt >= size:
                 break
-            tries = tries + 1 if nxt * 512 == frm else 0
+            tries = tries + 1 if nxt == frm else 0
             if tries > 3:
                 raise FilesError(-1, f"{path}: a piece went missing")
-            frm = nxt * 512
+            frm = nxt
+        out = bytearray(size)
+        for at, d in parts.items():
+            if at < size:
+                out[at:at + len(d)] = d[:size - at]
         return bytes(out)
 
     def write(self, path, data, progress=None):

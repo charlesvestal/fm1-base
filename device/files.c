@@ -25,7 +25,8 @@
  *   0x76 mkdir   path                      -> st (each folder along it made; one already there is fine)
  *   0x77 stream  u32 offset (a multiple of 512), u32 length (0: to the end), path
  *                                          -> frames 0x78, back to back: u32 offset, the bytes (512: a sector's; fewer at
- *                                              the end), then the answer 0x77: st, u32 the bytes sent. The host's pace
+ *                                              the end), then the answer 0x77: st, u32 the bytes sent, u32 the
+ *                                              file's size (so a host needs no list for it). The host's pace
  *                                              sets the rate (as fast as felucca-bsp's 2 kHz poll sends, a
  *                                              64-byte packet a poll: ~80 KB/s of the file, not a request a piece
  *                                              of 120 bytes). A frame lost on the way: the host asks again from its
@@ -43,7 +44,7 @@
 #define CF_MKDIR 0x76u
 #define CF_SREAD 0x77u
 #define CF_SDATA 0x78u
-#define CF_RUNS 16u                                   /* a streamed file's runs of sectors (FatFs's link map) */
+#define CF_RUNS 64u                                   /* a streamed file's runs of sectors (FatFs's link map: a card written over time breaks files up) */
 #ifndef BU_CHUNK
 #define BU_CHUNK 128u                                 /* (the simulator: backup.c's) */
 #endif
@@ -185,7 +186,7 @@ static uint32_t cf_read(const uint8_t *b, uint32_t n)
  * ~sum(body)) F7, in USB-MIDI packets of three bytes (cf_stream_pkt: the device's USB, the simulator's printout) */
 static int cf_stream_pkt(uint32_t pkt);               /* 0, or -1: nobody reads */
 static struct { uint32_t acc, nb, sum, k; uint8_t b[3]; } cfw;
-static int cfw_wire(uint32_t v)                       /* one wire byte (7 bits, or F0 / F7) */
+static inline __attribute__((always_inline)) int cfw_wire(uint32_t v)   /* one wire byte (7 bits, or F0 / F7) */
 {
     cfw.b[cfw.k++] = (uint8_t)v;
     if (cfw.k < 3u)
@@ -194,7 +195,7 @@ static int cfw_wire(uint32_t v)                       /* one wire byte (7 bits, 
     return cf_stream_pkt((v == 0xF7u ? 7u : 4u) | (uint32_t)cfw.b[0] << 8 | (uint32_t)cfw.b[1] << 16 |
                          (uint32_t)cfw.b[2] << 24);
 }
-static int cfw_byte(uint32_t v)                       /* one byte of the message, packed 7 bits at a time */
+static inline __attribute__((always_inline)) int cfw_byte(uint32_t v)   /* one byte of the message, packed 7 bits at a time */
 {
     cfw.acc |= (v & 0xFFu) << cfw.nb;
     cfw.nb += 8u;
@@ -353,7 +354,8 @@ static uint32_t cf_sread(const uint8_t *b, uint32_t n)
     f_close(&f);
     cf_out[0] = (uint8_t)rc;
     cf_put32(cf_out + 1, sent);
-    return 5u;
+    cf_put32(cf_out + 5, size);
+    return 9u;
 }
 static uint32_t cf_write(const uint8_t *b, uint32_t n)
 {
@@ -408,6 +410,9 @@ static uint32_t cf_cmd(uint32_t cmd, const uint8_t *b, uint32_t n)
         return 0;
     if (plat_sd_state() != 1)
         return cf_out[0] = CF_E_CARD, 1u;
+#ifdef APP_CARD_FILES_LEND
+    app_card_files_lend();                            /* (the card's sector cache: the folders' sectors read once) */
+#endif
     if (cmd >= CF_WRITE && cmd <= CF_MKDIR)         /* (a write, delete, rename or new folder: the app may look again) */
         cf_changes++;
     switch (cmd) {

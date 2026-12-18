@@ -2356,6 +2356,8 @@ def build_web():
     emu.mkdir(parents=True, exist_ok=True)
     web_inc = [f"-I{d}" for d in (SRC / "host", SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))]
     wf = CONF.get("web_cflags", [])
+    if CONF.get("sd"):                       # (the card in memory, emu_web.c web_card_new: FatFs formats it; a card's
+        wf = [*wf, "-DFF_USE_MKFS=1", "-sALLOW_MEMORY_GROWTH=1"]   # files can be big)
     o2_objs = o2_objects("emcc", ["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],
                          emu / "o2")
     o2_objs += web_objects(["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],

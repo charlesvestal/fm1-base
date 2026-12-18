@@ -627,7 +627,7 @@ int mc_sd_bench(uint32_t, uint32_t, int, uint32_t *);
 #include "backup.c"               /* backup and restore of the app's objects over USB (tools/fm1_backup.py) */
 #if FM1B_CARD_FILES
 #include "files.c"                /* the card's files over USB (tools/fm1_files.py) */
-static int cf_stream_pkt(uint32_t pkt) { return usb_sx_put(pkt); }   /* (a streamed read: felucca-bsp's SysEx queue) */
+static inline int cf_stream_pkt(uint32_t pkt) { return usb_sx_put(pkt); }   /* (a streamed read: felucca-bsp's SysEx queue) */
 static void cf_stream_hold(int on) { usb_sx_hold(on); }
 static void cf_stream_idle(void) { usb_sx_pump(); fm1_wdt_feed(); }
 static void cf_stream_on(int on) { usb_sx_stream(on); }

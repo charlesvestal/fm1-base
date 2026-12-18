@@ -1237,6 +1237,12 @@ int app_stats_quiet(void);
  * its flash copies are erased at the commit, and the app makes it current in app_backup_restored; 0 the flash's; < 0
  * failed). A restore refused or failed calls no app_backup_restored: the app drops what it staged (app_ui_init)
  *
+ * The card's files over USB (fm1.toml card_files = true: device/files.c): APP_CARD_FILES_LEND (optional, app.h): the app
+ * gives the card's sector cache memory while a computer reads or writes files (plat_sd_cache: the folders and the FAT
+ * read again for every file opened otherwise, ~30 ms a file in a folder of a few hundred), with void
+ * app_card_files_lend(void), called by each request (main loop): the memory lent if it isn't yet, and taken back by the
+ * app itself once the requests have stopped (a second or two)
+ *
  * Companion services over USB (fm1.toml companion = true: FM1B_COMPANION 1, device/companion.c; docs/COMPANION.md,
  * tools/fm1_companion.py): a computer asks what the firmware is and has (the platform services built, APP_NAME,
  * APP_VERSION, the backup's magic, version and file extension). The app may add its own tags for its own pages: APP_COMPANION_EXTRAS "key=value;...".
