@@ -84,7 +84,7 @@ class Kind:
 
 ANY = Kind()
 # firmwares whose magic need not be given (--magic): an identity prefix -> (magic, name)
-KNOWN = {"FM-1_3": (b"PLYB", "Polly")}
+KNOWN = {"FM-1_3": (b"PLYB", "Polly"), "FM-1_10": (b"LM8B", "LOOM-8"), "FM-1_16": (b"LM8B", "LOOM-8 SD")}
 
 
 def magic_arg(s):

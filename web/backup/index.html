@@ -3,7 +3,8 @@
      Copyright (C) 2026 Charles Vestal
      Backup and restore in the browser (fm1.toml backup = true): tools/fm1_backup.py's backup and restore over Web MIDI
      (SysEx), on the protocol of device/backup.c. From Polly's. tools/make_site.py fills in the firmware's own
-     ({{...}}): NAME, ID its identity's prefix (fm1.toml id_prefix), MAGIC, BACKUP_VERSION and BACKUP_VERSION_MIN (app.h
+     ({{...}}): NAME, ID its identity's prefix (fm1.toml id_prefix; several, split by |, for a firmware with more than
+     one build: the page takes any of them), MAGIC, BACKUP_VERSION and BACKUP_VERSION_MIN (app.h
      APP_BACKUP_MAGIC, APP_BACKUP_VERSION, APP_BACKUP_VERSION_MIN: the oldest backup it restores), EXT the files' extension, HOLDS what a backup holds (a phrase), EXTRA more notes (<li>s),
      EXTRAS_JS the firmware's own sections (default none: "const EXTRAS = [];"), TERMINAL the note on doing it from
      a terminal. The part between the "backup
@@ -15,7 +16,8 @@
      out: a section the firmware only restores),
      check(bytes) -> a phrase on what it holds (throws on a bad one), or {said, note} for one this firmware can't
      take (a phrase, and a whole sentence on why: the section is left out, the rest restored, the note said), restore(link, bytes, onProgress(0..1))
-     (throws on failure)}; link: send(bytes), read(ms) -> a SysEx message or null, drain(), lost. In the file, after
+     (throws on failure)}; EXTRAS.pick(identity), when there: the sections for the FM-1 found (a build of its own may
+     keep them elsewhere), EXTRAS itself for a file opened before an FM-1 is found; link: send(bytes), read(ms) -> a SysEx message or null, drain(), lost. In the file, after
      the backup's own CRC, each section: its tag, u32 length, the bytes, u32 CRC-32 of the bytes (fm1_backup.py
      split). A restore puts the backup back first, then, once the FM-1 said yes, each section the page knows. -->
 <html lang="en">
@@ -138,7 +140,9 @@ const PB = (() => {
   const VERSION_MIN = Number.isInteger(FW.versionMin) ? FW.versionMin : VERSION;   // (unfilled: its own only)
   const HEAD = 16, REC = 8, PAYLOAD_MAX = 3840, LEFT = 0xFFFF, MAXDATA = 512;
   const PLAYING = 10, DECLINED = 11, TIMEOUT = 13;
-  const ID = FW.id;                                                // the firmware's package identity (its prefix)
+  const IDS = FW.id.split("|"), ID = IDS[0];                       // the firmware's package identity (its prefix, or
+                                                                   // its builds' prefixes)
+  const ours = (id) => IDS.some((p) => id.startsWith(p));
   const DELAY = { poll: 500, idle: 10000, ask: 75000, first: 3000, hs: 1000, hsFull: 600 };   // ms, as fm1_backup.py
   const ERRORS = {
     1: "the file's size", 2: "the transfer (a piece of the file did not arrive)", 3: "the file's head",
@@ -344,7 +348,7 @@ const PB = (() => {
         try { await input.open(); await output.open(); } catch (_) { continue; }
         const link = makeLink(input, output);
         const id = await handshake(link);
-        if (id && id.startsWith(ID)) return { link, id, name: input.name };
+        if (id && ours(id)) return { link, id, name: input.name };
         if (id) other = other || id;
         link.close();
       }
@@ -430,8 +434,8 @@ const PB = (() => {
     }
   }
 
-  return { HS_QUERY, HS_FULL, RS_REQ, BU_REQ, BU_END, OK_ADDR, ASK_ADDR, FAIL_ADDR, VERSION, VERSION_MIN, PLAYING, DECLINED, TIMEOUT, ID, NAME, MAGIC, DELAY, ERRORS,
-           pack7, unpack7, crc32, frame, parseFrame, response, parseRequest, parseIdentity, parse, split, join, summary, find, others, backup,
+  return { HS_QUERY, HS_FULL, RS_REQ, BU_REQ, BU_END, OK_ADDR, ASK_ADDR, FAIL_ADDR, VERSION, VERSION_MIN, PLAYING, DECLINED, TIMEOUT, ID, IDS, NAME, MAGIC, DELAY, ERRORS,
+           ours, handshake, pack7, unpack7, crc32, frame, parseFrame, response, parseRequest, parseIdentity, parse, split, join, summary, find, others, backup,
            restore };
 })();
 // --- backup protocol: end
@@ -465,6 +469,8 @@ class Link {
 
 // a backup without the parts the firmware couldn't reach: what the page says after making one, and on opening one (the
 // firmware's own words in EXTRAS.left)
+// the sections for the FM-1 found, by its identity (EXTRAS.pick: a firmware whose builds keep them apart)
+const extrasFor = (id) => (EXTRAS.pick ? EXTRAS.pick(id) : EXTRAS);
 const LEFT_SAID = { made: "Some of what you saved isn't in this backup, because the FM-1 couldn't reach it. If it has a card, put it in, turn the FM-1 off and on, and back up again.",
                     opened: "Some parts were out of reach when it was made, so they aren't in it. Restoring leaves those as they are on the FM-1.", ...EXTRAS.left };
 
@@ -556,7 +562,7 @@ $("backup").addEventListener("click", async () => {
     progress(0);
     const { image, flags } = await PB.backup(dev.link, (n) => { sayProgress(`Receiving the backup: ${n.toLocaleString("en")} bytes`); bar.removeAttribute("value"); });
     const sections = [];
-    for (const ex of EXTRAS) {
+    for (const ex of extrasFor(dev.id)) {
       if (!ex.backup) continue;                 // (a section the firmware only restores)
       if (ex.what) say(`Receiving ${esc(ex.what)} from ${esc(FW.name)}&hellip;`);   // (none: a mark, not said)
       lastPct = -100;
@@ -607,7 +613,7 @@ $("file").addEventListener("change", async (e) => {
       const said = checked.map(({ c }) => `, and ${typeof c === "string" ? c : c.said}`).join("");
       const notes = checked.filter(({ c }) => typeof c !== "string").map(({ c }) => c.note);
       const missing = EXTRAS.filter((ex) => ex.what && !known.some((s) => s.ex === ex));   // (a mark: not missed)
-      picked = { image, left, sections: checked.filter(({ c }) => typeof c === "string").map(({ s }) => s), notes, name: f.name };
+      picked = { image, left, all: sections, name: f.name };   // (its sections checked again for the FM-1 found)
       info.innerHTML = `<b>${esc(f.name)}</b>: ${esc(PB.summary(objs))}${esc(said)}${flags & 1 ? `, taken while ${esc(FW.name)} was playing` : ""}.` +
         (left ? ` ${esc(LEFT_SAID.opened)}` : "") +
         (missing.length ? ` It doesn't hold ${esc(missing.map((ex) => ex.what).join(" or "))}, so ${missing.length > 1 ? "those stay" : "they stay"} as they are.` : "") +
@@ -648,9 +654,17 @@ $("askYes").addEventListener("click", async () => {
       }
     });
     progress(null);
-    const notes = picked.notes.map((n) => ` ${esc(n)}`).join("");
-    if (code === 0 && picked.sections.length) {
-      for (const s of picked.sections) {
+    // the file's sections as this FM-1 takes them (EXTRAS.pick: its build's), checked again for it
+    const exs = extrasFor(dev.id), secs = [], said = [];
+    for (const s of picked.all) {
+      const ex = exs.find((e) => e.tag === s.tag);
+      if (!ex) continue;
+      const c = ex.check(s.data);
+      if (typeof c === "string") secs.push({ ...s, ex }); else said.push(c.note);
+    }
+    const notes = said.map((n) => ` ${esc(n)}`).join("");
+    if (code === 0 && secs.length) {
+      for (const s of secs) {
         say(`Restored. Now sending ${esc(s.ex.what)}&hellip;`);
         lastPct = -100;
         progress(0);
@@ -661,7 +675,7 @@ $("askYes").addEventListener("click", async () => {
         }
       }
       progress(null);
-      say(`Done. ${esc(FW.name)} restored the backup and ${esc(picked.sections.map((s) => s.ex.what).join(" and "))}, and reloaded everything.${notes}`);
+      say(`Done. ${esc(FW.name)} restored the backup and ${esc(secs.map((s) => s.ex.what).join(" and "))}, and reloaded everything.${notes}`);
     } else if (code === 0) say(`Done. ${esc(FW.name)} restored the backup and reloaded everything.${notes}`);
     else if (code === PB.PLAYING) say(`<b>STOP FIRST.</b> ${esc(FW.name)} is playing. Press <kbd>PLAY</kbd> on the FM-1 to stop it, then press Restore again. Nothing changed.`, "err");
     else if (code === PB.TIMEOUT) say("Not restored. Nobody answered on the FM-1 within a minute. Nothing changed. Press Restore again, then press <kbd>SEL</kbd> on the FM-1.", "err");
