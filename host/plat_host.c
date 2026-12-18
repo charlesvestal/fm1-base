@@ -2199,6 +2199,7 @@ static int cf_stream_pkt(uint32_t pkt)
 }
 static void cf_stream_hold(int on) { (void)on; }
 static void cf_stream_idle(void) {}
+static void cf_stream_on(int on) { (void)on; }
 /* a request as tools/fm1_files.py makes it: its answer's length in cf_out */
 static uint32_t sim_cf(uint32_t cmd, const uint8_t *b, uint32_t n) { return cf_cmd(cmd, b, n); }
 static uint32_t sim_cf_crc(FILE *f)               /* a local file's zlib CRC-32 */

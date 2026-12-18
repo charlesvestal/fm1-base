@@ -334,6 +334,12 @@ void fm1_timer5_irq(void)
         uart_midi_poll();                           /* the TRS jack: same context, same queue */
 #endif
     }
+#if FELUCCA_OTA
+    else
+        usb_sx_tick();                              /* a streamed read (files.c): EP1 at every tick, not the poll's 2 kHz,
+                                                     * in the render too (meanwhile nothing else but the main loop's
+                                                     * pump, with the interrupts off, touches the SIE) */
+#endif
 #ifdef APP_TICK_FAST
     app_tick_fast();                                /* 10 kHz, nested in the render or not (plat_midi_rt) */
     usb_midi_rt_kick();                             /* what plat_midi_rt left while EP1 was busy (felucca-bsp usb.c) */

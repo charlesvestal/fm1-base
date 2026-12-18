@@ -26,11 +26,10 @@
  *   0x77 stream  u32 offset (a multiple of 512), u32 length (0: to the end), path
  *                                          -> frames 0x78, back to back: u32 offset, the bytes (512: a sector's; fewer at
  *                                              the end), then the answer 0x77: st, u32 the bytes sent. The host's pace
- *                                              sets the rate (felucca-bsp usb_sx_pump: EP1's next packet as soon as the
- *                                              last has gone), and the card's next sector comes by DMA while USB sends
- *                                              the one before (a file in up to CF_RUNS runs; a more broken-up one is
- *                                              read plainly, slower). A frame lost on the way: the host asks again
- *                                              from its offset
+ *                                              sets the rate (as fast as felucca-bsp's 2 kHz poll sends, a
+ *                                              64-byte packet a poll: ~80 KB/s of the file, not a request a piece
+ *                                              of 120 bytes). A frame lost on the way: the host asks again from its
+ *                                              offset
  *
  * Writing a file to replace another: write it as NAME.part, check its stat, then rename it (fm1_files.py does).
  * Main loop only, as every card call (usb_cmd): a card sample's streams wait meanwhile, so a computer copies files
@@ -233,9 +232,11 @@ static int cfw_frame(uint32_t cmd, const uint8_t *h, uint32_t hn, const uint8_t 
     }
 }
 static void cf_stream_hold(int on);                   /* a frame's notes held back (the device: usb_sx_hold) */
-static void cf_stream_idle(void);                     /* while the card's DMA runs: USB fed, the watchdog */
-/* the sectors of [s0, s1) of the file whose runs are run[], one at a time into p (alternating halves): the next one's
- * DMA started before the one read goes out (the device), else plainly */
+static void cf_stream_idle(void);                     /* a sector read: the watchdog */
+static void cf_stream_on(int on);                     /* EP1 sent from every tick of the timer meanwhile (usb_sx_stream) */
+/* 0x77: the sectors of [off, off + len) one at a time, each sent as a frame 0x78 as soon as it is read: the file's
+ * runs from FatFs's link map, the m-card's next sector coming by DMA while USB sends this one (sd.c's read stream);
+ * else plainly; a file in more than CF_RUNS runs read through FatFs */
 static uint32_t cf_sread(const uint8_t *b, uint32_t n)
 {
     const char *p = cf_path(b, 8, n);
@@ -279,17 +280,19 @@ static uint32_t cf_sread(const uint8_t *b, uint32_t n)
     f.cltbl = 0;
     {
         const uint32_t s0 = off / 512u, s1 = (off + len + 511u) / 512u;
-        uint32_t s, ri = 0, lba = 0, half = 0;
-        int open = 0;                                 /* the card's read stream at s (the device's DMA) */
+        uint32_t s, ri = 0, half = 0, lba = 0;
+        int open = 0;                                 /* the card's read stream is at s, its DMA under way (device) */
 #if !defined PLAT_HOST && FM1B_SD
-        dma = nrun > 0 && sd.dma
+        dma = nrun > 0 && sd.dma                      /* (the m-card's reads by DMA: sd.c's streams, as disk mode's) */
 #if FM1B_USB_DRIVE
               && plat_drive() == PLAT_DRIVE_MCARD
 #endif
             ;
 #endif
+        cf_stream_on(1);
         for (s = s0; s < s1 && !rc; s++) {
             const uint32_t at = s * 512u, k = at + 512u > off + len ? off + len - at : 512u;
+            UINT got = 0;
             if (nrun) {
                 while (ri < nrun && s >= run[ri].fsec + run[ri].n)
                     ri++;
@@ -300,43 +303,36 @@ static uint32_t cf_sread(const uint8_t *b, uint32_t n)
                 lba = run[ri].lba + (s - run[ri].fsec);
             }
 #if !defined PLAT_HOST && FM1B_SD
-            if (dma) {
-                if (!open) {                          /* (a new run, or the stream closed by the LCD or a failure) */
-                    if (sd_rs_open(lba) || sd_rs_start(buf[half])) {
-                        dma = 0;                      /* (plainly from here) */
-                        s--;
-                        continue;
-                    }
-                    open = 1;
+            if (dma) {                                /* this sector by DMA (started for it last time, or now), then
+                                                       * the next one's started before this one goes out */
+                if (!open && (sd_rs_open(lba) || sd_rs_start(buf[half]))) {
+                    dma = 0;                          /* (plainly from here) */
+                    s--;
+                    continue;
                 }
                 while (!sd_rs_poll())
-                    cf_stream_idle();                 /* USB sends the sector before while this one comes */
+                    cf_stream_idle();
+                open = 0;
                 if (sd_rs_finish()) {
-                    open = 0;
                     dma = 0;
                     s--;                              /* (this sector again, plainly) */
                     continue;
                 }
-                if (s + 1u < s1) {                    /* the next one's DMA under way while this one goes out */
-                    const uint32_t nx = s + 1u;
+                if (s + 1u < s1) {
                     uint32_t rj = ri;
-                    while (rj < nrun && nx >= run[rj].fsec + run[rj].n)
+                    while (rj < nrun && s + 1u >= run[rj].fsec + run[rj].n)
                         rj++;
-                    if (rj < nrun && run[rj].lba + (nx - run[rj].fsec) == lba + 1u && sd_stream_mode() == SDS_READ)
-                        open = !sd_rs_start(buf[half ^ 1u]);
-                    else
-                        open = 0;
+                    open = rj < nrun && run[rj].lba + (s + 1u - run[rj].fsec) == lba + 1u &&
+                           sd_stream_mode() == SDS_READ && !sd_rs_start(buf[half ^ 1u]);
                 }
             } else
 #endif
-            {
-                UINT got = 0;
-                if (nrun ? plat_sd_read(lba, buf[half], 1) != 0
-                         : (f_lseek(&f, at) != FR_OK || f_read(&f, buf[half], k, &got) != FR_OK || got != k)) {
-                    rc = CF_E_IO;
-                    break;
-                }
+            if (nrun ? plat_sd_read(lba, buf[half], 1) != 0
+                     : (f_lseek(&f, at) != FR_OK || f_read(&f, buf[half], k, &got) != FR_OK || got != k)) {
+                rc = CF_E_IO;
+                break;
             }
+            cf_stream_idle();
             cf_put32(h, at);
             cf_stream_hold(1);
             if (cfw_frame(CF_SDATA, h, 4u, buf[half], k))
@@ -346,7 +342,10 @@ static uint32_t cf_sread(const uint8_t *b, uint32_t n)
                 sent += k;
             half ^= 1u;
         }
+        cf_stream_on(0);
 #if !defined PLAT_HOST && FM1B_SD
+        if (open)
+            (void)sd_rs_finish();                     /* (a sector started past an error: its DMA finished) */
         if (sd_stream_mode() == SDS_READ)
             sd_stream_close();
 #endif

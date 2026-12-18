@@ -328,7 +328,12 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #define FM1B_HEADPHONES 0         /* 1: the headphone jack read every main-loop pass (fm1.toml headphones = true;
                                    * plat_headphones); 0: not read, plat_headphones -1 */
 #endif
+#if FM1B_CARD_FILES
+#define SXQ 256u                  /* the SysEx send ring, in packets: a streamed read's (files.c) sent from the timer's
+                                   * tick while the main loop waits on the render (1 KB of RAM) */
+#else
 #define SXQ 128u                  /* the SysEx send ring, in packets: a whole screen-reader SAY (ANN_MAX + 9 bytes) */
+#endif
 #ifdef APP_SYSEX_BYTE
 #define FELUCCA_SYSEX_BYTE(b) app_sysex_byte(b)   /* the app's, every SysEx byte from USB (plat.h APP_SYSEX_BYTE) */
 #endif
@@ -625,6 +630,7 @@ int mc_sd_bench(uint32_t, uint32_t, int, uint32_t *);
 static int cf_stream_pkt(uint32_t pkt) { return usb_sx_put(pkt); }   /* (a streamed read: felucca-bsp's SysEx queue) */
 static void cf_stream_hold(int on) { usb_sx_hold(on); }
 static void cf_stream_idle(void) { usb_sx_pump(); fm1_wdt_feed(); }
+static void cf_stream_on(int on) { usb_sx_stream(on); }
 #endif
 static uint8_t backup_streaming(void) { return bu.on; }
 static int rs_fetch(uint32_t addr, uint8_t *dst, uint32_t n) { return ota_read(addr, dst, n); }
