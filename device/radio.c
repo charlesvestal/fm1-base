@@ -180,6 +180,30 @@ static char *put_dec(char *b, uint32_t v)
     *b = 0;
     return b;
 }
+/* The same, and a character, never past the buffer's end (end: b + sizeof b): what does not fit is left out and the
+ * line still ends. For a line whose length depends on what the numbers have grown to (bt_own.c own_diag_line,
+ * which at 40 bytes ran 3 past its end after some 30,000 packets and spoilt its caller's saved r4). */
+static char *put_dec_n(char *b, const char *end, uint32_t v)
+{
+    char t[12];
+    int n = 0;
+    do {
+        t[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v);
+    while (n && b < end - 1)
+        *b++ = t[--n];
+    *b = 0;
+    return b;
+}
+static char *put_c(char *b, const char *end, char c)
+{
+    if (b < end - 1) {
+        *b++ = c;
+        *b = 0;
+    }
+    return b;
+}
 
 #include "fm1_rf_regs.h"
 /* the radio's calibration as it stands (both stacks): the TX LO trims, RX DC, the RX filter codes and the VCO

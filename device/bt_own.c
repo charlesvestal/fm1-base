@@ -236,15 +236,18 @@ static void own_cal_log(void)                     /* what the calibration measur
     q = b;
     for (const char *t = "cal us "; *t; )
         *q++ = *t++;
-    q = put_dec(q, fm1_rfc.us_scan);
-    *q++ = ' ';
-    q = put_dec(q, fm1_rfc.us_filter);
-    *q++ = ' ';
-    q = put_dec(q, fm1_rfc.us_txlo);
-    *q++ = ' ';
-    q = put_dec(q, fm1_rfc.us_rxdc);
-    *q++ = ' ';
-    q = put_dec(q, fm1_rfc.to_dem);
+    {
+        const char *const e = b + sizeof b;       /* (five numbers: 62 at their longest, in 40) */
+        q = put_dec_n(q, e, fm1_rfc.us_scan);
+        q = put_c(q, e, ' ');
+        q = put_dec_n(q, e, fm1_rfc.us_filter);
+        q = put_c(q, e, ' ');
+        q = put_dec_n(q, e, fm1_rfc.us_txlo);
+        q = put_c(q, e, ' ');
+        q = put_dec_n(q, e, fm1_rfc.us_rxdc);
+        q = put_c(q, e, ' ');
+        put_dec_n(q, e, fm1_rfc.to_dem);
+    }
     shim_log(b);
 }
 
@@ -305,30 +308,33 @@ static void ble_start(void)
 #if BLE_DIAG
 static void own_diag_line(void)                   /* the link layer's counters, a line on the log */
 {
-    char b[40], *q = b;
-    q = put_dec(q, ble_dg.adv_events);
-    *q++ = ' ';
-    q = put_dec(q, ble_dg.cind_ok);
-    *q++ = '/';
-    q = put_dec(q, ble_dg.cind_rej);
-    *q++ = ' ';
-    q = put_dec(q, ble_dg.rx_good);
-    *q++ = '/';
-    q = put_dec(q, ble_dg.rx_crc_bad);
-    *q++ = ' ';
-    q = put_dec(q, ble_dg.closes);
-    *q++ = ':';
-    q = put_dec(q, ble_dg.close_reason);
-    *q++ = ' ';
-    q = put_dec(q, ble_dg.isr_max_us);
-    *q++ = ' ';
-    *q++ = 'i';                                   /* MIDI messages in from the link, out to it, in lost */
-    q = put_dec(q, oi_w);
-    *q++ = ' ';
-    *q++ = 'o';
-    q = put_dec(q, oo_r);
-    *q++ = ' ';
-    put_dec(q, oi_lost);
+    char b[40], *q = b;                           /* (shim_log keeps a line's first 39 characters: the rest is left out
+                                                   * here, by put_dec_n and put_c, where it used to run past the end) */
+    const char *const e = b + sizeof b;
+    b[0] = 0;
+    q = put_dec_n(q, e, ble_dg.adv_events);
+    q = put_c(q, e, ' ');
+    q = put_dec_n(q, e, ble_dg.cind_ok);
+    q = put_c(q, e, '/');
+    q = put_dec_n(q, e, ble_dg.cind_rej);
+    q = put_c(q, e, ' ');
+    q = put_dec_n(q, e, ble_dg.rx_good);
+    q = put_c(q, e, '/');
+    q = put_dec_n(q, e, ble_dg.rx_crc_bad);
+    q = put_c(q, e, ' ');
+    q = put_dec_n(q, e, ble_dg.closes);
+    q = put_c(q, e, ':');
+    q = put_dec_n(q, e, ble_dg.close_reason);
+    q = put_c(q, e, ' ');
+    q = put_dec_n(q, e, ble_dg.isr_max_us);
+    q = put_c(q, e, ' ');
+    q = put_c(q, e, 'i');                         /* MIDI messages in from the link, out to it, in lost */
+    q = put_dec_n(q, e, oi_w);
+    q = put_c(q, e, ' ');
+    q = put_c(q, e, 'o');
+    q = put_dec_n(q, e, oo_r);
+    q = put_c(q, e, ' ');
+    put_dec_n(q, e, oi_lost);
     shim_log(b);
 }
 #endif
