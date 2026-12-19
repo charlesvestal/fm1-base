@@ -55,6 +55,10 @@ uint32_t plat_buttons(void)
     for (i = 0; i < NB; i++)
         if (raw & (1u << panel.btn[i]))
             out |= 1u << i;
+#if FM1B_WIFI_REMOTE
+    if (wr_play((int)(out >> B_PLAY & 1u)))         /* (a device waiting on Wi-Fi: the panel's PLAY lets it in) */
+        out &= ~(1u << B_PLAY);
+#endif
     return out | remote.btn | mirror_in_buttons();
 }
 

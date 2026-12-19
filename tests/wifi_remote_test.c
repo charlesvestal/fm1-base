@@ -30,6 +30,7 @@ static uint8_t rnd = 7;
 static void own_rand(uint8_t *p, uint8_t n) { while (n--) *p++ = rnd += 101u; }
 enum { SYS_S, SYS_B, SYS_BIG };
 #define C_WHITE 0xFFFFu
+#define C_GRAY 0x8410u
 static char shown[32];
 static int32_t sys_h(int face) { (void)face; return 16; }
 static void sys_box(uint32_t x, uint32_t y, uint32_t w, int face, const char *s, uint16_t c, int align)
@@ -114,8 +115,8 @@ int main(void)
     assert(mi_w == 0 && wr.refused == 1 && wr_code_on() && wr.code_ip == A && sent_ip == A && answer() == 0);
     wr_poll();
     code = wr.code;
-    assert(draws == 1 && !strncmp(shown, "WI-FI CODE ", 11) && (uint32_t)(shown[11] - '0') * 1000u + (uint32_t)(shown[12] - '0') * 100u +
-           (uint32_t)(shown[13] - '0') * 10u + (uint32_t)(shown[14] - '0') == code);
+    assert(draws == 2 && !strncmp(shown, "OR CODE ", 8) && (uint32_t)(shown[8] - '0') * 1000u + (uint32_t)(shown[9] - '0') * 100u +
+           (uint32_t)(shown[10] - '0') * 10u + (uint32_t)(shown[11] - '0') == code);
     /* another address meanwhile: no code of its own, no answer */
     sends = 0;
     rx(0, B, 4000, note, sizeof note, 0);
@@ -162,6 +163,17 @@ int main(void)
     now += WR_CODE_MS + 1u;
     wr_poll();
     assert(!wr_code_on() && redraws == 2 && wr_find(B) < 0);
+    /* PLAY on the FM-1 lets the device waiting in, and the app doesn't see that press until it is let go */
+    assert(wr_play(1) == 0 && wr_play(0) == 0);          /* (no device waiting: PLAY is the app's) */
+    now += 2000;
+    rx(0, B, 4002, note, sizeof note, 0);
+    assert(wr_code_on() && wr.code_ip == B && answer() == 0);
+    wr_poll();
+    assert(!strncmp(shown, "OR CODE ", 8) && wr.code_shown);
+    assert(wr_play(1) == 1 && answer() == 1 && sent_ip == B && wr_find(B) >= 0 && wr_p[wr_find(B)].port == 4002 && !wr_code_on());
+    assert(wr_play(1) == 1 && wr_play(0) == 1 && wr_play(1) == 0);   /* (held: hidden; let go; then the app's again) */
+    wr_poll();
+    assert(redraws == 3);
     /* four peers: a fifth takes the place of the one heard longest ago */
     for (i = 0; i < 4u; i++) {
         uint32_t ip = 0xC0A80410u + i;

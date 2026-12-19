@@ -24,8 +24,12 @@
  *          F0 .. F7      in the update's framing (F0 pack7(00 59 cmd len24 body ~sum8(body)) F7) with cmd 0x50 or
  *                        0x54: the mirror's (wr_req, mirror_wifi.c); anything else: the app's (net_sysex.c)
  *        from any address: F0 pack7(00 59 WR_PAIR 2 code_lo code_hi ~sum) F7, the code shown
- *   out  WR_PAIR answers, body 1 byte: 0 a code is shown, send it; 1 paired; 2 wrong code (a new one is shown after
- *        three). The mirror's and the app's own, as their files say.
+ *   out  WR_PAIR answers, body 1 byte: 0 waiting: press PLAY on the FM-1, or send the code shown; 1 paired; 2 wrong
+ *        code (a new one is shown after three). The mirror's and the app's own, as their files say.
+ *
+ * Pairing needs no reading: while a device waits, the FM-1 says "WI-FI: PRESS PLAY" (and its code under it), and a
+ * press of the FM-1's own PLAY lets that device in (wr_play, from plat_buttons: the panel's button only, never a
+ * remote's, and the app doesn't see that press). The code is the other way in, for an app that asks for it.
  *
  * Cost (all of it only with the option): this file, one of the app's four UDP ports. Nothing is sent until a peer
  * speaks. Main loop only (the own stack's receive callback runs in it). */
@@ -45,6 +49,8 @@ static struct {
     uint8_t req[WR_REQ_MAX];                          /* one mirror request for the main loop (mr_net_poll) */
     uint32_t req_n, req_peer;
     uint32_t code_ip, code_until, code_try;           /* the pairing under way: its address, until when (plat_ms) */
+    uint16_t code_port;                               /* (its port: the answer when PLAY lets it in) */
+    uint8_t play_held;                                /* PLAY pressed for a pairing: kept from the app until let go */
     uint16_t code;                                    /* the code shown, 0..9999 */
     uint8_t code_tries, code_shown;
     uint32_t code_drawn, asked;                       /* the last time it was drawn; the last answer asking for it */
@@ -109,20 +115,10 @@ static uint32_t wr_decode(const uint8_t *p, uint32_t n, uint8_t *dec, uint32_t m
 }
 
 /* a pairing attempt: the code from this address. 1 paired */
-static int wr_pair(uint32_t ip, uint16_t port, const uint8_t *dec)
+/* the device waiting let in: a place among the peers, the code off the screen, the answer */
+static void wr_admit(uint32_t ip, uint16_t port)
 {
     uint32_t k = 0;
-    if (!wr_code_on() || ip != wr.code_ip)
-        return 0;
-    if ((int32_t)(plat_ms() - wr.code_try) < 1000 && wr.code_try)   /* (one try a second: four digits don't stand guessing) */
-        return 0;
-    wr.code_try = plat_ms();
-    if (((uint32_t)dec[6] | (uint32_t)dec[7] << 8) != wr.code) {
-        if (++wr.code_tries >= 3u)
-            wr_new_code(ip);
-        wr_pair_answer(ip, port, 2);
-        return 0;
-    }
     for (uint32_t i = 0; i < WR_PEERS; i++) {         /* a free place, or the one heard longest ago */
         if (!wr_p[i].ip) {
             k = i;
@@ -134,6 +130,38 @@ static int wr_pair(uint32_t ip, uint16_t port, const uint8_t *dec)
     wr_p[k].ip = ip, wr_p[k].port = port, wr_p[k].heard = plat_ms(), wr_p[k].view = 0;
     wr.code_ip = 0;                                   /* (the code goes from the screen: wr_poll) */
     wr_pair_answer(ip, port, 1);
+}
+
+/* The FM-1's own PLAY (plat_buttons, the panel's: never a remote's), down or not: pressed while a device waits, it
+ * lets that device in. 1: the app is not to see PLAY (that press, until it is let go) */
+static int wr_play(int down)
+{
+    if (wr.play_held) {
+        if (!down)
+            wr.play_held = 0;
+        return 1;
+    }
+    if (!down || !wr_code_on())
+        return 0;
+    wr.play_held = 1;
+    wr_admit(wr.code_ip, wr.code_port);
+    return 1;
+}
+
+static int wr_pair(uint32_t ip, uint16_t port, const uint8_t *dec)
+{
+    if (!wr_code_on() || ip != wr.code_ip)
+        return 0;
+    if ((int32_t)(plat_ms() - wr.code_try) < 1000 && wr.code_try)   /* (one try a second: four digits don't stand guessing) */
+        return 0;
+    wr.code_try = plat_ms();
+    if (((uint32_t)dec[6] | (uint32_t)dec[7] << 8) != wr.code) {
+        if (++wr.code_tries >= 3u)
+            wr_new_code(ip);
+        wr_pair_answer(ip, port, 2);
+        return 0;
+    }
+    wr_admit(ip, port);
     return 1;
 }
 
@@ -203,6 +231,8 @@ static void wr_rx(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, uint3
         wr.refused++;
         if (!wr_code_on())                            /* (one pairing at a time: another address waits its turn) */
             wr_new_code(ip);
+        if (wr.code_ip == ip)
+            wr.code_port = port;                      /* (its latest: PLAY's answer goes there) */
         if (wr.code_ip == ip && (!wr.asked || (int32_t)(plat_ms() - wr.asked) >= 1000)) {
             wr.asked = plat_ms();
             wr_pair_answer(ip, port, 0);
@@ -241,10 +271,12 @@ static void wr_poll(void)
         wr.open = 1;
     if (wr_code_on()) {                               /* drawn again and again: the app draws over it */
         if (plat_ms() - wr.code_drawn >= 400u) {
-            char t[] = "WI-FI CODE 0000";
-            t[11] = digits[wr.code / 1000u], t[12] = digits[wr.code / 100u % 10u];
-            t[13] = digits[wr.code / 10u % 10u], t[14] = digits[wr.code % 10u];
-            sys_box(0, 240u - (uint32_t)sys_h(SYS_B) - 4u, 240, SYS_B, t, C_WHITE, 1);
+            char t[] = "OR CODE 0000";
+            uint32_t hs = (uint32_t)sys_h(SYS_S), hb = (uint32_t)sys_h(SYS_B);
+            t[8] = digits[wr.code / 1000u], t[9] = digits[wr.code / 100u % 10u];
+            t[10] = digits[wr.code / 10u % 10u], t[11] = digits[wr.code % 10u];
+            sys_box(0, 240u - hs - hb - 8u, 240, SYS_B, "WI-FI: PRESS PLAY", C_WHITE, 1);
+            sys_box(0, 240u - hs - 4u, 240, SYS_S, t, C_GRAY, 1);
             wr.code_drawn = plat_ms();
             wr.code_shown = 1;
         }
