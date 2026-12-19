@@ -106,7 +106,9 @@ def main():
             print("wrong code (after three, the FM-1 shows a new one)")
             code = None
         if code is None:
-            code = int(input("the code on the FM-1's screen: "))
+            code = int(input("press PLAY on the FM-1 (then just Return), or type the code it shows: ") or -1)
+            if code < 0:
+                return                                   # (PLAY pressed: the FM-1 answers 1 by itself)
             t0 = time.monotonic()
         time.sleep(1.0)                                  # (one try a second)
         sk.sendto(B.frame(WR_PAIR, bytes([code & 0xFF, code >> 8 & 0xFF])), dst)
