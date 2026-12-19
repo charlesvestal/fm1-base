@@ -1837,6 +1837,10 @@ static void fm1_main(void)
             uint32_t n;
             took = 0;
             waiting = ota_frame_get(&p, &n);
+#if FM1B_WIFI_REMOTE && defined APP_SYSEX
+            if (waiting)
+                nx.usb_seen = fm1_ms | 1u;           /* (USB spoke, before the takers run: their answers back to it) */
+#endif
             if (waiting && (ann_frame(p, n, fm1_ms) || log_frame(p, n) || CL_REQUEST(p, n) ||
                                           DS_REQUEST(p, n) || remote_frame(p, n)
 #if FM1B_WIFI
@@ -1856,9 +1860,6 @@ static void fm1_main(void)
                 took = 1;
 #if FM1B_BLE_REMOTE
                 br.usb_seen = fm1_ms | 1u;           /* (USB's remote spoke: the screen reader's lines back to it) */
-#endif
-#if FM1B_WIFI_REMOTE && defined APP_SYSEX
-                nx.usb_seen = fm1_ms | 1u;           /* (USB spoke: the app's answers back to it) */
 #endif
             }
         }
