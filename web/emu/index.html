@@ -45,6 +45,10 @@ a { color: var(--accent); }
 .start button { font: 600 1.25rem "Barlow Semi Condensed", "Barlow", sans-serif; letter-spacing: .04em; padding: .7em 1.6em;
                 border-radius: 999px; border: 0; background: #f28a5a; color: #2a140a; cursor: pointer; }
 .start[hidden] { display: none; }
+/* the panel wider than the phone (it scrolls in its box): Switch on in the middle of what is in view, not of the
+   whole panel, so it is never half off the screen */
+@media (max-width: 599px) { .start { place-items: center start; }
+  .start button { margin-left: max(12px, calc((100vw - 32px) / 2 - 4.4em)); } }
 .turn { display: none; margin: 0 0 .8rem; color: var(--muted); font-size: .92rem; }
 @media (orientation: portrait) and (max-width: 700px) { .turn { display: block; } }
 .start button:disabled { opacity: .6; cursor: progress; }
