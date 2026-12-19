@@ -33,6 +33,11 @@
  * club's Wi-Fi) can't take the transport mid-set, and a device is never let in by a press made for the music.
  * The code is the other way in, for an app that asks for it.
  *
+ * An app whose PLAY held means something already (Optimist: the TEMPO page) owns the gesture: it defines
+ * APP_WIFI_ADMIT (app.h), PLAY is then never watched here, the FM-1 says "WI-FI: DEVICE WAITING" instead, and the app
+ * lets the device in from its own UI (a Wi-Fi page) with plat_wifi_remote_admit() (plat_wifi_remote_waiting() says
+ * one waits). Without APP_WIFI_ADMIT the app can still call them.
+ *
  * Cost (all of it only with the option): this file, one of the app's four UDP ports. Nothing is sent until a peer
  * speaks. Main loop only (the own stack's receive callback runs in it). */
 #define WR_PORT 5959u                                 /* (59: the update's framing) */
@@ -153,6 +158,16 @@ static int wr_play(int down)
         wr_admit(wr.code_ip, wr.code_port);
     }
     return 0;
+}
+
+/* the app's way in (APP_WIFI_ADMIT, or any app): a device waits; let it in (1 done, 0 none waiting) */
+int plat_wifi_remote_waiting(void) { return wr_code_on(); }
+int plat_wifi_remote_admit(void)
+{
+    if (!wr_code_on())
+        return 0;
+    wr_admit(wr.code_ip, wr.code_port);
+    return 1;
 }
 
 static int wr_pair(uint32_t ip, uint16_t port, const uint8_t *dec)
@@ -282,7 +297,11 @@ static void wr_poll(void)
             uint32_t hs = (uint32_t)sys_h(SYS_S), hb = (uint32_t)sys_h(SYS_B);
             t[8] = digits[wr.code / 1000u], t[9] = digits[wr.code / 100u % 10u];
             t[10] = digits[wr.code / 10u % 10u], t[11] = digits[wr.code % 10u];
+#ifdef APP_WIFI_ADMIT
+            sys_box(0, 240u - hs - hb - 8u, 240, SYS_B, "WI-FI: DEVICE WAITING", C_WHITE, 1);   /* (the app's way in) */
+#else
             sys_box(0, 240u - hs - hb - 8u, 240, SYS_B, "WI-FI: HOLD PLAY", C_WHITE, 1);
+#endif
             sys_box(0, 240u - hs - 4u, 240, SYS_S, t, C_GRAY, 1);
             wr.code_drawn = plat_ms();
             wr.code_shown = 1;
