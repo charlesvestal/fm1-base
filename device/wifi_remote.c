@@ -24,12 +24,14 @@
  *          F0 .. F7      in the update's framing (F0 pack7(00 59 cmd len24 body ~sum8(body)) F7) with cmd 0x50 or
  *                        0x54: the mirror's (wr_req, mirror_wifi.c); anything else: the app's (net_sysex.c)
  *        from any address: F0 pack7(00 59 WR_PAIR 2 code_lo code_hi ~sum) F7, the code shown
- *   out  WR_PAIR answers, body 1 byte: 0 waiting: press PLAY on the FM-1, or send the code shown; 1 paired; 2 wrong
+ *   out  WR_PAIR answers, body 1 byte: 0 waiting: hold PLAY on the FM-1, or send the code shown; 1 paired; 2 wrong
  *        code (a new one is shown after three). The mirror's and the app's own, as their files say.
  *
- * Pairing needs no reading: while a device waits, the FM-1 says "WI-FI: PRESS PLAY" (and its code under it), and a
- * press of the FM-1's own PLAY lets that device in (wr_play, from plat_buttons: the panel's button only, never a
- * remote's, and the app doesn't see that press). The code is the other way in, for an app that asks for it.
+ * Pairing needs no reading: while a device waits, the FM-1 says "WI-FI: HOLD PLAY" (and its code under it), and the
+ * FM-1's own PLAY held 2 s lets that device in (wr_play, from plat_buttons: the panel's button only, never a
+ * remote's). A press shorter than that is the app's as always: a stray datagram (a broadcast, another viewer on a
+ * club's Wi-Fi) can't take the transport mid-set, and a device is never let in by a press made for the music.
+ * The code is the other way in, for an app that asks for it.
  *
  * Cost (all of it only with the option): this file, one of the app's four UDP ports. Nothing is sent until a peer
  * speaks. Main loop only (the own stack's receive callback runs in it). */
@@ -50,7 +52,8 @@ static struct {
     uint32_t req_n, req_peer;
     uint32_t code_ip, code_until, code_try;           /* the pairing under way: its address, until when (plat_ms) */
     uint16_t code_port;                               /* (its port: the answer when PLAY lets it in) */
-    uint8_t play_held;                                /* PLAY pressed for a pairing: kept from the app until let go */
+    uint32_t play_since;                              /* PLAY held since (plat_ms) while a device waits ... */
+    uint8_t play_down;                                /* ... when this is 1 */
     uint16_t code;                                    /* the code shown, 0..9999 */
     uint8_t code_tries, code_shown;
     uint32_t code_drawn, asked;                       /* the last time it was drawn; the last answer asking for it */
@@ -132,20 +135,24 @@ static void wr_admit(uint32_t ip, uint16_t port)
     wr_pair_answer(ip, port, 1);
 }
 
-/* The FM-1's own PLAY (plat_buttons, the panel's: never a remote's), down or not: pressed while a device waits, it
- * lets that device in. 1: the app is not to see PLAY (that press, until it is let go) */
+/* The FM-1's own PLAY (plat_buttons, the panel's: never a remote's), down or not, polled: held WR_PLAY_HOLD_MS while
+ * a device waits (the hold begun while it waits), it lets that device in. PLAY itself is always the app's: a short
+ * press works as ever, and a hold is what the app sees of a held button. Returns 0 (kept for its caller) */
+#define WR_PLAY_HOLD_MS 2000u
 static int wr_play(int down)
 {
-    if (wr.play_held) {
-        if (!down)
-            wr.play_held = 0;
-        return 1;
-    }
-    if (!down || !wr_code_on())
+    if (!down || !wr_code_on()) {
+        wr.play_down = 0;
         return 0;
-    wr.play_held = 1;
-    wr_admit(wr.code_ip, wr.code_port);
-    return 1;
+    }
+    if (!wr.play_down) {
+        wr.play_down = 1;
+        wr.play_since = plat_ms();
+    } else if (plat_ms() - wr.play_since >= WR_PLAY_HOLD_MS) {
+        wr.play_down = 0;
+        wr_admit(wr.code_ip, wr.code_port);
+    }
+    return 0;
 }
 
 static int wr_pair(uint32_t ip, uint16_t port, const uint8_t *dec)
@@ -275,7 +282,7 @@ static void wr_poll(void)
             uint32_t hs = (uint32_t)sys_h(SYS_S), hb = (uint32_t)sys_h(SYS_B);
             t[8] = digits[wr.code / 1000u], t[9] = digits[wr.code / 100u % 10u];
             t[10] = digits[wr.code / 10u % 10u], t[11] = digits[wr.code % 10u];
-            sys_box(0, 240u - hs - hb - 8u, 240, SYS_B, "WI-FI: PRESS PLAY", C_WHITE, 1);
+            sys_box(0, 240u - hs - hb - 8u, 240, SYS_B, "WI-FI: HOLD PLAY", C_WHITE, 1);
             sys_box(0, 240u - hs - 4u, 240, SYS_S, t, C_GRAY, 1);
             wr.code_drawn = plat_ms();
             wr.code_shown = 1;

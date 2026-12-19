@@ -59,14 +59,15 @@ Sizes, the Link example (`examples/link` with `wifi_ap = true`, open toolchain 2
 
 ## Pairing
 
-A datagram from an address the FM-1 has not paired is not used. Instead the FM-1 shows **WI-FI: PRESS PLAY** at the
+A datagram from an address the FM-1 has not paired is not used. Instead the FM-1 shows **WI-FI: HOLD PLAY** at the
 bottom of its screen for a minute, with `OR CODE nnnn` under it (four digits, new each time; drawn over the app's
 screen until then, and the app asked to draw again after, `APP_REDRAW`), and answers with a pairing frame (status 0).
 There are two ways in, and both need someone at the FM-1:
 
-- **Press PLAY on the FM-1.** No reading needed (for players who don't see the small screen well). Only the panel's own
-  PLAY counts, never a remote's, so a device can't let itself in; and the app doesn't see that press (`wr_play`, from
-  `plat_buttons`, until PLAY is let go). The device gets status 1.
+- **Hold PLAY on the FM-1 for 2 seconds.** No reading needed (for players who don't see the small screen well). Only the
+  panel's own PLAY counts, never a remote's, so a device can't let itself in. A shorter press is the app's as always
+  (`wr_play`, from `plat_buttons`, only watches): a stray datagram (a broadcast, a second viewer on a club's Wi-Fi) can't
+  take the transport mid-set, and nobody is let in by a press made for the music. The device gets status 1.
 - **Send the code back** (cmd 0x58). One try a second; three wrong codes give a new one.
 
 A paired address stays paired until the FM-1 powers off (up to four; a fifth takes the place of the one heard longest

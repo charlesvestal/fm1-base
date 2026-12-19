@@ -106,7 +106,7 @@ def main():
             print("wrong code (after three, the FM-1 shows a new one)")
             code = None
         if code is None:
-            code = int(input("press PLAY on the FM-1 (then just Return), or type the code it shows: ") or -1)
+            code = int(input("hold PLAY on the FM-1 for 2 seconds (then just Return), or type the code it shows: ") or -1)
             if code < 0:
                 return                                   # (PLAY pressed: the FM-1 answers 1 by itself)
             t0 = time.monotonic()
