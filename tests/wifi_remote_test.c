@@ -163,15 +163,23 @@ int main(void)
     now += WR_CODE_MS + 1u;
     wr_poll();
     assert(!wr_code_on() && redraws == 2 && wr_find(B) < 0);
-    /* PLAY on the FM-1 lets the device waiting in, and the app doesn't see that press until it is let go */
+    /* PLAY held 2 s on the FM-1 lets the device waiting in; a short press doesn't, and PLAY is always the app's */
     assert(wr_play(1) == 0 && wr_play(0) == 0);          /* (no device waiting: PLAY is the app's) */
     now += 2000;
     rx(0, B, 4002, note, sizeof note, 0);
     assert(wr_code_on() && wr.code_ip == B && answer() == 0);
     wr_poll();
     assert(!strncmp(shown, "OR CODE ", 8) && wr.code_shown);
-    assert(wr_play(1) == 1 && answer() == 1 && sent_ip == B && wr_find(B) >= 0 && wr_p[wr_find(B)].port == 4002 && !wr_code_on());
-    assert(wr_play(1) == 1 && wr_play(0) == 1 && wr_play(1) == 0);   /* (held: hidden; let go; then the app's again) */
+    assert(wr_play(1) == 0);                             /* a press: the app's, and nobody let in */
+    now += 500;
+    assert(wr_play(1) == 0 && wr_play(0) == 0 && wr_code_on() && wr_find(B) < 0);   /* (let go at half a second) */
+    now += 100;
+    assert(wr_play(1) == 0);                             /* held again: the 2 s start again */
+    now += 1999;
+    assert(wr_play(1) == 0 && wr_code_on());
+    now += 1;
+    assert(wr_play(1) == 0 && answer() == 1 && sent_ip == B && wr_find(B) >= 0 && wr_p[wr_find(B)].port == 4002 && !wr_code_on());
+    assert(wr_play(1) == 0 && wr_play(0) == 0);          /* (in: PLAY goes on being the app's) */
     wr_poll();
     assert(redraws == 3);
     /* four peers: a fifth takes the place of the one heard longest ago */
