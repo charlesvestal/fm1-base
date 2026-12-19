@@ -76,6 +76,7 @@ BLE_API void ble_app_midi_in(uint32_t pkt, uint16_t ts, uint16_t last) { (void)t
 BLE_API void ble_app_state(void) {}
 BLE_API void ble_app_bond(const uint8_t rand[8], uint16_t ediv, const uint8_t ltk[16]) { (void)rand, (void)ediv, (void)ltk; }
 BLE_API void ble_app_peer_id(const uint8_t irk[16], const uint8_t a[6], uint8_t r) { (void)irk, (void)a, (void)r; }
+BLE_API void ble_app_aux_rx(const uint8_t *p, uint16_t n) { (void)p, (void)n; }   /* (no aux service here) */
 #if BLE_CEN_PAIR
 BLE_API void ble_app_central_keys(const struct ble_keys *k) { (void)k, keys_n++; }
 #endif
