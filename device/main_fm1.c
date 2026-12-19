@@ -1272,11 +1272,13 @@ static void usb_cmd(uint32_t d)
 #endif
 #if FM1B_MIRROR
     if (d == 8u && ota_dec[2] == MR_REQ) {
-        mirror_cmd(ota_dec[6]);                     /* the screen mirrored: on, off, refresh */
+        if (mr_from_usb(ota_dec[6]))                /* (the viewer's link: USB, or USB beside Wi-Fi's) */
+            mirror_cmd(ota_dec[6]);                 /* the screen mirrored: on, off, refresh */
         return;
     }
     if (d == 12u && ota_dec[2] == MR_REMOTE) {
-        mirror_remote(ota_dec + 6);                 /* the host's hands while it mirrors */
+        if (mr_from_usb(-1))
+            mirror_remote(ota_dec + 6);             /* the host's hands while it mirrors */
         return;
     }
 #endif
@@ -1712,6 +1714,9 @@ static void fm1_main(void)
 #if FM1B_WIFI
         wifi_poll();                                /* WiFi's tasks, once on */
 #endif
+#if FM1B_WIFI_REMOTE
+        wr_poll();                                  /* the Wi-Fi remote: its port, a pairing code shown (wifi_remote.c) */
+#endif
         fm1b_dbg.stage = 3;
 #ifdef APP_LOOP
         app_loop();                                 /* the app's background (a radio's tasks) */
@@ -1745,6 +1750,9 @@ static void fm1_main(void)
 #if FM1B_BLE_REMOTE
                 br.usb_seen = fm1_ms | 1u;           /* (USB's remote spoke: the screen reader's lines back to it) */
 #endif
+#if FM1B_WIFI_REMOTE && defined APP_SYSEX
+                nx.usb_seen = fm1_ms | 1u;           /* (USB spoke: the app's answers back to it) */
+#endif
             }
         }
 #if FM1B_BLE_REMOTE
@@ -1765,6 +1773,20 @@ static void fm1_main(void)
             }
         }
 #endif
+#if FM1B_WIFI_REMOTE && defined APP_SYSEX
+        if (!waiting) {                             /* a Wi-Fi peer's frame, when no USB one waits: the app's only (the
+                                                     * platform's own readouts and the updater stay on USB); its
+                                                     * answers back to the peer (net_sysex.c) */
+            const uint8_t *p;
+            uint32_t n;
+            if (nx_take(&p, &n)) {
+                nx.route = 1;
+                (void)app_sysex(p, n);
+                nx.route = 0;
+                nx_done();
+            }
+        }
+#endif
         fm1b_dbg.stage = 4;
         if (waiting && !took)                       /* (only the frame none took: with none waiting at the look above, one that
                                                      * came in since would be the updater's and dropped, unseen by the app) */
@@ -1774,6 +1796,7 @@ static void fm1_main(void)
         bu_step();                                  /* a backup streaming to the host */
 #endif
 #if FM1B_MIRROR
+        mr_net_poll();                              /* a viewer's request on Wi-Fi (mirror_wifi.c) */
         mirror_step();                              /* the screen mirrored: input reports, redraws, timeouts */
 #endif
 #if FM1B_COMPANION
