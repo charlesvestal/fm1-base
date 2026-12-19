@@ -528,7 +528,7 @@ static int ann_wire_send(const uint8_t *p, uint32_t n)   /* never waits: no room
 #endif
 #if FM1B_MIRROR
 #include "mirror.c"               /* the screen and the panel mirrored over USB (web/mirror/, tools/fm1_mirror.py) */
-#if FM1B_WIFI_OWN
+#if FM1B_WIFI_MIRROR                /* fm1.toml wifi_mirror = true (with wifi_stack = "own"): off by default */
 #include "mirror_wifi.c"          /* and over Wi-Fi (UDP): the viewer's link, its ring */
 #define MR_NET mr_via_net
 #else

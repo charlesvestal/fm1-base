@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # The screen mirror over Wi-Fi
 
-`mirror = true` with the own Wi-Fi stack (`wifi = true`, `wifi_stack = "own"`, which needs `ble_stack = "own"`)
-mirrors the FM-1 over Wi-Fi as well as over USB: the same viewer protocol as on the cable (`device/mirror.c`),
+`wifi_mirror = true`, with `mirror = true` and the own Wi-Fi stack (`wifi = true`, `wifi_stack = "own"`, which needs
+`ble_stack = "own"`), mirrors the FM-1 over Wi-Fi as well as over USB: the same viewer protocol as on the cable (`device/mirror.c`),
 carried in UDP (`device/mirror_wifi.c`). With `wifi_ap = true` the FM-1 is its own network, so a tablet, a phone or a
 laptop joins it and watches and plays the FM-1 with no cable and no router. On a network the FM-1 has joined, it
 works the same at the FM-1's address there.
@@ -18,6 +18,7 @@ mirror = true
 ble_stack = "own"
 wifi = true
 wifi_stack = "own"
+wifi_mirror = true       # off by default: ~1.7 KB of flash, ~4.7 KB of RAM
 wifi_ap = true           # the FM-1 its own network (192.168.4.1); leave it out to use a network the FM-1 joins
 ```
 
