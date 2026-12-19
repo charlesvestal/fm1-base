@@ -31,6 +31,9 @@ struct wifi_ap {
     enum wifi_ap_state state;
     uint8_t mac[6];                        /* AP MAC address (AA) */
     uint8_t client[6];                     /* client MAC address (SPA) */
+#if FM1B_WIFI_AP_PSQ
+    uint8_t tim;                           /* the beacon's TIM: bit AID set, frames held for that client (power save) */
+#endif
     uint8_t pmk[32];                       /* Pairwise Master Key (the same as the client's: PBKDF2 of the passphrase) */
     uint8_t anonce[32];                    /* AP Nonce */
     uint8_t snonce[32];                    /* client Nonce, from M2 */

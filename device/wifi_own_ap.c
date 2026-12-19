@@ -35,6 +35,12 @@
 #define WA_PLAIN 8u                                     /* the WCID of the frames sent in the clear: never keyed */
 #define WA_GRP (WIFI_AP_CLIENTS + 1u)                   /* the WCID of a group frame sent once (WT_GRP): the group key's */
 #define WA_BEACON_MS 102u
+/* power save (fm1.toml wifi_ap_power_save = N, FM1B_WIFI_AP_PSQ): N frames of 576 B held for dozing clients, all of them
+ * together, in the access point's memory. Off (0) by default: a firmware without it builds as before */
+#ifndef FM1B_WIFI_AP_PSQ
+#define FM1B_WIFI_AP_PSQ 0
+#endif
+#define WA_PSQ FM1B_WIFI_AP_PSQ
 #define WA_M1_DELAY_MS 20u                              /* association answered -> M1 (the client needs a moment) */
 #define WA_HS_RETRY_MS 1000u
 #define WA_HS_TRIES 4u
@@ -59,6 +65,15 @@ struct wa_mem {
     struct wifi_ap hs[WIFI_AP_CLIENTS];                 /* each client's handshake: ANonce, PTK, replay counter */
     struct wifi_ap_dhcp dhcp;
     struct { uint32_t beacon, assoc, m2, m4, bad, data, dhcp, stray, tx, tx_err, relay, relay_big; } n;
+    /* power save: a client that said it dozes (PM 1) gets its frames held, the beacon's TIM says so, and they go when
+     * it asks (PS-Poll: one, More Data while more wait) or wakes (PM 0: all). A phone or a laptop dozes between
+     * beacons whenever its link is quiet; without this, what the FM-1 sends meanwhile is lost (measured with a Mac:
+     * answers in bursts once a second, most requests' ARP lost) */
+#if WA_PSQ
+    uint8_t ps[WIFI_AP_CLIENTS];                        /* the client dozes */
+    struct { uint8_t used, cl; uint16_t len; uint32_t seq; uint8_t f[576]; } psq[WA_PSQ];
+    uint32_t ps_seq, ps_held, ps_sent, ps_drop;
+#endif
 };
 static struct {
     uint8_t st, ch, ssid_len;
@@ -82,6 +97,9 @@ static struct {
 #define WA_MEM() 1
 #endif
 
+#if WA_PSQ
+static void wa_ps_tim(void);
+#endif
 static void wa_tx(uint32_t len, uint32_t wcid, uint32_t ack)   /* wifi_txb's frame out at that WCID */
 {
     wt_prepare(len, wcid, ack);                         /* (the tuning's rate: client data at (f)'s, the rest at 1 Mb/s) */
@@ -120,9 +138,50 @@ static void wa_send(uint32_t len)
         return;
     }
     s = wa_slot_of(f + 4);
+#if WA_PSQ
+    if (s >= 0 && wa.m->keyed[s] && wa.m->ps[s]) {     /* it dozes: held, oldest first out (a full queue: this one dropped) */
+        for (i = 0; i < WA_PSQ && wa.m->psq[i].used; i++)
+            ;
+        if (i == WA_PSQ || len > sizeof wa.m->psq[i].f) {
+            wa.m->ps_drop++;
+            return;
+        }
+        memcpy(wa.m->psq[i].f, f, len);
+        wa.m->psq[i].len = (uint16_t)len;
+        wa.m->psq[i].cl = (uint8_t)s;
+        wa.m->psq[i].seq = wa.m->ps_seq++;            /* (its order) */
+        wa.m->psq[i].used = 1;
+        wa.m->ps_held++;
+        wa_ps_tim();
+        return;
+    }
+#endif
     if (s >= 0 && wa.m->keyed[s])
         wa_tx(len, (uint32_t)s + 1u, 1u);
 }
+#if WA_PSQ
+/* client i's oldest held frame out (More Data if another waits): 1 sent, 0 none held */
+static int wa_ps_release(uint32_t i)
+{
+    uint32_t k, best = WA_PSQ, more = 0;
+    uint8_t *f = own_frame();
+    for (k = 0; k < WA_PSQ; k++)
+        if (wa.m->psq[k].used && wa.m->psq[k].cl == i &&
+            (best == WA_PSQ || (int32_t)(wa.m->psq[k].seq - wa.m->psq[best].seq) < 0))
+            best = k;                                   /* (the oldest) */
+    if (best == WA_PSQ)
+        return 0;
+    for (k = 0; k < WA_PSQ; k++)
+        more += k != best && wa.m->psq[k].used && wa.m->psq[k].cl == i;
+    memcpy(f, wa.m->psq[best].f, wa.m->psq[best].len);
+    f[1] = (uint8_t)(more ? f[1] | 0x20u : f[1] & ~0x20u);   /* More Data */
+    wa.m->psq[best].used = 0;
+    wa_ps_tim();
+    wa.m->ps_sent++;
+    wa_tx(wa.m->psq[best].len, i + 1u, 1u);
+    return 1;
+}
+#endif
 
 /* ---- the MAC's key tables, per client */
 static void wa_key_clear(uint32_t w)
@@ -178,8 +237,30 @@ static void wa_relay(const uint8_t *f, uint32_t len, uint32_t hl)
     wa.m->n.relay++;
     wa_send(24u + n);
 }
+#if WA_PSQ
+static void wa_ps_tim(void)                             /* the beacon's TIM from the frames held */
+{
+    uint32_t k, t = 0;
+    for (k = 0; k < WA_PSQ; k++)
+        if (wa.m->psq[k].used)
+            t |= 1u << (wa.m->ap.clients[wa.m->psq[k].cl].aid & 7u);
+    wa.m->ap.tim = (uint8_t)t;
+}
+static void wa_ps_clear(uint32_t i)                     /* client i's held frames dropped, its doze forgotten */
+{
+    uint32_t k;
+    wa.m->ps[i] = 0;
+    for (k = 0; k < WA_PSQ; k++)
+        if (wa.m->psq[k].used && wa.m->psq[k].cl == i)
+            wa.m->psq[k].used = 0;
+    wa_ps_tim();
+}
+#endif
 static void wa_client_drop(uint32_t i)                  /* its keys out of the MAC, its handshake over */
 {
+#if WA_PSQ
+    wa_ps_clear(i);
+#endif
     wa.m->keyed[i] = 0;
     wa.m->t_due[i] = 0;
     wa.m->tries[i] = 0;
@@ -302,8 +383,27 @@ static void wa_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)
     const uint8_t *e;
     int s;
     wl.n_rx++;
+#if WA_PSQ
+    if (len >= 16u && f[0] == 0xA4u && !memcmp(f + 4, wa.m->ap.mac, 6)) {   /* PS-Poll: one held frame */
+        s = wa_slot_of(f + 10);
+        if (s >= 0 && wa.m->keyed[s])
+            wa_ps_release((uint32_t)s);
+        return;
+    }
+#endif
     if (len < 24u)
         return;
+#if WA_PSQ
+    if ((f[0] & 0x0Cu) == 0x08u && (f[1] & 0x03u) == 0x01u && !memcmp(f + 4, wa.m->ap.mac, 6)) {
+        s = wa_slot_of(f + 10);                         /* a client's data or null frame: its Power Management bit */
+        if (s >= 0 && wa.m->keyed[s]) {
+            wa.m->ps[s] = (uint8_t)((f[1] & 0x10u) != 0);
+            if (!wa.m->ps[s])
+                while (wa_ps_release((uint32_t)s))      /* awake: everything held, now */
+                    ;
+        }
+    }
+#endif
     if ((f[0] & 0x0Cu) == 0u) {
         wa_rx_mgmt(f, len, now);
         return;
