@@ -70,6 +70,11 @@ There are two ways in, and both need someone at the FM-1:
   take the transport mid-set, and nobody is let in by a press made for the music. The device gets status 1.
 - **Send the code back** (cmd 0x58). One try a second; three wrong codes give a new one.
 
+An app whose PLAY held already means something (Optimist: the TEMPO page) owns the first way in: it defines
+`APP_WIFI_ADMIT` in app.h, PLAY is then never watched for pairing, the FM-1 shows **WI-FI: DEVICE WAITING** instead, and
+the app lets the device in from its own UI, say a Wi-Fi page: `plat_wifi_remote_waiting()` says a device waits,
+`plat_wifi_remote_admit()` lets it in (plat.h). Any app may call them; without the option they say none waits.
+
 A paired address stays paired until the FM-1 powers off (up to four; a fifth takes the place of the one heard longest
 ago). One pairing at a time: another address waits until the first is let in or its minute is up.
 

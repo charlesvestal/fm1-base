@@ -105,7 +105,7 @@ static const uint8_t note[] = {0x90, 60, 100};
 
 int main(void)
 {
-    const uint32_t A = 0xC0A80402u, B = 0xC0A80403u;
+    const uint32_t A = 0xC0A80402u, B = 0xC0A80403u, C = 0xC0A80404u;
     uint8_t w[24], one = 1;
     uint32_t code, i;
     wr_poll();
@@ -182,6 +182,13 @@ int main(void)
     assert(wr_play(1) == 0 && wr_play(0) == 0);          /* (in: PLAY goes on being the app's) */
     wr_poll();
     assert(redraws == 3);
+    /* the app's own way in (APP_WIFI_ADMIT): nobody waiting, nothing; a device waiting, let in */
+    assert(!plat_wifi_remote_waiting() && plat_wifi_remote_admit() == 0);
+    now += 2000;
+    rx(0, C, 4003, note, sizeof note, 0);
+    assert(plat_wifi_remote_waiting() && wr_find(C) < 0);
+    assert(plat_wifi_remote_admit() == 1 && answer() == 1 && sent_ip == C && wr_find(C) >= 0 && !plat_wifi_remote_waiting());
+    wr_poll();
     /* four peers: a fifth takes the place of the one heard longest ago */
     for (i = 0; i < 4u; i++) {
         uint32_t ip = 0xC0A80410u + i;
