@@ -260,6 +260,11 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
  * loop, its head or its ring: 0 where not there (counted dry from its start on). The voice needs nothing before w now
  * (rd). A sample engine's window (LOOM-8: sample.c smp_fill, slices streamed) */
 void cs_win(cs_stream_t *st, uint32_t w, int16_t *o);
+/* cs_win, carried on from the window before w (w - 32 .. w - 1) on a scattered DD4 stream, so no unit is decoded again,
+ * when that window's frames were the file's just before: from h, the reader's own history (both channels' last three,
+ * h[0..5], kept by the call before when *hv is 1: this call keeps them for the next, and sets *hv), else, mono, from
+ * prev (the window cs_win gave); all 0 as cs_win */
+void cs_win_on(cs_stream_t *st, uint32_t w, int16_t *o, const int16_t *prev, int16_t *h, int16_t *hv);
 void cs_stop(cs_stream_t *st);
 /* (scat) frames f .. f + n - 1 of st's file all there (its start in flash, or the ring's tiles): 1 */
 int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n);
