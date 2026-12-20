@@ -5,8 +5,15 @@ static uint32_t sx_frames, sx_other;
 static volatile uint32_t sx_bytes, sx_starts;
 void app_sysex_byte(uint8_t b)
 {
+    static uint8_t f[4];
+    static uint32_t n;
     sx_bytes++;
     sx_starts += b == 0xF0u;
+    n = b == 0xF0u ? 0u : n + 1u;
+    if (n < 4u)
+        f[n] = b;
+    if (n == 3u && f[1] == 0x7Du && f[2] == 0x53u && f[3] == 0x59u)
+        plat_sysex_take();                           /* F0 7D 53 59 ..: read here, never queued */
 }
 static uint8_t sx_reply[700];
 static uint32_t sx_sent, sx_stream;                             /* the last flood's frames sent whole */

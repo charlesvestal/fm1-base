@@ -677,6 +677,11 @@ int plat_sysex_send(const uint8_t *frame, uint32_t n);   /* 0 = queued whole; -1
 uint32_t plat_sysex_room(void);        /* the bytes of SysEx the ring takes now without a wait: 0 with no computer, the
                                         * bus asleep, or a send under way. A send that must never wait checks it */
 uint32_t plat_sysex_queued(void);      /* the bytes still in the ring, not yet read (0: all out) */
+/* from app_sysex_byte (APP_SYSEX_BYTE, below), inside a frame: the rest of it is the app's, read byte by byte there, and
+ * it is not queued for the main loop (no app_sysex for it). The main loop takes one frame a pass, so with a screen
+ * drawn every pass many small frames fill that queue, and the notes behind them wait too. Not for the platform's own
+ * frames (F0 7D 53, F0 7D 4C, the update's): taken, they are lost */
+void plat_sysex_take(void);
 /* a frame streamed as it is made, for one too long to build first (a screen mirrored as it is drawn): begin, its bytes
  * F0 .. F7 in any number of puts, end. The ring is the stream's from begin to end (no other SysEx, no note out in
  * between: keep it short), each packet going in as soon as it is whole. A put waits while the ring is full and the
@@ -1171,7 +1176,8 @@ int app_stats_quiet(void);
  *                   (p: the bytes between F0 and F7); 1 = the app's. Its answers: plat_sysex_send. Main loop
  *   APP_SYSEX_BYTE  void app_sysex_byte(uint8_t b)   every byte of a SysEx from USB, F0 and F7 too (realtime bytes
  *                   left out; another status inside ends the frame, unseen here), as it comes: an app's own frames longer
- *                   than APP_SYSEX's (640 bytes between F0 and F7; a DX7 bank is 4104). In the USB interrupt: keep it short
+ *                   than APP_SYSEX's (640 bytes between F0 and F7; a DX7 bank is 4104). In the USB interrupt: keep it short.
+ *                   A frame it has recognised it can keep for itself with plat_sysex_take() (above)
  *   APP_USB_CMD     void app_usb_cmd(const uint8_t *d, uint32_t n)   a frame in the update's framing (above). Main loop
  *   APP_USB_HOST_NAME (no function) plat_usb_host_name is built (the USB host reads the device's product string)
  *   APP_REDRAW      void app_redraw(void)        draw the whole screen again at the next frame (the mirror lost a part)

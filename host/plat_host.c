@@ -3649,6 +3649,8 @@ static uint32_t hsx_hex(const char *h, uint8_t *raw, uint32_t max)
 /* "sysex": the frame as felucca-bsp's usb.c collects one (whole, 7-bit, HOST_SX_MAX at most between F0 and F7) and the
  * main loop offers it (device/main_fm1.c: to the app after the platform's own) */
 #define HOST_SX_MAX 640u
+static uint8_t hsx_taken;                         /* plat_sysex_take, in the frame being read */
+void plat_sysex_take(void) { hsx_taken = 1; }
 static int hsx_in(const char *hex)
 {
     static uint8_t raw[8192];
@@ -3662,8 +3664,11 @@ static int hsx_in(const char *hex)
     if (!hsx_session)
         return 0;                                 /* (no computer: nothing comes in) */
 #ifdef APP_SYSEX_BYTE
+    hsx_taken = 0;
     for (i = 0; i < n && (i == 0 || i + 1u == n || raw[i] < 0x80u); i++)
         app_sysex_byte(raw[i]);                   /* (as the USB interrupt hands them over: to a status inside) */
+    if (hsx_taken)
+        return 0;                                 /* (plat_sysex_take: the app's, not queued) */
 #endif
     if (!ok || n - 2u > HOST_SX_MAX)
         return 0;                                 /* (a status byte inside, or too long: the device drops it) */
