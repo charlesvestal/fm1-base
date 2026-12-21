@@ -43,6 +43,10 @@ static struct {
                                                     * OUT, not REFUSED (bt_audio.c bta_gave_up) */
     uint8_t paused;                                /* the stream suspended: the FM-1's own output plays (SHIFT + the
                                                     * volume knob, bt_audio.c bta_output) */
+    uint8_t why, why_at, why_a, why_b;             /* the last failure, kept until it is logged (device/bt_own_audio.c): what
+                                                    * failed (BA_WHY_*, 0 none), the stage it was at, its two codes */
+    uint8_t cap[4];                                /* the device's SBC capabilities, as it sent them */
+    uint8_t in_sig, in_n;                          /* the device's own AVDTP commands, which we reject: the last, how many */
     uint16_t tid, avdtp_psm;
     uint8_t sdp[BA_SDPMAX];
     uint32_t sdpn;
@@ -51,9 +55,27 @@ static struct {
 enum { BA_IDLE, BA_SDP, BA_SDP_DONE, BA_AV_SIG, BA_AV_DISC, BA_AV_CAPS, BA_AV_CONF, BA_AV_OPEN, BA_AV_MEDIA,
        BA_AV_START, BA_AV_READY, BA_FAILED };
 
+#define BA_WHY_SDP 'S'                             /* an SDP answer that is none (its id, 0) */
+#define BA_WHY_L2CAP 'L'                           /* a channel refused (which, BA_CH_*; the result) */
+#define BA_WHY_AVDTP 'A'                           /* an AVDTP command rejected (its signal, the error) */
+#define BA_WHY_SBC 'C'                             /* no SBC setting we can send (0, 0) */
+#define BA_WHY_PAIR 'P'                            /* the pairing (its reason, 0) */
+#define BA_WHY_TIME 'T'                            /* given up after BA_SETUP_MS (the pairing's state, 0) */
+static void ba_fail(uint32_t why, uint32_t a, uint32_t b)
+{
+    ba.why = (uint8_t)why;
+    ba.why_at = ba.stage;
+    ba.why_a = (uint8_t)a;
+    ba.why_b = (uint8_t)b;
+    ba.stage = BA_FAILED;
+}
+
 static void ba_reset(void)
 {
     uint32_t i;
+    for (i = 0; i < 4u; i++)
+        ba.cap[i] = ba.conf[i] = 0;
+    ba.in_sig = ba.in_n = 0;
     ba.rxn = ba.rxneed = 0;
     ba.stage = BA_IDLE;
     ba.id = 0;
@@ -175,7 +197,7 @@ static void ba_sdp_in(const uint8_t *p, uint32_t n)   /* an SDP PDU on our chann
         return;
     if (p[0] != 0x07u) {                           /* not a ServiceSearchAttributeResponse */
         ba_line("SDP PDU (id, length)", p[0], n);
-        ba.stage = BA_FAILED;
+        ba_fail(BA_WHY_SDP, p[0], 0);
         return;
     }
     bytes = (uint32_t)p[5] << 8 | p[6];            /* AttributeListsByteCount */
@@ -225,12 +247,15 @@ static void ba_av_in(const uint8_t *p, uint32_t n)
     }
     if (msg == BV_CMD) {
         ba_line("AVDTP command from the device (signal, label): rejected", sig, label);
+        ba.in_sig = (uint8_t)sig;
+        ba.in_n += ba.in_n < 255u;
         ba_av_reject(label, sig);
         return;
     }
     if (msg != BV_ACCEPT) {
-        ba_line("AVDTP rejected (signal, error)", sig, n > 2u ? p[2] : 0);
-        ba.stage = BA_FAILED;
+        ba_line("AVDTP rejected (signal, error)", sig, n > 2u ? p[n - 1u] : 0);
+        ba_fail(BA_WHY_AVDTP, sig, n > 2u ? p[n - 1u] : 0);   /* (the error is the last byte: SET_CONFIGURATION's and START's
+                                                    * rejections name a category or an endpoint before it) */
         return;
     }
     if (sig == BV_DISCOVER) {
@@ -242,9 +267,12 @@ static void ba_av_in(const uint8_t *p, uint32_t n)
         ba_av_cmd(BV_GET_CAPS, par, 1);
         ba.stage = BA_AV_CAPS;
     } else if (sig == BV_GET_CAPS) {
-        if (!bv_caps_sbc(p, n, cap) || !bv_sbc_choose(cap, ba.conf)) {
+        const int sbc = bv_caps_sbc(p, n, cap);
+        for (uint32_t i = 0; sbc && i < 4u; i++)
+            ba.cap[i] = cap[i];
+        if (!sbc || !bv_sbc_choose(cap, ba.conf)) {
             ba_line("AVDTP GET_CAPABILITIES: no SBC we can use (bytes, 0)", n, 0);
-            ba.stage = BA_FAILED;
+            ba_fail(BA_WHY_SBC, 0, 0);
             return;
         }
         ba_line("AVDTP SBC capabilities (freq|mode block|sub|alloc, bitpool min|max)", cap[0] << 8 | cap[1],
@@ -404,7 +432,8 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
     ba_qavg += ((int32_t)((bp_mq.w - bp_mq.r) << 8) - (int32_t)ba_qavg) >> 9;
     if (!ba_sbc_init_done) {
         uint8_t bp_max = ba.conf[3] < BA_BITPOOL ? ba.conf[3] : (uint8_t)BA_BITPOOL;   /* (the agreed range) */
-        bt_sbc_init(&ba_sbc, 44100, bp_max < ba.conf[2] ? ba.conf[2] : bp_max, 1);
+        bt_sbc_init(&ba_sbc, 44100, bp_max < ba.conf[2] ? ba.conf[2] : bp_max,
+                    ba.conf[0] & 0x01u);           /* (joint stereo only when that was agreed, else stereo) */
         ba_sbc_init_done = 1;
     }
 #if BA_KEEP
@@ -547,7 +576,7 @@ static void ba_sig_in(const uint8_t *p, uint32_t n)   /* one or more signalling 
                  * Google to Apple: developer.apple.com/forums/thread/816622. Kept waiting) */
             } else if (res != 1u) {
                 ba.ch[c].state = 0;
-                ba.stage = BA_FAILED;
+                ba_fail(BA_WHY_L2CAP, (uint32_t)c, res);
             }
         } else if (code == BL_CONF_REQ && len >= 4u && (c = ba_chan(ba_le16(d))) >= 0) {
             ba_line("L2CAP configuration request from the device (our CID, flags): accepted", ba_le16(d), ba_le16(d + 2));
@@ -633,7 +662,7 @@ static void ba_poll(void)
                                                     * pass. 2026-10-20: SETTING UP for minutes; the device a Mac, "L..O",
                                                     * whose user was asked to confirm the pairing) */
         ba_line("set-up given up (stage, pairing state)", ba.stage, bp_ssp.st);
-        ba.stage = BA_FAILED;
+        ba_fail(BA_WHY_TIME, bp_ssp.st, 0);
         ba.gave_up = 1;
         bp_leave();                                /* (and the link let go: the device free for the next try) */
         return;
@@ -664,7 +693,7 @@ static void ba_poll(void)
         }
         if (bp_ssp.st == BTP_FAILED) {
             ba_line("pairing failed (reason, 0)", bp_ssp.reason, 0);
-            ba.stage = BA_FAILED;
+            ba_fail(BA_WHY_PAIR, bp_ssp.reason, 0);
             return;
         }
         if (bp_ssp.st != BTP_ENCRYPTED)

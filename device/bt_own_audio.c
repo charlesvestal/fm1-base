@@ -128,10 +128,52 @@ static void own_bta_keep(void)                    /* ble_poll: a new key or addr
 #define OWN_BTA_GAP_MS 4000u
 static uint8_t own_bta_tries;
 static uint32_t own_bta_t;
+/* why the audio set-up failed, for "Report a problem": two lines of the radio's log, which start unlike the other audio
+ * lines (shim_log folds lines of the same first five letters):
+ *   refused at conf: A 03 29          the step (bt_acl.c's stages), what failed (BA_WHY_*) and its two codes
+ *   sbc FFFF0235 set 21150235 in 01 x2   the device's SBC capabilities, what we set, its own commands we rejected */
+static char *own_bta_hex(char *q, const uint8_t *p, uint32_t n)
+{
+    for (; n--; p++) {
+        *q++ = "0123456789ABCDEF"[*p >> 4];
+        *q++ = "0123456789ABCDEF"[*p & 15u];
+    }
+    return q;
+}
+static char *own_bta_str(char *q, const char *t)
+{
+    while (*t)
+        *q++ = *t++;
+    return q;
+}
+static void own_bta_why(void)
+{
+    static const char AT[][5] = {"link", "sdp", "sdpd", "sig", "disc", "caps", "conf", "open", "mdia", "strt", "play", "-"};
+    char b[40], *q;
+    if (!ba.why)
+        return;
+    q = own_bta_str(b, "refused at ");
+    q = own_bta_str(q, AT[ba.why_at <= BA_FAILED ? ba.why_at : BA_FAILED]);
+    q = own_bta_str(q, ": ");
+    *q++ = (char)ba.why;
+    *q++ = ' ';
+    q = own_bta_hex(q, &ba.why_a, 1);
+    *q++ = ' ';
+    q = own_bta_hex(q, &ba.why_b, 1);
+    *q = 0;
+    shim_log(b);
+    q = own_bta_hex(own_bta_str(b, "sbc "), ba.cap, 4);
+    q = own_bta_hex(own_bta_str(q, " set "), ba.conf, 4);
+    q = own_bta_hex(own_bta_str(q, " in "), &ba.in_sig, 1);
+    put_dec(own_bta_str(q, " x"), ba.in_n);
+    shim_log(b);
+    ba.why = 0;
+}
 static void own_bta_poll(void)
 {
     static uint8_t was_scanning;
     uint32_t st;
+    own_bta_why();
     if (bta.mode == BTA_OFF)
         return;
     st = bta_state();
