@@ -20,7 +20,11 @@ static int wn_entry_ok(const struct wn_net *e)
 }
 
 /* a kept password made for the FM-1 (wn_apcfg set 2): WN_AP_GEN_LEN of wn_gen_chars, then zeros */
-static const char wn_gen_chars[] = "abcdefghjkmnpqrstuvwxyz23456789";   /* 31: no i l o 0 1 */
+#if FM1B_WIFI_AP_DIGITS
+const char wn_gen_chars[] = "0123456789";
+#else
+const char wn_gen_chars[] = "abcdefghjkmnpqrstuvwxyz23456789";          /* 31: no i l o 0 1 */
+#endif
 int wn_gen_ok(const uint8_t p[32])
 {
     uint32_t i, k;

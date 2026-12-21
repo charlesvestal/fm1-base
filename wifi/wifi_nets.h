@@ -22,7 +22,11 @@
 #define WN_RSV_USBNET 0x40u              /* the spare byte: the USB ETH switch (usbnet) is ON; a record without it reads OFF (the adapter is not presented) */
 #define WN_RSV_SW (WN_RSV_JANK | WN_RSV_USBNET)   /* the switches' bits: not the Wi-Fi tuning's */
 #define WN_STORE_SIZE 336u               /* header 4 + 4 entries x 66 + the access point's 68 */
+#if FM1B_WIFI_AP_DIGITS
+#define WN_AP_GEN_LEN 8u                 /* (fm1.toml wifi_ap_digits: 8 digits, easy to type on a tablet) */
+#else
 #define WN_AP_GEN_LEN 12u                /* the password made for an FM-1 (wifi_own_ap.c wa_gen_pass): 12 of 31 characters */
+#endif
 enum { WN_MODE_OFF = 0, WN_MODE_AUTO = 1, WN_MODE_MAN = 2, WN_MODE_AP = 3, WN_MODE_AP_MAN = 4, WN_MODE_JANK = 5, WN_MODE_JANK_HOST = 6, WN_MODE_JANK_AUTO = 7 };   /* JANK_AUTO: MODE JANK on the air (wifi_jank.h), the stored mode; JANK and JANK_HOST (records from before 2026-11-04) read as it */   /* as the Bluetooth pages: OFF the radio stays off;
                                                                   * MAN it joins when told (the page's SAVE); AUTO the best saved network
                                                                   * heard, at start-up and when none is joined; AP the FM-1 is the
@@ -79,6 +83,7 @@ void wn_touch(struct wn_store *s, uint32_t slot);                               
 void wn_forget(struct wn_store *s, uint32_t slot);                                  /* its entry and key go; the rest close up */
 /* MODE AP: the name (len 0: the automatic one), the channel (0: the default) and the key of that name. 0, or -1 for a bad name / channel */
 int wn_ap_put(struct wn_store *s, const uint8_t *ssid, uint32_t len, uint32_t ch, const uint8_t pmk[32]);
+extern const char wn_gen_chars[];                                               /* the characters it is made of */
 int wn_gen_ok(const uint8_t p[32]);                                                 /* a kept password made for the FM-1 (set 2) is whole */
 void wn_ap_forget(struct wn_store *s);                                              /* the key goes (the name and channel stay) */
 int wn_ap_set_channel(struct wn_store *s, uint32_t ch);                             /* 1..13, else -1 */

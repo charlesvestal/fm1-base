@@ -13,6 +13,9 @@
 static uint32_t now = 1000, wifi_addr = 0xC0A80401u, opened, panics, redraws, draws;
 static uint32_t plat_ms(void) { return now; }
 static uint32_t plat_wifi_addr(void) { return wifi_addr; }
+#define PLAT_WIFI_AP_KEY_MAX 13u
+static int plat_wifi_ap_name(char *n) { strcpy(n, "FM1-0B65"); return 8; }
+static int plat_wifi_ap_default_key(char *out) { strcpy(out, "12345678"); return 1; }
 typedef void (*rx_fn)(void *, uint32_t, uint16_t, const uint8_t *, uint32_t, int64_t);
 static rx_fn rx;
 static int plat_net_udp_open(uint16_t port, rx_fn f, void *ctx) { (void)ctx; assert(port == 5959u); rx = f; opened++; return 0; }
@@ -116,8 +119,22 @@ int main(void)
     const uint32_t A = 0xC0A80402u, B = 0xC0A80403u, C = 0xC0A80404u;
     uint8_t w[24], one = 1;
     uint32_t code, i;
+    /* power-on: the network's name and password for a minute, then the app's screen back */
     wr_poll();
-    assert(opened == 1 && rx);
+    assert(opened == 1 && rx && wr_pw_on());
+    now += 500; wr_poll();
+    assert(!strcmp(shown, "PASSWORD 12345678"));
+    now += WR_PW_BOOT_MS; draws = 0; wr_poll();
+    assert(!wr_pw_on() && !wr.code_shown);
+    /* PLAY held 2 s with nobody waiting: shown again for 30 s; let go and press again before that: still shown */
+    wr_play(1); now += WR_PLAY_HOLD_MS; wr_play(1);
+    assert(wr_pw_on());
+    now += 500; wr_poll();
+    assert(!strcmp(shown, "PASSWORD 12345678"));
+    wr_play(0);
+    now += WR_PW_MS; wr_poll();
+    assert(!wr_pw_on() && !wr.code_shown);
+    draws = 0, redraws = 0;
     /* not paired: refused, a code shown, asked for */
     rx(0, A, 4000, note, sizeof note, 0);
     assert(mi_w == 0 && wr.refused == 1 && wr_code_on() && wr.code_ip == A && sent_ip == A && answer() == 0);
@@ -212,6 +229,9 @@ int main(void)
         assert(answer() == 1);
     }
     assert(wr_find(A) < 0 && wr_find(0xC0A80410u) >= 0 && wr_find(0xC0A80413u) >= 0);
+    /* a device paired: PLAY held asks for the password, but it isn't shown over a paired device's screen */
+    wr_play(0); wr_play(1); now += WR_PLAY_HOLD_MS; wr_play(1); wr_play(0);
+    assert(!wr_pw_on());
     printf("wifi_remote: ok\n");
     return 0;
 }

@@ -551,6 +551,7 @@ static uint32_t wa_pass_len(const char *pass);
  * (wn_apcfg set 2), so it stays the same across power-offs and the screen can show it (plat_wifi_ap_default_key). A
  * typed password replaces it; plat_wifi_ap_forget makes the next one. Never a function of the name or the address: the
  * default key of 92510c5 was, and anyone with the source could compute every FM-1's (the user, 2026-11-05) */
+#define WA_GEN_N ((uint32_t)(FM1B_WIFI_AP_DIGITS ? 10u : 31u))   /* wn_gen_chars' count */
 static void wa_gen_pass(char out[WN_AP_GEN_LEN + 1u])
 {
     if (wn_st.ap.set != 2u || !wn_gen_ok(wn_st.ap.pmk)) {
@@ -560,8 +561,8 @@ static void wa_gen_pass(char out[WN_AP_GEN_LEN + 1u])
         while (k < WN_AP_GEN_LEN) {
             own_rand(r, (uint8_t)sizeof r);
             for (i = 0; i < sizeof r && k < WN_AP_GEN_LEN; i++)
-                if (r[i] < 248u)                        /* (248 = 8 x 31: each character equally likely) */
-                    wn_st.ap.pmk[k++] = (uint8_t)wn_gen_chars[r[i] % 31u];
+                if (r[i] < 256u - 256u % WA_GEN_N)       /* (a whole number of rounds: each character equally likely) */
+                    wn_st.ap.pmk[k++] = (uint8_t)wn_gen_chars[r[i] % WA_GEN_N];
         }
         memset(r, 0, sizeof r);
         wn_st.ap.set = 2u;

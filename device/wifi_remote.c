@@ -62,6 +62,8 @@ static struct {
     uint16_t code;                                    /* the code shown, 0..9999 */
     uint8_t code_tries, code_shown;
     uint32_t code_drawn, asked;                       /* the last time it was drawn; the last answer asking for it */
+    uint32_t pw_until;                                /* the network's name and password on the screen until (plat_ms) */
+    uint8_t pw_shown, pw_boot;                        /* (drawn; shown once at power-on) */
     uint32_t rx, refused, notes, notes_lost;          /* (for a debugger) */
 } wr;
 
@@ -138,18 +140,33 @@ static void wr_admit(uint32_t ip, uint16_t port)
     wr_p[k].ip = ip, wr_p[k].port = port, wr_p[k].heard = plat_ms(), wr_p[k].view = 0;
     wr.code_ip = 0;                                   /* (the code goes from the screen: wr_poll) */
     wr_pair_answer(ip, port, 1);
+    wr.pw_until = plat_ms();                          /* (in: the password off the screen) */
 }
 
 /* The FM-1's own PLAY (plat_buttons, the panel's: never a remote's), down or not, polled: held WR_PLAY_HOLD_MS while
  * a device waits (the hold begun while it waits), it lets that device in. PLAY itself is always the app's: a short
  * press works as ever, and a hold is what the app sees of a held button. Returns 0 (kept for its caller) */
 #define WR_PLAY_HOLD_MS 2000u
+#define WR_PW_MS 30000u                               /* the name and password shown this long (PLAY held, nobody waiting) */
+#define WR_PW_BOOT_MS 60000u                          /* ... and at power-on */
 static int wr_play(int down)
 {
-    if (!down || !wr_code_on()) {
+    if (!down) {
         wr.play_down = 0;
         return 0;
     }
+    if (!wr_code_on()) {                              /* nobody waiting: held 2 s, the network's name and password */
+        if (!wr.play_down) {
+            wr.play_down = 1;
+            wr.play_since = plat_ms();
+        } else if (plat_ms() - wr.play_since >= WR_PLAY_HOLD_MS) {
+            wr.play_down = 2;                         /* (once a hold) */
+            wr.pw_until = plat_ms() + WR_PW_MS;
+        }
+        return 0;
+    }
+    if (wr.play_down == 2)                            /* (the hold that showed the password: let go first) */
+        return 0;
     if (!wr.play_down) {
         wr.play_down = 1;
         wr.play_since = plat_ms();
@@ -297,9 +314,24 @@ static void wr_rx(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, uint3
 #endif
 }
 
+/* the name and password shown: asked for (PLAY held, power-on), and no device paired or waiting */
+static int wr_pw_on(void)
+{
+    if ((int32_t)(wr.pw_until - plat_ms()) <= 0)
+        return 0;
+    for (uint32_t i = 0; i < WR_PEERS; i++)
+        if (wr_live(i))
+            return 0;
+    return 1;
+}
+
 /* the main loop, each pass: the port once there is an address; the code on the screen; a silent peer's notes */
 static void wr_poll(void)
 {
+    if (!wr.pw_boot && plat_wifi_addr()) {            /* the FM-1's network is up: how to join it, for a minute */
+        wr.pw_boot = 1;
+        wr.pw_until = plat_ms() + WR_PW_BOOT_MS;
+    }
     static const char digits[] = "0123456789";
     if (!wr.open && plat_wifi_addr() && plat_net_udp_open(WR_PORT, wr_rx, 0) == 0)
         wr.open = 1;
@@ -315,6 +347,24 @@ static void wr_poll(void)
             sys_box(0, 240u - hs - hb - 8u, 240, SYS_B, "WI-FI: HOLD PLAY", C_WHITE, 1);
 #endif
             sys_box(0, 240u - hs - 4u, 240, SYS_S, t, C_GRAY, 1);
+            wr.code_drawn = plat_ms();
+            wr.code_shown = 1;
+        }
+    } else if (wr_pw_on()) {                          /* how to join: the network's name and its password */
+        if (plat_ms() - wr.code_drawn >= 400u) {
+            char n[48] = "WI-FI ", k[32] = "PASSWORD ";
+            char key[PLAT_WIFI_AP_KEY_MAX];
+            uint32_t hs = (uint32_t)sys_h(SYS_S), hb = (uint32_t)sys_h(SYS_B);
+            (void)plat_wifi_ap_name(n + 6);
+            if (plat_wifi_ap_default_key(key))
+                for (uint32_t i = 0; key[i] && i < PLAT_WIFI_AP_KEY_MAX; i++)
+                    k[9u + i] = key[i], k[10u + i] = 0;       /* (after "PASSWORD ") */
+            else
+                for (uint32_t i = 0; i < sizeof "THE ONE YOU SET"; i++)
+                    k[9u + i] = "THE ONE YOU SET"[i];
+            memset(key, 0, sizeof key);
+            sys_box(0, 240u - hs - hb - 8u, 240, SYS_B, n, C_WHITE, 1);
+            sys_box(0, 240u - hs - 4u, 240, SYS_B, k, C_WHITE, 1);
             wr.code_drawn = plat_ms();
             wr.code_shown = 1;
         }
