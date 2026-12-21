@@ -40,8 +40,12 @@ enum { OBJ_SETTINGS, /* ... */ OBJ_WIFI, OBJ_NOBJ };   /* the networks kept (or 
 plat_wifi_mode(WIFI_MODE_AP);
 ```
 
-The network's name and password: `plat_wifi_ap_name`, `plat_wifi_ap_default_key` (show them on the screen once
-`plat_wifi_ap_state()` is `WIFI_AP_UP`). The radio is shared with Bluetooth; the tests ran with Bluetooth off
+The network's name and password: `plat_wifi_ap_name`, `plat_wifi_ap_default_key`. With `wifi_remote = true` the FM-1
+shows them itself, so a new player can join: **WI-FI** and the name, **PASSWORD** and the password, at the bottom of
+the screen for a minute once its network is up, and again for 30 s when PLAY is held 2 s with no device waiting;
+never over a paired device's screen, and off once a device is let in (a typed password is never shown: "THE ONE YOU
+SET"). `wifi_ap_digits = true` (`FM1B_WIFI_AP_DIGITS`) makes the password the FM-1 makes for itself 8 digits, easy to
+type on a tablet, instead of 12 letters and digits. The radio is shared with Bluetooth; the tests ran with Bluetooth off
 (`APP_BLE_AT_BOOT 0`).
 
 An app may pick a faster rate for the data it sends to its clients (`device/wifi_own_tune.c`):
