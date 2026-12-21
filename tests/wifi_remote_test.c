@@ -68,6 +68,14 @@ static void app_redraw(void) { redraws++; }
 static uint32_t app_frames, app_peer;
 static void nx_in(uint32_t peer, const uint8_t *p, uint32_t n) { (void)p, (void)n; app_frames++; app_peer = peer; }
 
+static uint32_t lc_frames, lc_keys;                  /* main_fm1.c's console remote: what the Wi-Fi handed it */
+static int remote_frame(const uint8_t *p, uint32_t n)
+{
+    if (n >= 8u && p[0] == 0x7Du && p[1] == 0x4Cu && p[2] == 0x43u && p[3] == 2u)
+        lc_keys = (uint32_t)p[4] | (uint32_t)p[5] << 7 | (uint32_t)p[6] << 14 | (uint32_t)p[7] << 21;
+    lc_frames++;
+    return 1;
+}
 #include "../device/wifi_remote.c"
 
 /* a frame in the update's framing: F0 pack7(00 59 cmd len24 body ~sum) F7 -> its wire bytes */
@@ -146,6 +154,11 @@ int main(void)
         static const uint8_t f[] = {0xF0, 0x7D, 0x01, 0x02, 0xF7};
         rx(0, A, 4001, f, sizeof f, 0);
         assert(app_frames == 1 && app_peer == 0);
+    }
+    {   /* the console's remote (the keys held, with their velocity): to main_fm1.c's handler, not the app's */
+        static const uint8_t lc[] = {0xF0, 0x7D, 0x4C, 0x43, 0x02, 0x20, 0x00, 0x00, 0x00, 0xF7};
+        rx(0, A, 4001, lc, sizeof lc, 0);
+        assert(lc_frames == 1 && lc_keys == 0x20u && app_frames == 1 && !wr_lc);
     }
     now += 5000;
     rx(0, A, 4001, &one, 1, 0);

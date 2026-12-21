@@ -1038,6 +1038,10 @@ static int remote_frame(const uint8_t *p, uint32_t n)
         return 1;
     }
     ack[4] = p[3];
+#if FM1B_WIFI_REMOTE
+    if (wr_lc)
+        return 1;                                    /* (from the Wi-Fi remote: no answer over USB) */
+#endif
     ota_wire_send(ack, sizeof ack);
     return 1;
 }

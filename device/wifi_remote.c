@@ -232,6 +232,12 @@ static void wr_midi(const uint8_t *p, uint32_t n)
     }
 }
 
+/* the console's remote (F0 7D 4C 43 op ... F7: the keys and buttons held, main_fm1.c), as USB's and Bluetooth's take
+ * it: an app that reads its keys' velocity by touch plays the console's keys, not the mirror remote's (fm1-base#105).
+ * wr_lc: its answer stays off USB (the peer doesn't wait for one) */
+static int remote_frame(const uint8_t *p, uint32_t n);
+static uint8_t wr_lc;
+
 #ifdef APP_SYSEX
 static void nx_in(uint32_t peer, const uint8_t *p, uint32_t n);   /* the app's frame, F0 .. F7 (net_sysex.c) */
 #endif
@@ -271,6 +277,12 @@ static void wr_rx(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, uint3
     }
     if (p[0] != 0xF0u || p[n - 1u] != 0xF7u)
         return;
+    if (n >= 6u && p[1] == 0x7Du && p[2] == 0x4Cu && p[3] == 0x43u) {   /* the console's remote, as on the cable */
+        wr_lc = 1;
+        (void)remote_frame(p + 1, n - 2u);
+        wr_lc = 0;
+        return;
+    }
     if (d && (dec[2] == 0x50u || dec[2] == 0x54u)) {  /* the mirror's (MR_REQ, MR_REMOTE: mirror.c) */
         if (!wr.req_n) {
             for (uint32_t k = 0; k < n; k++)
