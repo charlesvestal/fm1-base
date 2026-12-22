@@ -50,6 +50,7 @@
  *   FM1B_CARDS 0            card samples from the SD card (fm1.toml card_samples = true: lib/cards, docs/CARD-SAMPLES.md;
  *                           needs FM1B_SD)
  *   FM1B_BACKUP 0           backup and restore of the app's objects over USB (fm1.toml backup = true: backup.c)
+ *   FM1B_MAPPS 0            an m-app opened from the firmware (fm1.toml mapps = true: lib/mapp.h, docs/MAPPS.md)
  *   FM1B_CARD_FILES 0       the card's files over USB (fm1.toml card_files = true: files.c; needs sd and backup)
  *   FM1B_RES 0              the resource region (fm1.toml resources = FILE: res.c; with backup)
  *   FM1B_CPU2 0             the second core (fm1.toml cpu2 = true: cpu2.c, felucca-bsp's fm1_cpu1.h)
@@ -160,6 +161,9 @@ static void erase_gap(void);                     /* (between an erase's windows:
 #include "fm1_xip.h"
 #include "fm1_perf.h"
 #include "fm1_clock.h"
+#if FM1B_MAPPS
+#include "fm1_ram_app.h"          /* a RAM app entered (main_fm1.c mapp_boot) */
+#endif
 #ifndef FM1B_CACHE_RAM
 #define FM1B_CACHE_RAM 0
 #endif
@@ -253,6 +257,9 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #endif
 #ifndef FM1B_RES
 #define FM1B_RES 0
+#endif
+#ifndef FM1B_MAPPS
+#define FM1B_MAPPS 0
 #endif
 #ifndef FM1B_CARD_FILES
 #define FM1B_CARD_FILES 0
@@ -749,6 +756,9 @@ static int cp_obj_read(uint32_t obj, uint32_t off, uint8_t *dst, uint32_t n)   /
 #endif
 #ifdef APP_BTDEV
 #include "btdev.c"                /* Bluetooth MIDI devices for an app's page (lib/btdev.h) */
+#endif
+#if FM1B_MAPPS
+#include "mapp.c"                 /* an m-app opened, and its answer (lib/mapp.h, fm1.toml mapps) */
 #endif
 #if FM1B_CARDS
 #include "cards/cards.c"           /* card samples (lib/cards, fm1.toml card_samples) */

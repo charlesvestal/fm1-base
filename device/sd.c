@@ -64,7 +64,12 @@ static struct {
     uint32_t sectors, crc_errors, retries, why[SD_NWHY];
     uint8_t token;                         /* the last error token (plat_sd_info) */
 } sd;
-static uint8_t sd_blk[512] __attribute__((aligned(4))) PLAT_POOL;   /* a block when the caller's buffer can't take DMA */
+#if FM1B_MAPPS
+#define SD_PLACE                           /* (.bss, below where an m-app is loaded: main_fm1.c mapp_boot) */
+#else
+#define SD_PLACE PLAT_POOL
+#endif
+static uint8_t sd_blk[512] __attribute__((aligned(4))) SD_PLACE;   /* a block when the caller's buffer can't take DMA */
 
 /* A call's time budget: every wait and retry stops at its deadline, so a card that's gone or stuck busy (its DO held
  * low) costs a call SD_CALL_MS at most, not the sum of each step's own limit; with the card then taken for lost

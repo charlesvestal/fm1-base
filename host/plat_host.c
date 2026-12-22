@@ -164,6 +164,9 @@
 #ifndef FM1B_COMPANION
 #define FM1B_COMPANION 0                        /* fm1.toml companion = true */
 #endif
+#ifndef FM1B_MAPPS
+#define FM1B_MAPPS 0                            /* fm1.toml mapps = true */
+#endif
 #ifndef FM1B_CARD_FILES
 #define FM1B_CARD_FILES 0                       /* fm1.toml card_files = true */
 #endif
@@ -2439,6 +2442,9 @@ static int ann_wire_send(const uint8_t *p, uint32_t n)
 #ifdef APP_BTDEV
 #include "btdev.c"
 #endif
+#if FM1B_MAPPS
+#include "mapp.c"                 /* an m-app opened, and its answer (lib/mapp.h, fm1.toml mapps) */
+#endif
 #if FM1B_CARDS
 #include "cards/cards.c"           /* card samples (lib/cards, fm1.toml card_samples) */
 #endif
@@ -2984,6 +2990,30 @@ static void boot(void)
 static uint8_t restart_req;                         /* plat_restart: at the end of this millisecond */
 static uint32_t restarts;
 void plat_restart(void) { restart_req = 1; }
+#if FM1B_MAPPS
+/* an m-app in the simulator: FM1B_HOST_MAPP="RESULT FILE" answers in its place ("saved /samples/a.wav", "nothing");
+ * unset, none starts (mapp_reply: silent) */
+void plat_mapp_start(const char *app)
+{
+    const char *a = getenv("FM1B_HOST_MAPP");
+    char note[MAPP_NOTE], back[MAPP_BACK], out[MAPP_NOTE], res[12] = "", file[MAPP_FILE] = "";
+    uint32_t len = 0;
+    UINT n;
+    FIL f;
+    printf("  m-app %s\n", app);
+    if (a && sscanf(a, "%11s %127[^\n]", res, file) >= 1 && !mapp_read(MAPP_CALL_FILE, note, &len)) {
+        printf("%.*s", (int)len, note);
+        mapp_get(note, len, "back", back, sizeof back);
+        snprintf(out, sizeof out, "back=%s\nresult=%s\nfile=%s\n", back, res, file);
+        f_unlink(MAPP_CALL_FILE);
+        if (f_open(&f, MAPP_REPLY_FILE, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) {
+            f_write(&f, out, (UINT)strlen(out), &n);
+            f_close(&f);
+        }
+    }
+    plat_restart();
+}
+#endif
 #if FM1B_EMU_REBOOT
 static uint8_t web_down;                            /* the browser emulator's restart or update mode: the app is not run,
                                                      * the sound is silence (the page's part "reboot", web/emu/parts) */

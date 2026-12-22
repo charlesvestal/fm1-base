@@ -1335,7 +1335,7 @@ static void fm1_fault(const fm1_crash_t *c)
     fm1_reboot();
 }
 
-#ifdef APP_RESTART                                  /* (built for an app that asks for it: another's image as it was) */
+#if defined APP_RESTART || FM1B_MAPPS               /* (built for an app that asks for it: another's image as it was) */
 void plat_restart(void)
 {
     app_panic();
@@ -1495,6 +1495,82 @@ static void splash(void)                           /* the app's (APP_SPLASH), or
     lcd_sync();
 }
 
+#if FM1B_MAPPS
+/* An m-app in the firmware's place (lib/mapp.h, docs/MAPPS.md): mapp_call leaves its name here and restarts, and that
+ * start, once, loads /MBOOT/APPS/NAME/BOOT.APP and jumps to it. The contract is m-bootloader's docs/SPEC.md 11.8: a
+ * flat file for MAPP_AT with an 8-byte trailer, entered as a C function with the LSB clock in MHz, the interrupts and
+ * the watchdog off. The card's code and its memory are below MAPP_AT and the stack above MAPP_TOP. An app that can't
+ * be loaded: the firmware starts, and mapp_reply says it was silent. */
+#define MAPP_AT 0x01C30000u
+#define MAPP_TOP 0x01C74000u                        /* (_guard0: the stacks from there up, in use while it loads) */
+#define MAPP_SP 0x01C0A000u                         /* the caller's stack an app returns on: the firmware's .data, done with */
+#define MAPP_LSB 60u
+#define MAPP_GO 0x4D415050u
+static struct { uint32_t magic; char app[12]; } mapp_go __attribute__((section(".noinit")));
+
+void plat_mapp_start(const char *app)
+{
+    uint32_t i;
+    for (i = 0; i < sizeof mapp_go.app; i++)
+        mapp_go.app[i] = 0;
+    for (i = 0; app[i] && i < 8u; i++)
+        mapp_go.app[i] = app[i];
+    mapp_go.magic = MAPP_GO;
+    plat_restart();
+}
+
+static int mapp_load(const char *app)
+{
+    uint8_t *const to = (uint8_t *)MAPP_AT;
+    char path[32];
+    FIL f;
+    UINT n;
+    uint32_t size, at;
+    if ((uint32_t)(uintptr_t)_bss_end > MAPP_AT || (uint32_t)(uintptr_t)_rt_end > MAPP_SP - 1024u)
+        return -1;                                  /* (this build's own memory in the way) */
+    if (mapp_path(app, path) || plat_sd_start() != 0 || f_open(&f, path, FA_READ) != FR_OK)
+        return -2;
+    size = (uint32_t)f_size(&f);
+    if (size < 16u || size > MAPP_TOP - MAPP_AT)
+        return -3;
+    for (at = 0; at < size; at += n) {
+        fm1_wdt_feed();
+        if (f_read(&f, to + at, size - at > 16384u ? 16384u : (UINT)(size - at), &n) != FR_OK || !n)
+            return -4;
+    }
+    f_close(&f);
+    size -= 8u;                                     /* the trailer: "APP1", a CRC16, the board (0 any, 1 FM-1), format 1 */
+    if (to[size] != 'A' || to[size + 1u] != 'P' || to[size + 2u] != 'P' || to[size + 3u] != '1' || to[size + 6u] > 1u ||
+        to[size + 7u] != 1u || sd_crc16(to, size) != (uint16_t)(to[size + 4u] | to[size + 5u] << 8))
+        return -5;
+    return 0;
+}
+
+static void mapp_boot(void)                         /* fm1_main, the screen and the card's bus set up, no interrupt yet */
+{
+    if (mapp_go.magic != MAPP_GO)
+        return;
+    mapp_go.magic = 0;                              /* (once, whatever comes) */
+    if (safe_mode)
+        return;
+    mapp_go.app[8] = 0;
+    fm1_audio_stop();
+    mapp_early = 1;
+    if (mapp_load(mapp_go.app) == 0) {
+        plat_sd_stop();
+        bootguard.pending = 0;                      /* (not a failed start) */
+        (void)irq_save();
+        fm1_guard_off();
+        fm1_wdt_stop();
+        fm1_ram_app_enter(MAPP_AT, MAPP_SP, MAPP_LSB);   /* (it doesn't come back) */
+    }
+    plat_sd_stop();
+    mapp_early = 0;
+    bootguard.pending = 0;
+    fm1_reboot();                                   /* (the pool was loaded over: a clean start) */
+}
+#endif
+
 static void fm1_main(void)
 {
     int32_t knob = 512 * 16;
@@ -1562,6 +1638,9 @@ static void fm1_main(void)
                                                      * app's start, could pop even at MASTER 0 (fm1-loom#101; the
                                                      * idea from JamesOS) */
     lcd_init();
+#if FM1B_MAPPS
+    mapp_boot();                                    /* an m-app in the firmware's place, if it was asked for */
+#endif
     palette_set(APP_PALETTE);
     splash();
     if (fm1b_dbg.magic != DBG_MAGIC) {

@@ -281,6 +281,8 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              none of its code is built (~180 B of flash and a little of every tick)
   card_files = true          the card's files over USB (FM1B_CARD_FILES: device/files.c; needs sd and backup): list,
                              read, write, delete, rename (tools/fm1_files.py, web/fm1files.js); about 2 KB of flash
+  mapps = true               an m-app opened from the firmware, and its answer (FM1B_MAPPS: lib/mapp.h, docs/MAPPS.md;
+                             needs sd): the FM-1 restarts into a RAM app of the m-card (a sampler) and back
   audio_aside = true         each audio half rendered into a buffer of its own and copied into the DMA's half only
                              while that half is still free (FM1B_AUDIO_ASIDE, device/audio_commit.c, Henri David's): a
                              late render leaves the half playing whole instead of tearing it. 2 KiB of RAM; off by default
@@ -2134,8 +2136,11 @@ def opt_flags():
     flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
                                            ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"),
-                                           ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"))
+                                           ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"),
+                                           ("mapps", "FM1B_MAPPS"))
             if (CONF.get(key, key in OPT_ON) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
+    if "-DFM1B_MAPPS=1" in flags and "-DFM1B_SD=1" not in flags:
+        raise SystemExit("fm1.toml mapps needs sd = true")
     if CONF.get("usb_drive"):
         if not CONF.get("sd"):
             raise SystemExit("fm1.toml usb_drive needs sd = true")

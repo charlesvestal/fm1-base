@@ -103,6 +103,9 @@ static int cs_streaming(void);                  /* the app's streams playing */
 static int cse_cuts_rc(void);                   /* the last slice starts' write: 0 or CSE_E_* (for measuring) */
 
 /* ---- the list and the tables (clib.c) ---- */
+#if FM1B_MAPPS
+static int clib_find(const char *path);        /* a file's place in the list ("a/b.wav" under CS_SAMPLES), or -1 */
+#endif
 static int clib_scan(void);                     /* the list made again if the folder changed: its files, or -1 */
 static uint32_t clib_count(void);
 static int clib_get(uint32_t i, clib_rec_t *r); /* the file at sorted position i: 0, or 1 */

@@ -3,7 +3,12 @@
 /* fm1-base on the FM-1: plat.h over felucca-bsp's chip and board layers, the panel map, the USB rings and storage.
  * Part of the unity build (unity.c), after usb.c, storage.c and panel.c. */
 
+#if FM1B_MAPPS
+static uint8_t mapp_early;                          /* (an m-app's load, before the tick counts: main_fm1.c mapp_boot) */
+uint32_t plat_ms(void) { return mapp_early ? fm1_ticks() / (1000u * FM1_TICKS_PER_US) : fm1_ms; }
+#else
 uint32_t plat_ms(void) { return fm1_ms; }
+#endif
 
 /* The backlight's brightness (plat_backlight): PA2 switched by the 10 kHz TIMER5 tick (bl_tick, main_fm1.c), lit on
  * `level` of every 16 ticks. The ticks are taken in bit-reversed order (0 8 4 12 2 10 ...), so the lit ticks are spread
