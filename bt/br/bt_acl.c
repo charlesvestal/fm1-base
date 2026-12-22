@@ -249,6 +249,16 @@ static void ba_av_in(const uint8_t *p, uint32_t n)
         }
         ba_line("AVDTP SBC capabilities (freq|mode block|sub|alloc, bitpool min|max)", cap[0] << 8 | cap[1],
                 cap[2] << 8 | cap[3]);
+#if FELUCCA_BT_AUDIO
+        /* bt_audio_feed() encodes 44.1 kHz joint stereo, 16 blocks, 8 subbands, loudness.
+         * Leave the generic chooser and the signalling-only probe unconstrained. */
+        if (ba.conf[0] != 0x21u || ba.conf[1] != 0x15u) {
+            ba_line("AVDTP SBC format unsupported by media encoder (chosen, supported)",
+                    ba.conf[0] << 8 | ba.conf[1], 0x2115u);
+            ba.stage = BA_FAILED;
+            return;
+        }
+#endif
         ba_av_cmd(BV_SET_CONF, par, bv_setconf_par(par, ba.acp, 1u, ba.conf));
         ba_line("AVDTP our SBC configuration (freq|mode block|sub|alloc, bitpool min|max)",
                 ba.conf[0] << 8 | ba.conf[1], ba.conf[2] << 8 | ba.conf[3]);
