@@ -60,72 +60,81 @@ static int mapp_read(const char *path, char *note, uint32_t *len)
     *len = n;
     return rc == FR_OK ? 0 : -1;
 }
-static int mapp_path(const char *app, char o[32])   /* "/MBOOT/APPS/NAME/BOOT.APP": 0, or -1 (not a folder's name) */
+/* "/MBOOT/APPS/NAME/FILE": 0, or -1 (not a name) */
+static int mapp_path(const char *app, const char *file, char o[MAPP_PATH])
 {
-    char *p = mapp_put(o, o + 31, "/MBOOT/APPS/");
+    const char *const end = o + MAPP_PATH - 1;
     uint32_t n = 0;
+    char *p;
     for (; app[n]; n++)
         if (n == 8u || !((app[n] >= 'A' && app[n] <= 'Z') || (app[n] >= '0' && app[n] <= '9')))
             return -1;
     if (!n)
         return -1;
-    p = mapp_put(mapp_put(p, o + 31, app), o + 31, "/BOOT.APP");
+    p = mapp_put(o, end, "/MBOOT/APPS/");
+    p = mapp_put(mapp_put(mapp_put(p, end, app), end, "/"), end, file);
     *p = 0;
     return 0;
 }
 int mapp_there(const char *app)
 {
-    char path[32];
+    char path[MAPP_PATH];
     FIL f;
-    if (mapp_path(app, path) || f_open(&f, path, FA_READ) != FR_OK)
+    if (mapp_path(app, "BOOT.APP", path) || f_open(&f, path, FA_READ) != FR_OK)
         return 0;
     f_close(&f);
     return 1;
 }
-int mapp_call(const char *app, const char *from, const char *what, const char *back)
+int mapp_call(const char *app, const mapp_call_t *c)
 {
-    char note[MAPP_NOTE], *p = note;
+    char note[MAPP_NOTE], path[MAPP_PATH], *p = note;
     const char *const end = note + sizeof note;
     FIL f;
     UINT n = 0;
     int bad;
     if (!mapp_there(app))
         return -1;
-    p = mapp_line(p, end, "app", app);
-    p = mapp_line(p, end, "back", back);
-    p = mapp_line(p, end, "from", from);
-    p = mapp_line(p, end, "for", what);
-    f_unlink(MAPP_REPLY_FILE);
-    if (f_open(&f, MAPP_CALL_FILE, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+    const char *const line[6][2] = {{"back", c->back}, {"from", c->from}, {"tag", c->tag}, {"page", c->page},
+                                    {"for", c->what}, {"look", c->look}};
+    for (uint32_t i = 0; i < 6u; i++)
+        if (line[i][1] && line[i][1][0])
+            p = mapp_line(p, end, line[i][0], line[i][1]);
+    mapp_path(app, MAPP_REPLY_FILE, path);
+    f_unlink(path);
+    mapp_path(app, MAPP_CALL_FILE, path);
+    if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
         return -2;
     bad = f_write(&f, note, (UINT)(p - note), &n) != FR_OK || n != (UINT)(p - note);
     bad |= f_close(&f) != FR_OK;
     if (bad) {
-        f_unlink(MAPP_CALL_FILE);
+        f_unlink(path);
         return -2;
     }
     plat_mapp_start(app);
     return 0;
 }
-int mapp_reply(mapp_reply_t *r)
+int mapp_reply(const char *app, mapp_reply_t *r)
 {
-    char note[MAPP_NOTE];
+    char note[MAPP_NOTE], path[MAPP_PATH];
     uint32_t len = 0;
     int got = MAPP_NONE;
     r->back[0] = r->result[0] = r->file[0] = 0;
-    if (!mapp_read(MAPP_REPLY_FILE, note, &len)) {
+    if (mapp_path(app, MAPP_REPLY_FILE, path))
+        return got;
+    if (!mapp_read(path, note, &len)) {
         mapp_get(note, len, "back", r->back, sizeof r->back);
         mapp_get(note, len, "result", r->result, sizeof r->result);
         mapp_get(note, len, "file", r->file, sizeof r->file);
         got = MAPP_ANSWER;
-        f_unlink(MAPP_REPLY_FILE);
+        f_unlink(path);
     }
-    if (!mapp_read(MAPP_CALL_FILE, note, &len)) {   /* (the app takes it away with its answer) */
+    mapp_path(app, MAPP_CALL_FILE, path);
+    if (!mapp_read(path, note, &len)) {   /* (the app takes it away with its answer) */
         if (got == MAPP_NONE) {
             mapp_get(note, len, "back", r->back, sizeof r->back);
             got = MAPP_SILENT;
         }
-        f_unlink(MAPP_CALL_FILE);
+        f_unlink(path);
     }
     return got;
 }

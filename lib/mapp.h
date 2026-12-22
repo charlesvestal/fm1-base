@@ -6,8 +6,10 @@
  * answer and restarts, and the firmware reads it. Nothing in the flash changes. Main loop only, the card started. */
 #pragma once
 #include <stdint.h>
-#define MAPP_CALL_FILE "/MBOOT/CALL.TXT"
-#define MAPP_REPLY_FILE "/MBOOT/REPLY.TXT"
+#define MAPP_CALL_FILE "CALL.TXT"        /* both in the app's own folder */
+#define MAPP_REPLY_FILE "REPLY.TXT"
+#define MAPP_APP 9                       /* the longest app and its end */
+#define MAPP_PATH 34                     /* a file of its folder */
 #define MAPP_BACK 80                     /* the longest back= and its end */
 #define MAPP_FILE 128                    /* the longest file= and its end */
 typedef struct {
@@ -18,11 +20,16 @@ typedef struct {
 enum { MAPP_NONE, MAPP_ANSWER, MAPP_SILENT };
 /* the app NAME (its folder, up to 8 capitals and digits) is on the card */
 int mapp_there(const char *app);
-/* opens it: from (the firmware's name, shown by the app), what (what it is for, in a few words), back (kept by the app
- * and given back: a URL such as "loom8://sample?track=7"). Restarts the FM-1, so what isn't saved is lost; returns only
- * if it can't: < 0 */
-int mapp_call(const char *app, const char *from, const char *what, const char *back);
-/* the answer, once: MAPP_ANSWER (r filled), MAPP_SILENT (the app didn't answer: r->back alone), MAPP_NONE */
-int mapp_reply(mapp_reply_t *r);
+/* what the app is told, all of it optional but back ("" or 0: left out; docs/MAPPS.md) */
+typedef struct {
+    const char *from;                    /* the firmware's name */
+    const char *tag, *page, *what;       /* the place that asks, for the app to show: "T3", "EDIT", "slice" */
+    const char *look;                    /* the firmware's colours, for an app that takes them on */
+    const char *back;                    /* kept by the app and given back: a URL such as "loom8://sample?track=7" */
+} mapp_call_t;
+/* opens it. Restarts the FM-1, so what isn't saved is lost; returns only if it can't: < 0 */
+int mapp_call(const char *app, const mapp_call_t *c);
+/* app's answer, once: MAPP_ANSWER (r filled), MAPP_SILENT (the app didn't answer: r->back alone), MAPP_NONE */
+int mapp_reply(const char *app, mapp_reply_t *r);
 /* the platform's: restarts into the app (device/main_fm1.c; the simulator: the restart, and an app of its own) */
 void plat_mapp_start(const char *app);

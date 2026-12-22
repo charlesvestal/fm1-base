@@ -1497,38 +1497,41 @@ static void splash(void)                           /* the app's (APP_SPLASH), or
 
 #if FM1B_MAPPS
 /* An m-app in the firmware's place (lib/mapp.h, docs/MAPPS.md): mapp_call leaves its name here and restarts, and that
- * start, once, loads /MBOOT/APPS/NAME/BOOT.APP and jumps to it. The contract is m-bootloader's docs/SPEC.md 11.8: a
+ * start, once, loads the app's BOOT.APP and jumps to it. The contract is m-bootloader's docs/SPEC.md 11.8: a
  * flat file for MAPP_AT with an 8-byte trailer, entered as a C function with the LSB clock in MHz, the interrupts and
- * the watchdog off. The card's code and its memory are below MAPP_AT and the stack above MAPP_TOP. An app that can't
+ * the watchdog off. An app with the m-apps kit's header is entered as m-apps' launcher does it, told its folder
+ * (m-apps' kit/app.rs, AppLaunch), where it finds its call. The card's code and its memory are below MAPP_AT and the stack above MAPP_TOP. An app that can't
  * be loaded: the firmware starts, and mapp_reply says it was silent. */
 #define MAPP_AT 0x01C30000u
 #define MAPP_TOP 0x01C74000u                        /* (_guard0: the stacks from there up, in use while it loads) */
 #define MAPP_SP 0x01C0A000u                         /* the caller's stack an app returns on: the firmware's .data, done with */
 #define MAPP_LSB 60u
 #define MAPP_GO 0x4D415050u
-static struct { uint32_t magic; char app[12]; } mapp_go __attribute__((section(".noinit")));
+static struct { uint32_t magic; char app[MAPP_APP]; } mapp_go __attribute__((section(".noinit")));
+/* what the app is told of its folder: "LNCH", format 1, the folder's first cluster, its name (8.3, padded) */
+static struct { char magic[4]; uint8_t format, rsv[3]; uint32_t folder; char name[8]; } mapp_launch;
 
 void plat_mapp_start(const char *app)
 {
     uint32_t i;
     for (i = 0; i < sizeof mapp_go.app; i++)
         mapp_go.app[i] = 0;
-    for (i = 0; app[i] && i < 8u; i++)
+    for (i = 0; app[i] && i < MAPP_APP - 1u; i++)
         mapp_go.app[i] = app[i];
     mapp_go.magic = MAPP_GO;
     plat_restart();
 }
 
-static int mapp_load(const char *app)
+static int mapp_load(const char *app, uint32_t *entry)   /* 0 = loaded; entry: where to go in */
 {
     uint8_t *const to = (uint8_t *)MAPP_AT;
-    char path[32];
+    char path[MAPP_PATH];
     FIL f;
     UINT n;
     uint32_t size, at;
     if ((uint32_t)(uintptr_t)_bss_end > MAPP_AT || (uint32_t)(uintptr_t)_rt_end > MAPP_SP - 1024u)
         return -1;                                  /* (this build's own memory in the way) */
-    if (mapp_path(app, path) || plat_sd_start() != 0 || f_open(&f, path, FA_READ) != FR_OK)
+    if (mapp_path(app, "BOOT.APP", path) || plat_sd_start() != 0 || f_open(&f, path, FA_READ) != FR_OK)
         return -2;
     size = (uint32_t)f_size(&f);
     if (size < 16u || size > MAPP_TOP - MAPP_AT)
@@ -1543,6 +1546,23 @@ static int mapp_load(const char *app)
     if (to[size] != 'A' || to[size + 1u] != 'P' || to[size + 2u] != 'P' || to[size + 3u] != '1' || to[size + 6u] > 1u ||
         to[size + 7u] != 1u || sd_crc16(to, size) != (uint16_t)(to[size + 4u] | to[size + 5u] << 8))
         return -5;
+    *entry = MAPP_AT;
+    at = *(const uint32_t *)(to + 12);              /* the kit's header, at 4: "MAPP", format 1, the way in with a folder */
+    if (to[4] == 'M' && to[5] == 'A' && to[6] == 'P' && to[7] == 'P' && to[8] == 1u && !(at & 3u) && at >= MAPP_AT &&
+        at < MAPP_AT + size) {
+        DIR d;
+        mapp_path(app, "", path);
+        if (f_opendir(&d, path) != FR_OK)
+            return -6;
+        mapp_launch.folder = d.obj.sclust;
+        f_closedir(&d);
+        for (uint32_t i = 0; i < 8u; i++)
+            mapp_launch.name[i] = *app ? *app++ : ' ';
+        for (uint32_t i = 0; i < 4u; i++)
+            mapp_launch.magic[i] = "LNCH"[i];
+        mapp_launch.format = 1;
+        *entry = at;
+    }
     return 0;
 }
 
@@ -1553,16 +1573,17 @@ static void mapp_boot(void)                         /* fm1_main, the screen and 
     mapp_go.magic = 0;                              /* (once, whatever comes) */
     if (safe_mode)
         return;
-    mapp_go.app[8] = 0;
+    uint32_t entry;
+    mapp_go.app[MAPP_APP - 1u] = 0;
     fm1_audio_stop();
     mapp_early = 1;
-    if (mapp_load(mapp_go.app) == 0) {
+    if (mapp_load(mapp_go.app, &entry) == 0) {
         plat_sd_stop();
         bootguard.pending = 0;                      /* (not a failed start) */
         (void)irq_save();
         fm1_guard_off();
         fm1_wdt_stop();
-        fm1_ram_app_enter(MAPP_AT, MAPP_SP, MAPP_LSB);   /* (it doesn't come back) */
+        fm1_ram_app_enter(entry, MAPP_SP, MAPP_LSB, (uint32_t)(uintptr_t)&mapp_launch);   /* (it doesn't come back) */
     }
     plat_sd_stop();
     mapp_early = 0;

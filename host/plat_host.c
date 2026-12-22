@@ -2996,17 +2996,19 @@ void plat_restart(void) { restart_req = 1; }
 void plat_mapp_start(const char *app)
 {
     const char *a = getenv("FM1B_HOST_MAPP");
-    char note[MAPP_NOTE], back[MAPP_BACK], out[MAPP_NOTE], res[12] = "", file[MAPP_FILE] = "";
+    char note[MAPP_NOTE], back[MAPP_BACK], out[MAPP_NOTE], res[12] = "", file[MAPP_FILE] = "", path[MAPP_PATH];
     uint32_t len = 0;
     UINT n;
     FIL f;
     printf("  m-app %s\n", app);
-    if (a && sscanf(a, "%11s %127[^\n]", res, file) >= 1 && !mapp_read(MAPP_CALL_FILE, note, &len)) {
+    if (a && sscanf(a, "%11s %127[^\n]", res, file) >= 1 && !mapp_path(app, MAPP_CALL_FILE, path) &&
+        !mapp_read(path, note, &len)) {
         printf("%.*s", (int)len, note);
         mapp_get(note, len, "back", back, sizeof back);
         snprintf(out, sizeof out, "back=%s\nresult=%s\nfile=%s\n", back, res, file);
-        f_unlink(MAPP_CALL_FILE);
-        if (f_open(&f, MAPP_REPLY_FILE, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) {
+        f_unlink(path);
+        mapp_path(app, MAPP_REPLY_FILE, path);
+        if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) {
             f_write(&f, out, (UINT)strlen(out), &n);
             f_close(&f);
         }
