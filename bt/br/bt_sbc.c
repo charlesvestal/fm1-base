@@ -56,7 +56,7 @@ uint32_t bt_sbc_frame_len(uint8_t bitpool, uint8_t joint_stereo)
     return 4u + 8u + ((joint_stereo ? 8u : 0u) + 16u * (uint32_t)bitpool + 7u) / 8u;
 }
 
-void bt_sbc_init(struct bt_sbc_ctx *ctx, uint32_t sample_rate, uint8_t bitpool, uint8_t joint_stereo)
+void bt_sbc_init(struct bt_sbc_ctx *ctx, uint32_t sample_rate, uint8_t bitpool, uint8_t joint_stereo, uint8_t snr)
 {
     SBC_ENC_PARAMS *p = &ctx->p;
     uint32_t len;
@@ -68,7 +68,7 @@ void bt_sbc_init(struct bt_sbc_ctx *ctx, uint32_t sample_rate, uint8_t bitpool, 
     p->s16NumOfSubBands = BT_SBC_SUBBANDS;
     p->s16NumOfChannels = BT_SBC_CHANNELS;
     p->s16NumOfBlocks = BT_SBC_BLOCKS;
-    p->s16AllocationMethod = SBC_LOUDNESS;
+    p->s16AllocationMethod = snr ? SBC_SNR : SBC_LOUDNESS;
     p->s16BitPool = bitpool;
     len = bt_sbc_frame_len(bitpool, joint_stereo);  /* (AOSP's init takes the bit rate and finds the bitpool from it) */
     p->u16BitRate = (uint16_t)((8u * len * sample_rate / 128u + 999u) / 1000u);

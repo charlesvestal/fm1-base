@@ -46,6 +46,8 @@ static struct {
     uint8_t why, why_at, why_a, why_b;             /* the last failure, kept until it is logged (device/bt_own_audio.c): what
                                                     * failed (BA_WHY_*, 0 none), the stage it was at, its two codes */
     uint8_t cap[4];                                /* the device's SBC capabilities, as it sent them */
+    uint8_t no_op[4], no_n, no_psm;                /* what else the device asked and we refused: LMP requests (each once,
+                                                    * bit 7: an extended one), the last channel's PSM */
     uint8_t in_sig, in_n;                          /* the device's own AVDTP commands, which we reject: the last, how many */
     uint16_t tid, avdtp_psm;
     uint8_t sdp[BA_SDPMAX];
@@ -70,12 +72,23 @@ static void ba_fail(uint32_t why, uint32_t a, uint32_t b)
     ba.stage = BA_FAILED;
 }
 
+static void ba_refused(uint32_t op)                 /* an LMP request we refused (bt_page.c) */
+{
+    uint32_t i;
+    uint8_t b = (uint8_t)(op >> 8 ? 0x80u | (op & 0x7Fu) : op);
+    for (i = 0; i < ba.no_n; i++)
+        if (ba.no_op[i] == b)
+            return;
+    if (ba.no_n < sizeof ba.no_op)
+        ba.no_op[ba.no_n++] = b;
+}
+
 static void ba_reset(void)
 {
     uint32_t i;
     for (i = 0; i < 4u; i++)
         ba.cap[i] = ba.conf[i] = 0;
-    ba.in_sig = ba.in_n = 0;
+    ba.in_sig = ba.in_n = ba.no_n = ba.no_psm = 0;
     ba.rxn = ba.rxneed = 0;
     ba.stage = BA_IDLE;
     ba.id = 0;
@@ -423,6 +436,7 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
         return 0;
     }
     if (!ba_live) {
+        ba_sbc_init_done = 0;                      /* (set again: another device may have agreed other settings) */
         ba_qavg = (bp_mq.w - bp_mq.r) << 8;        /* (the mean from the depth now) */
         bt_rate_init(&ba_rate);
         BP_PACE_NEW();                             /* (a new stream: its buffer fills first, bt_pace.c) */
@@ -433,7 +447,7 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
     if (!ba_sbc_init_done) {
         uint8_t bp_max = ba.conf[3] < BA_BITPOOL ? ba.conf[3] : (uint8_t)BA_BITPOOL;   /* (the agreed range) */
         bt_sbc_init(&ba_sbc, 44100, bp_max < ba.conf[2] ? ba.conf[2] : bp_max,
-                    ba.conf[0] & 0x01u);           /* (joint stereo only when that was agreed, else stereo) */
+                    ba.conf[0] & 0x01u, ba.conf[1] & 0x02u);   /* (joint stereo or stereo, loudness or SNR: as agreed) */
         ba_sbc_init_done = 1;
     }
 #if BA_KEEP
@@ -564,6 +578,7 @@ static void ba_sig_in(const uint8_t *p, uint32_t n)   /* one or more signalling 
         } else if (code == BL_CONN_REQ && len >= 4u) {
             ba_line("L2CAP connection request from the device (PSM, its CID): refused", ba_le16(d), ba_le16(d + 2));
             ba_send(f, bl_conn_rsp(f, id, 0, ba_le16(d + 2), 2u));
+            ba.no_psm = (uint8_t)ba_le16(d);
         } else if (code == BL_CONN_RSP && len >= 8u && (c = ba_chan(ba_le16(d + 2))) >= 0) {
             uint32_t res = ba_le16(d + 4);
             ba_line("L2CAP connection response (result, status)", res, ba_le16(d + 6));

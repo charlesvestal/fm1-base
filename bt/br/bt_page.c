@@ -592,6 +592,9 @@ static void bp_e0(uint32_t step)
     con_puts(step == 1u ? "btpage: E0 key loaded, RX decryption on\r\n" : "btpage: TX encryption on: the link is encrypted\r\n");
 }
 #endif
+#if FELUCCA_BT_AUDIO
+static void ba_refused(uint32_t op);              /* (bt_acl.c, below) */
+#endif
 static void bp_lmp_in(const struct bti_rx *r)
 {
     uint8_t out[BTL_MAX + 8];
@@ -684,6 +687,10 @@ static void bp_lmp_in(const struct bti_rx *r)
     n = btl_answer(r->data, r->len, "OPTIMIST BT", out);
     if (n)
         bp_queue(out, n, "answer");
+#if FELUCCA_BT_AUDIO
+    if (n && (out[0] >> 1 == BTL_NOT_ACCEPTED || (out[0] >> 1 == BTL_ESCAPE && out[1] == BTL_X_NOT_ACCEPTED)))
+        ba_refused(op);
+#endif
     if (bp.setup_in && bp.setup_out && !bp.slots5) {   /* the link set up: 5-slot packets for the audio (Part C 4.1.10) */
         out[0] = (uint8_t)(BTL_MAX_SLOT_REQ << 1 | 0u);
         out[1] = 5;

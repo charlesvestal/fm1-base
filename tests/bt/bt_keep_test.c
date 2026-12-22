@@ -77,7 +77,7 @@ static void fill(void)                              /* tone, tone, silence, tone
 }
 static void fresh(void)                             /* the encoder and the kept state from scratch */
 {
-    bt_sbc_init(&ba_sbc, 44100, 46, 1);
+    bt_sbc_init(&ba_sbc, 44100, 46, 1, 0);
     ba_keep_n = 0;
     ba_keep_done.v = ba_keep_busy.v = 0;
     ba_keep_flag[0].v = ba_keep_flag[1].v = ba_keep_turn.v = 0;

@@ -52,7 +52,7 @@ int bv_caps_sbc(const uint8_t *p, uint32_t n, uint8_t sbc[4])
 
 int bv_sbc_choose(const uint8_t cap[4], uint8_t conf[4])
 {
-    uint32_t freq = cap[0] & 0x20u ? 0x20u : cap[0] & 0x10u ? 0x10u : 0;   /* 44.1 kHz, else 48 kHz */
+    uint32_t freq = cap[0] & 0x20u;            /* 44.1 kHz: all we send (every sink has to take it) */
     uint32_t mode = cap[0] & 0x01u ? 0x01u : cap[0] & 0x02u ? 0x02u : 0;   /* joint stereo, else stereo */
     uint32_t blk = cap[1] & 0x10u ? 0x10u : 0, sub = cap[1] & 0x04u ? 0x04u : 0;
     uint32_t alloc = cap[1] & 0x01u ? 0x01u : cap[1] & 0x02u ? 0x02u : 0;  /* loudness, else SNR */
