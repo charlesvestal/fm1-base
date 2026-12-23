@@ -68,10 +68,10 @@ struct bt_rate {
 };
 static void bt_rate_step(struct bt_rate *s)
 {
-    const int16_t *h = BR_TAPS[s->step];
+    const int16_t *h = BR_TAPS[s->step], *h1 = BR_TAPS[s->step + 1u];
     for (uint32_t t = 0; t < BR_N; t++) {
         s->c[t] = (float)h[t] * (1.0f / 32768.0f);
-        s->d[t] = (float)(h[BR_N + t] - h[t]) * (4.0f / (32768.0f * 51.0f));
+        s->d[t] = (float)(h1[t] - h[t]) * (4.0f / (32768.0f * 51.0f));
     }
 }
 static void bt_rate_init(struct bt_rate *s)

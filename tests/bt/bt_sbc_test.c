@@ -124,6 +124,28 @@ static void sil_test(void)
     }
 }
 
+/* the loudest input for the DCT's last output (sbc_dct.c, x1 - x3): full scale, each sample the sign that adds to it, both
+ * ways round: 1.035 times 2^31 (UBSan stopped here until 2026-12-23) */
+static void loud_test(void)
+{
+    static const char W[] = "..........-.+.-.+.-.+.-.+.-.+.-.+.-.-.-.+.-.+.-.+.-.+.+.-.+.-.+.+.-.+.+.-.+.-.-.+.-.+.+.-.";
+    static int16_t p[256];
+    static uint8_t o[256];
+    struct bt_sbc_ctx c;
+    uint32_t len = 0;
+    for (int s = -1; s <= 1; s += 2) {
+        bt_sbc_init(&c, 44100, 53, 0, 0);
+        memset(p, 0, sizeof p);
+        bt_sbc_encode(&c, p, o);
+        for (int i = 0; i < 90; i++) {
+            const int v = W[i] == '+' ? s : W[i] == '-' ? -s : 0;
+            p[2 * (38 + i)] = p[2 * (38 + i) + 1] = (int16_t)(v > 0 ? 32767 : v < 0 ? -32768 : 0);
+        }
+        len = bt_sbc_encode(&c, p, o);
+    }
+    check("the loudest input for the DCT's last output: a whole frame, nothing undefined", len == bt_sbc_frame_len(53, 0));
+}
+
 int main(void)
 {
     uint8_t hdr[4];
@@ -156,6 +178,7 @@ int main(void)
         check(what, ok);
     }
     sil_test();
+    loud_test();
     printf("bt_sbc: %d failed\n", fails);
     return fails != 0;
 }

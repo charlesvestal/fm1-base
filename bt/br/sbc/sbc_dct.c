@@ -149,7 +149,8 @@ void SBC_FastIDCT8(int32_t* pInVect, int32_t* pOutVect) {
                 res_odd[1]); /*res_odd[ 1 ] = ( x5 + x7 ) * cos(3*pi/16) ; */
   SBC_IDCT_MULT((SBC_COS_5PI_SUR_16), (x5 - x7),
                 res_odd[2]); /*res_odd[ 2 ] = ( x5 - x7 ) * cos(5*pi/16) ; */
-  SBC_IDCT_MULT((SBC_COS_7PI_SUR_16), (x1 - x3),
+  /* (unsigned: x1 - x3 reaches 1.035 times 2^31 on a full-scale signal made for it, undefined in C; the same value) */
+  SBC_IDCT_MULT((SBC_COS_7PI_SUR_16), (int32_t)((uint32_t)x1 - (uint32_t)x3),
                 res_odd[3]); /*res_odd[ 3 ] = ( x1 - x3 ) * cos(7*pi/16) ; */
 
   /* additions and subtractions as in (9) */
