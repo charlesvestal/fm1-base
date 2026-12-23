@@ -94,6 +94,7 @@ static int cse_free_sectors(void);
 static int cse_sectors(void);                   /* the flash windows' sectors in all */
 static int cse_samples_need(const uint32_t *m); /* the sectors numbers m (not lean) want: starts, slice starts */
 static int cse_ready(int j);                    /* number j ready to play (kept whole, or its packed copy in use) */
+static int cse_slices_due(void);                /* slice starts not in the flash yet are to be written: notes on them start late */
 static int cse_preparing(int j);                /* number j's packed copy or copies still to come: 1 + percent done, or 0 */
 static const char *cse_path(int j);
 static const cs_ent_t *cse_ent(int j);          /* number j's entry (its start in flash), or 0 */
