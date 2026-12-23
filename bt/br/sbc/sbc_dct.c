@@ -66,7 +66,8 @@ extern const int16_t gas16AnalDCTcoeff8[];
 extern const int16_t gas16AnalDCTcoeff4[];
 #endif
 
-void SBC_FastIDCT8(int32_t* pInVect, int32_t* pOutVect) {
+/* (changed from AOSP's, fm1-base) inlined into the filter */
+__attribute__((always_inline)) void SBC_FastIDCT8(int32_t* pInVect, int32_t* pOutVect) {
 #if (SBC_FAST_DCT == TRUE)
 #if (SBC_ARM_ASM_OPT == TRUE)
 #else

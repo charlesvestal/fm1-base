@@ -146,6 +146,46 @@ static void loud_test(void)
     check("the loudest input for the DCT's last output: a whole frame, nothing undefined", len == bt_sbc_frame_len(53, 0));
 }
 
+#define SBC_PINNED 0x066C36CC32E87B44ull   /* (pinned_stream: AOSP's encoder as vendored) */
+/* the stream pinned: hostile input (full-scale noise and squares, the filter's worst signs, silences, quiet
+ * near-mono) at bitpools 2, 19, 35, 46 and 53, joint and plain stereo, the bitpool switched mid-stream, hashed (FNV-1a
+ * over each frame's length and bytes). The hash is AOSP's encoder's, taken before its scale
+ * factors, joint decision and packing were rewritten: a change to the encoder's arithmetic shows here */
+static uint64_t pinned_stream(void)
+{
+    static const uint8_t BP[] = {2, 19, 35, 46, 53};
+    static struct bt_sbc_ctx c;
+    static int16_t pcm[256];
+    static uint8_t out[512];
+    uint64_t h = 1469598103934665603ull;
+    uint32_t rng = 12345u, js, b, f, n, len, i;
+    for (js = 0; js < 2u; js++)
+        for (b = 0; b < sizeof BP; b++) {
+            bt_sbc_init(&c, 44100, BP[b], (uint8_t)js, 0);
+            for (f = 0; f < 120u; f++) {
+                for (n = 0; n < 128u; n++) {
+                    uint32_t t = f * 128u + n, k = (f / 12u) % 6u;
+                    int16_t l, r;
+                    rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5;
+                    if (k == 0) l = (int16_t)rng, r = (int16_t)(rng >> 16);
+                    else if (k == 1) l = ((t * (2u * (BP[b] % 8u) + 1u)) / 16u) & 1u ? 32767 : -32768, r = (int16_t)(-1 - l);
+                    else if (k == 2) l = r = 0;
+                    else if (k == 3) l = r = (int16_t)(rng >> 20);
+                    else if (k == 4) l = rng & 1u ? 32767 : -32768, r = rng & 2u ? 32767 : -32768;
+                    else l = (int16_t)((int32_t)(rng & 0xFFFFu) - 32768), r = (int16_t)(l / 3);
+                    pcm[2u * n] = l, pcm[2u * n + 1u] = r;
+                }
+                if (f == 60u)
+                    c.p.s16BitPool = (int16_t)(BP[b] > 20u ? BP[b] - 18u : BP[b] + 18u);
+                len = bt_sbc_encode(&c, pcm, out);
+                h = (h ^ len) * 1099511628211ull;
+                for (i = 0; i < len; i++)
+                    h = (h ^ out[i]) * 1099511628211ull;
+            }
+        }
+    return h;
+}
+
 int main(void)
 {
     uint8_t hdr[4];
@@ -179,6 +219,12 @@ int main(void)
     }
     sil_test();
     loud_test();
+    {
+        uint64_t h = pinned_stream();
+        snprintf(what, sizeof what, "the pinned stream (hostile input, 5 bitpools, joint and stereo): %016llX (want %016llX)",
+                 (unsigned long long)h, (unsigned long long)SBC_PINNED);
+        check(what, h == SBC_PINNED);
+    }
     printf("bt_sbc: %d failed\n", fails);
     return fails != 0;
 }

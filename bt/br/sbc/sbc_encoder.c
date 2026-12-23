@@ -30,10 +30,13 @@
 
 int16_t EncMaxShiftCounter;
 
-#if (SBC_JOINT_STE_INCLUDED == TRUE)
-int32_t s32LRDiff[SBC_MAX_NUM_OF_BLOCKS] = {0};
-int32_t s32LRSum[SBC_MAX_NUM_OF_BLOCKS] = {0};
-#endif
+/* (changed from AOSP's, fm1-base) the scale factor of a subband whose largest magnitude is max: the least c in 0..15 with max <= 2^(15 + c)
+ * (15 if none), as AOSP's search found it */
+static inline __attribute__((always_inline)) uint32_t sbc_scf(int32_t max) {
+  const uint32_t m = max > 0 ? (uint32_t)max - 1u : 0u;
+  const uint32_t c = 17u - (uint32_t)__builtin_clz(m | 0x7FFFu);
+  return c > 15u ? 15u : c;
+}
 
 uint32_t SBC_Encode(SBC_ENC_PARAMS* pstrEncParams, int16_t* input, uint8_t* output) {
   int32_t s32Ch;                 /* counter for ch*/
@@ -48,7 +51,6 @@ uint32_t SBC_Encode(SBC_ENC_PARAMS* pstrEncParams, int16_t* input, uint8_t* outp
 #if (SBC_JOINT_STE_INCLUDED == TRUE)
   int32_t s32MaxValue2;
   uint32_t u32CountSum, u32CountDiff;
-  int32_t *pSum, *pDiff;
 #endif
   register int32_t s32NumOfSubBands = pstrEncParams->s16NumOfSubBands;
 
@@ -59,7 +61,9 @@ uint32_t SBC_Encode(SBC_ENC_PARAMS* pstrEncParams, int16_t* input, uint8_t* outp
     SbcAnalysisFilter8(pstrEncParams, input);
   }
 
-  /* compute the scale factor, and save the max */
+  /* (changed from AOSP's, fm1-base) the scale factors by a count of leading zeros, and the joint stereo decision
+   * without the sum and difference arrays (their values recomputed where a subband is joined): the same scale
+   * factors, the same decisions, the same subband samples */
   ps16ScfL = pstrEncParams->as16ScaleFactor;
   s32Ch = pstrEncParams->s16NumOfChannels * s32NumOfSubBands;
 
@@ -72,84 +76,48 @@ uint32_t SBC_Encode(SBC_ENC_PARAMS* pstrEncParams, int16_t* input, uint8_t* outp
       }
       SbBuffer += s32Ch;
     }
-
-    u32Count = (s32MaxValue > 0x800000) ? 9 : 0;
-
-    for (; u32Count < 15; u32Count++) {
-      if (s32MaxValue <= (int32_t)(0x8000 << u32Count)) {
-        break;
-      }
-    }
+    u32Count = sbc_scf(s32MaxValue);
     *ps16ScfL++ = (int16_t)u32Count;
-
     if (u32Count > maxBit) {
       maxBit = u32Count;
     }
   }
-/* In case of JS processing,check whether to use JS */
 #if (SBC_JOINT_STE_INCLUDED == TRUE)
   if (pstrEncParams->s16ChannelMode == SBC_JOINT_STEREO) {
-    /* Calculate sum and difference  scale factors for making JS decision   */
     ps16ScfL = pstrEncParams->as16ScaleFactor;
-    /* calculate the scale factor of Joint stereo max sum and diff */
     for (s32Sb = 0; s32Sb < s32NumOfSubBands - 1; s32Sb++) {
       SbBuffer = pstrEncParams->s32SbBuffer + s32Sb;
       s32MaxValue2 = 0;
       s32MaxValue = 0;
-      pSum = s32LRSum;
-      pDiff = s32LRDiff;
       for (s32Blk = 0; s32Blk < s32NumOfBlocks; s32Blk++) {
-        *pSum = (*SbBuffer + *(SbBuffer + s32NumOfSubBands)) >> 1;
-        if (abs32(*pSum) > s32MaxValue) {
-          s32MaxValue = abs32(*pSum);
+        int32_t s = (*SbBuffer + *(SbBuffer + s32NumOfSubBands)) >> 1;
+        int32_t d = (*SbBuffer - *(SbBuffer + s32NumOfSubBands)) >> 1;
+        if (abs32(s) > s32MaxValue) {
+          s32MaxValue = abs32(s);
         }
-        pSum++;
-        *pDiff = (*SbBuffer - *(SbBuffer + s32NumOfSubBands)) >> 1;
-        if (abs32(*pDiff) > s32MaxValue2) {
-          s32MaxValue2 = abs32(*pDiff);
+        if (abs32(d) > s32MaxValue2) {
+          s32MaxValue2 = abs32(d);
         }
-        pDiff++;
         SbBuffer += s32Ch;
       }
-      u32Count = (s32MaxValue > 0x800000) ? 9 : 0;
-      for (; u32Count < 15; u32Count++) {
-        if (s32MaxValue <= (int32_t)(0x8000 << u32Count)) {
-          break;
-        }
-      }
-      u32CountSum = u32Count;
-      u32Count = (s32MaxValue2 > 0x800000) ? 9 : 0;
-      for (; u32Count < 15; u32Count++) {
-        if (s32MaxValue2 <= (int32_t)(0x8000 << u32Count)) {
-          break;
-        }
-      }
-      u32CountDiff = u32Count;
+      u32CountSum = sbc_scf(s32MaxValue);
+      u32CountDiff = sbc_scf(s32MaxValue2);
       if ((*ps16ScfL + *(ps16ScfL + s32NumOfSubBands)) > (int16_t)(u32CountSum + u32CountDiff)) {
         if (u32CountSum > maxBit) {
           maxBit = u32CountSum;
         }
-
         if (u32CountDiff > maxBit) {
           maxBit = u32CountDiff;
         }
-
         *ps16ScfL = (int16_t)u32CountSum;
         *(ps16ScfL + s32NumOfSubBands) = (int16_t)u32CountDiff;
-
         SbBuffer = pstrEncParams->s32SbBuffer + s32Sb;
-        pSum = s32LRSum;
-        pDiff = s32LRDiff;
-
         for (s32Blk = 0; s32Blk < s32NumOfBlocks; s32Blk++) {
-          *SbBuffer = *pSum;
-          *(SbBuffer + s32NumOfSubBands) = *pDiff;
-
+          int32_t a = *SbBuffer, b = *(SbBuffer + s32NumOfSubBands);
+          *SbBuffer = (a + b) >> 1;
+          *(SbBuffer + s32NumOfSubBands) = (a - b) >> 1;
           SbBuffer += s32NumOfSubBands << 1;
-          pSum++;
-          pDiff++;
         }
-
         pstrEncParams->as16Join[s32Sb] = 1;
       } else {
         pstrEncParams->as16Join[s32Sb] = 0;
@@ -159,7 +127,6 @@ uint32_t SBC_Encode(SBC_ENC_PARAMS* pstrEncParams, int16_t* input, uint8_t* outp
     pstrEncParams->as16Join[s32Sb] = 0;
   }
 #endif
-
   pstrEncParams->s16MaxBitNeed = (int16_t)maxBit;
 
   /* bit allocation */
