@@ -316,6 +316,8 @@ void plat_bta_on(int on)
     if (on) {
         if (ble_state == BLE_OFF)
             ble_start();                          /* (the radio's start-up and calibration are BLE's: rf_share.h) */
+        if (ble_state == BLE_FAILED)
+            return;
         own_bta_attach();
         if (bta.mode == BTA_OFF)
             bta_start(BTA_MAN);

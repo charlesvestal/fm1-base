@@ -285,7 +285,11 @@ static void ble_start(void)
     fm1_guard_lock_top();
     irq_restore(f);
     fm1_rf_cal_on = 1;                            /* (our own measurement, not a stored 187) */
-    ble_hw_wl82_start(&OWN_TRIMS);                /* the radio's start-up, its calibration (crystal ramp from RAM) */
+    if (!ble_hw_wl82_start(&OWN_TRIMS)) {         /* (its program damaged: no Bluetooth or Wi-Fi until the next boot) */
+        shim_log("BT: the radio did not start");
+        ble_state = BLE_FAILED;
+        return;
+    }                                             /* the radio's start-up, its calibration (crystal ramp from RAM) */
     own_cal_log();
     radio_cal_log();
     {

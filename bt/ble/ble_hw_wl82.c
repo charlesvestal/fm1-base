@@ -1222,16 +1222,17 @@ static void ble_hw_wl82_attach(void)
 
 /* the first time BLUETOOTH is ON (at boot when ON was saved, else when the menu switches it ON; midi_ble.c), and only
  * with the stored trims (VM or Optimist's copy, ble_vm.c; HW §15.4): the radio, the baseband, the block. The two
- * interrupts stay masked: the caller lets them go. */
-static void ble_hw_wl82_start(const struct ble_rf_trims *t)
+ * interrupts stay masked: the caller lets them go. -> 1, or 0: the radio did not start (rf_share.h), no register written */
+static int ble_hw_wl82_start(const struct ble_rf_trims *t)
 {
     uint8_t *p = (uint8_t *)&bb.sw;
     uint32_t i;
     hwd.base = fm1_ticks();                                /* (blell's clock: 0 at the first BLUETOOTH ON) */
     hwd.us = 0;
     fm1_ble_step(FM1_BLE_STEP_RF_INIT);
-    (void)rfs_rf_up(t->x106, t->x107, t->x108, t->x187);   /* (Bluetooth audio started the radio first: up already,
-                                                         * not started again under its link; rf_share.h) */
+    if (rfs_rf_up(t->x106, t->x107, t->x108, t->x187) < 0) /* (0: Bluetooth audio started the radio first, not started
+                                                         * again under its link; rf_share.h) */
+        return 0;
     fm1_ble_step(FM1_BLE_STEP_BB_INIT);
     for (i = 0; i < sizeof bb.inst / 2u; i++)
         bb.inst[i] = 0;
@@ -1239,4 +1240,5 @@ static void ble_hw_wl82_start(const struct ble_rf_trims *t)
         p[i] = 0;
     rfs_le_ble((uint32_t)(uintptr_t)&bb, sizeof bb);   /* (BR/EDR's stand-in window, if any, replaced: no link in it) */
     drv.state = HW_OFF;
+    return 1;
 }

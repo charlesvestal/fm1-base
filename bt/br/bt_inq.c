@@ -200,6 +200,7 @@ static int bti_vm_rd(void *ctx, uint32_t off, uint8_t *dst, uint32_t n)   /* SPI
 
 static int bti_radio_up(void)                      /* the radio's start-up, once (the stored trims: VM only) */
 {
+    int up;
     struct ble_vm_info info;
     struct ble_rf_trims t;
     if (bti_st.rf_up)
@@ -222,10 +223,12 @@ static int bti_radio_up(void)                      /* the radio's start-up, once
     dual_radio_hold();                             /* (CPU1 not running while the radio's start-up program runs, as BLE's:
                                                     * system/dual.c; unheld, CPU1 did not come back, 2026-10-20) */
 #endif
-    (void)rfs_rf_up(t.x106, t.x107, t.x108, t.x187);
+    up = rfs_rf_up(t.x106, t.x107, t.x108, t.x187);
 #if FELUCCA_DUAL >= 2
     dual_radio_release();
 #endif
+    if (up < 0)
+        return 0;
     bti_st.rf_up = 1;
     return 1;
 }

@@ -26,6 +26,25 @@ static void fm1_ble_bb_init(uint32_t base, uint32_t size)
     hw.bb++;
     hw.base = base, hw.size = size;
 }
+#ifdef COEX_PACKED                              /* the start-up program packed (tools/build.py pack_ble_rf_tables): unpacked into cv_px */
+#define BLE_RF_PROG_PACKED 1
+#define BLE_RF_PROG_RAW_LEN 8u
+#define BLE_RF_PROG_CRC16 0u
+#define BOOT_UPKR_PROBS 8u
+static uint16_t cv_px[16];
+static const uint8_t ble_rf_prog_pk[4] = {1, 2, 3, 4};
+static uint8_t (*ble_rf_prog_ptr)[BLE_RF_PROG_RAW_LEN];
+static uint32_t synced, unpacked_unsynced;
+static int unpacks = 1;
+static void lcd_sync(void) { synced = 1; }
+static int boot_upkr(uint8_t *out, uint32_t size, const uint8_t *in, uint32_t n, uint8_t *probs, uint32_t crc)
+{
+    (void)out, (void)size, (void)in, (void)n, (void)probs, (void)crc;
+    unpacked_unsynced += !synced;
+    synced = 0;
+    return unpacks;
+}
+#endif
 #include "../../bt/ble/rf_share.h"
 #include "../../bt/ble/rf_share.h"              /* (twice, as the unity build may: the guard) */
 
@@ -94,6 +113,12 @@ int main(void)
     boot();
     check("rfs_le_br with BLE's window set: refused (0), rfs_rf_up a second time: 0",
           (rfs_le_ble(BLE_BASE, BLE_SIZE), rfs_le_br(BR_BASE, BR_SIZE) == 0) && rfs_rf_up(T, T, T, T) == 1 && rfs_rf_up(T, T, T, T) == 0);
+#ifdef COEX_PACKED
+    boot();
+    unpacks = 0;
+    check("the program damaged: -1, the radio not started and not called up", rfs_rf_up(T, T, T, T) == -1 && !hw.rf && !rfs_is_up());
+    check("the screen's transfer waited for before every unpacking", !unpacked_unsynced);
+#endif
     printf(fails ? "bt_coex test FAILED (%d)\n" : "bt_coex test passed\n", fails);
     return fails != 0;
 }

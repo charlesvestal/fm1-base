@@ -58,6 +58,7 @@ t ble_central_driver ble_central_driver_test.c -I$T/ble_fake
 t ble_central_driver_nodiag ble_central_driver_test.c -I$T/ble_fake -DBLE_DIAG=0
 t ble_midi ble_midi_test.c
 t bt_coex bt_coex_test.c
+t bt_coex_packed bt_coex_test.c -DCOEX_PACKED   # the start-up program unpacked first (boot_pack = "upkr")
 t bt_inq bt_inq_test.c
 t bt_crypto bt_crypto_test.c
 t bt_ssp bt_ssp_test.c
