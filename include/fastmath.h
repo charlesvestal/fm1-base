@@ -27,6 +27,15 @@
 
 typedef union { float f; uint32_t u; int32_t i; } fm_bits_t;
 
+/* FM_COPEX (a build flag, FM-1 only): exp, log, sine, tan and square root by the CPU's own instruction (bsp chip/fm1_copex.h).
+ * Not bit for bit what the host computes. */
+#if defined(FM_COPEX) && defined(__PI32V2__)
+#include "../bsp/chip/fm1_copex.h"
+#define FM_CX 1
+#else
+#define FM_CX 0
+#endif
+
 static inline float fm_fabsf(float x) { fm_bits_t b; b.f = x; b.u &= 0x7FFFFFFFu; return b.f; }
 static inline float fm_minf(float a, float b) { return a < b ? a : b; }
 static inline float fm_maxf(float a, float b) { return a > b ? a : b; }
@@ -61,6 +70,20 @@ static inline float fm_exp2_nf(int32_t n, float f)
 
 /* 2^x. Split x = n + f, f in [-0.5, 0.5]; fitted polynomial for 2^f. */
 static inline float fm_exp2f(float x)
+#if FM_CX
+{
+    fm_bits_t b;
+    int32_t n;
+    if (x < -126.0f)
+        return 0.0f;
+    if (x > 127.0f)
+        x = 127.0f;
+    n = (int32_t)x;
+    b.f = fm1_cx_exp((x - (float)n) * FM_LN2);
+    b.i += n * (1 << 23);
+    return b.f;
+}
+#else
 {
     float fl;
     if (x < -126.0f)
@@ -70,9 +93,26 @@ static inline float fm_exp2f(float x)
     fl = fm_floorf(x + 0.5f);
     return fm_exp2_nf((int32_t)fl, x - fl);
 }
+#endif
 
 /* e^x with Cody-Waite reduction: x = n ln2 + r, so |x| * eps never reaches the result */
 static inline float fm_expf(float x)
+#if FM_CX
+{
+    fm_bits_t b;
+    int32_t n;
+    float k;
+    if (x < -87.3f)
+        return 0.0f;
+    if (x > 88.7f)
+        x = 88.7f;
+    n = (int32_t)(x * FM_LOG2E);
+    k = (float)n;
+    b.f = fm1_cx_exp((x - k * 0.693145752f) - k * 1.42860677e-6f);
+    b.i += n * (1 << 23);
+    return b.f;
+}
+#else
 {
     float n;
     if (x < -87.3f)
@@ -83,9 +123,22 @@ static inline float fm_expf(float x)
     x = (x - n * 0.693145752f) - n * 1.42860677e-6f;      /* ln2 split: hi has 16 bits */
     return fm_exp2_nf((int32_t)n, x * FM_LOG2E);            /* |x log2e| <= 0.5 */
 }
+#endif
 
 /* log2(x), x > 0 (denormals and 0 return -126 / -127-ish, never NaN) */
 static inline float fm_log2f(float x)
+#if FM_CX
+{
+    fm_bits_t b;
+    int32_t e;
+    b.f = x;
+    if (b.i <= 0)
+        return -127.0f;
+    e = (b.i >> 23) - 127;
+    b.i = (b.i & 0x007FFFFF) | 0x3F800000;
+    return (float)e + fm1_cx_ln(b.f) * FM_LOG2E;
+}
+#else
 {
     fm_bits_t b;
     float m, t, t2, p;
@@ -110,6 +163,7 @@ static inline float fm_log2f(float x)
     p = p * t2 + 2.885390082e+00f;
     return (float)e + p * t;
 }
+#endif
 
 static inline float fm_logf(float x) { return fm_log2f(x) * FM_LN2; }
 
@@ -143,6 +197,11 @@ static inline float fm_tanhf(float x)
 
 /* sin on [-pi, pi]: odd polynomial, degree 13 */
 static inline float fm_sin_pi(float x)
+#if FM_CX
+{
+    return fm1_cx_sincos(x * (1.0f / FM_PI)).f.hi;
+}
+#else
 {
     float x2 = x * x, p;
     p = 1.345176048e-10f;                      /* degree 13, fitted */
@@ -154,6 +213,7 @@ static inline float fm_sin_pi(float x)
     p = p * x2 + 9.999999946e-01f;
     return p * x;
 }
+#endif
 
 static inline float fm_wrap_pi(float x)                /* to [-pi, pi), 2pi in three parts */
 {
@@ -164,27 +224,49 @@ static inline float fm_wrap_pi(float x)                /* to [-pi, pi), 2pi in t
 static inline float fm_sinf(float x) { return fm_sin_pi(fm_wrap_pi(x)); }
 static inline float fm_cosf(float x)
 {
+#if FM_CX
+    return fm1_cx_sincos(x * (1.0f / FM_PI)).f.lo;
+#else
     float r = fm_wrap_pi(x) + 0.5f * FM_PI;          /* reduce first: adding pi/2 to a big x loses bits */
     if (r >= FM_PI)
         r -= FM_TWO_PI;
     return fm_sin_pi(r);
+#endif
 }
 /* tan on (-pi/2, pi/2), the filter-coefficient range: cos(x) = sin(pi/2 - |x|), which keeps
  * its relative accuracy next to the pole where cos is small */
 static inline float fm_tanf(float x)
+#if FM_CX
+{
+    fm1_cx_t p = fm1_cx_sincos(x * (1.0f / FM_PI));
+    return p.f.hi / p.f.lo;
+}
+#else
 {
     float a = fm_fabsf(x), c = (1.57079637f - a) - 4.37113883e-8f;
     return fm_sin_pi(x) / fm_sin_pi(c);
 }
+#endif
 
 /* sine of a phase in turns (0..1 = one cycle): the cheap oscillator form */
 static inline float fm_sin_turns(float ph)
+#if FM_CX
+{
+    return fm1_cx_sincos(ph + ph).f.hi;
+}
+#else
 {
     float x = ph - fm_floorf(ph + 0.5f);          /* [-0.5, 0.5) */
     return fm_sin_pi(x * FM_TWO_PI);
 }
+#endif
 
 static inline float fm_sqrtf(float x)
+#if FM_CX
+{
+    return x <= 0.0f ? 0.0f : fm1_cx_sqrt(x);
+}
+#else
 {
     fm_bits_t b;
     float y;
@@ -198,6 +280,7 @@ static inline float fm_sqrtf(float x)
     y = y * (1.5f - 0.5f * x * y * y);
     return x * y;
 }
+#endif
 
 /* 1 / sqrt(x), x > 0: the seed and two Newton steps (rel 5e-6). For gains, not for values that are
  * shown or compared: fm_sqrtf keeps three. */
