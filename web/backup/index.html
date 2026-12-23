@@ -57,6 +57,12 @@ button:disabled { opacity: .35; cursor: default; }
 label.pick:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 label.pick input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.row[hidden] { display: none; }
+.row + .row, .file + .row { margin-top: .7rem; }
+.card p.file { margin-top: .7rem; }
+select { font: 400 1rem "Barlow", "Helvetica Neue", Arial, sans-serif; color: var(--ink); background: var(--ground);
+         border: 1px solid var(--rule); border-radius: 8px; padding: .4em .6em; max-width: 100%; }
+#partToBox label { margin-right: .4rem; }
 .status { border-left: 4px solid var(--teal); background: var(--card); border-radius: 0 10px 10px 0; padding: .7rem 1rem; margin: 0 0 1rem;
           min-height: 3.1rem; }
 .status.err { border-left-color: var(--accent); }
@@ -94,7 +100,8 @@ cable. This page works in Chrome or Edge, and there is nothing to install.</p>
 <section class="card" aria-labelledby="bh">
   <h2 id="bh">Back up</h2>
   <p>This saves everything to a <b>.{{EXT}}</b> file. That includes {{HOLDS}}. {{NAME}} can keep playing. If you have
-  changes that aren't saved yet, stop {{NAME}} first so they go in the file too.</p>
+  changes that aren't saved yet, stop {{NAME}} first so they go in the file too.<span id="saveOne"></span></p>
+  <div class="row" id="saveRow" hidden><label for="savePart">Save</label> <select id="savePart"></select></div>
   <div class="row"><button id="backup" class="primary" type="button">Back up</button></div>
 </section>
 
@@ -102,12 +109,16 @@ cable. This page works in Chrome or Edge, and there is nothing to install.</p>
   <h2 id="rh">Restore</h2>
   <p>This puts a backup back on {{NAME}}, and it <b>replaces everything</b> there. Stop {{NAME}} first. {{NAME}} checks the
   whole file before anything changes. Then its screen asks <b>RESTORE FROM USB?</b> Press <kbd>SEL</kbd> on the FM-1 to restore, or
-  <kbd>HOME</kbd> to keep what you have.</p>
+  <kbd>HOME</kbd> to keep what you have.<span id="restoreOne"></span></p>
   <div class="row">
     <label class="pick">Choose a backup&hellip;<input type="file" id="file" accept=".{{EXT}}" aria-describedby="fileInfo"></label>
     <button id="restore" class="primary" type="button" disabled>Restore</button>
   </div>
   <p class="file" id="fileInfo" hidden></p>
+  <div class="row" id="partRow" hidden>
+    <label for="partFrom">Restore</label> <select id="partFrom"></select>
+    <span id="partToBox"><label for="partTo">to</label> <select id="partTo"></select></span>
+  </div>
   <!-- asked in the page, not with confirm(): an iOS app showing pages (MIDIWeb) may not show confirm() and answers no -->
   <div class="ask" id="ask" role="group" aria-labelledby="askText" hidden>
     <p id="askText"></p>
@@ -289,6 +300,32 @@ const PB = (() => {
     for (const p of parts) { out.set(p, o); o += p.length; }
     return out;
   }
+  // one part of a backup (a project: per objects from first + from * per on) at part to's place, everything else left out
+  // (a restore leaves it as it is) -> a backup image of this version, whole (ids: every object's, in order: an older
+  // image's list is shorter, and a restore erases what a list ends before)
+  function only(image, { first, per, ids }, from, to) {
+    const { objs, flags } = parse(image), at = first + to * per;
+    const out = [...MAGIC, VERSION & 0xFF, VERSION >> 8, ids.length & 0xFF, ids.length >> 8, ...le32(flags)];
+    out.push(...le32(crc32(out)));
+    ids.forEach((obj, i) => {
+      const o = i >= at && i < at + per ? objs[first + from * per + i - at] : null;
+      out.push(obj & 0xFF, obj >> 8);
+      if (!o || o.left) out.push(LEFT & 0xFF, LEFT >> 8, 0, 0, 0, 0);
+      else out.push(o.data.length & 0xFF, o.data.length >> 8, ...le32(crc32(o.data)), ...o.data);
+    });
+    return Uint8Array.from([...out, ...le32(crc32(out))]);
+  }
+  // its parts in a file -> [{ k, objs, said }] (said: PARTS.describe's), those with something saved
+  function partsOf(objs, P) {
+    const out = [];
+    for (let k = 0; k < P.n; k++) {
+      const own = objs.slice(P.first + k * P.per, P.first + (k + 1) * P.per);
+      if (own.length < P.per || own.some((o) => o.left)) continue;
+      const said = P.describe(own);
+      if (said) out.push({ k, objs: own, said });
+    }
+    return out;
+  }
   function summary(objs) {
     const used = objs.filter((o) => o.data.length).length;
     const total = objs.reduce((a, o) => a + o.data.length, 0);
@@ -435,7 +472,7 @@ const PB = (() => {
   }
 
   return { HS_QUERY, HS_FULL, RS_REQ, BU_REQ, BU_END, OK_ADDR, ASK_ADDR, FAIL_ADDR, VERSION, VERSION_MIN, PLAYING, DECLINED, TIMEOUT, ID, IDS, NAME, MAGIC, DELAY, ERRORS,
-           ours, handshake, pack7, unpack7, crc32, frame, parseFrame, response, parseRequest, parseIdentity, parse, split, join, summary, find, others, backup,
+           ours, handshake, pack7, unpack7, crc32, frame, parseFrame, response, parseRequest, parseIdentity, parse, split, join, only, partsOf, summary, find, others, backup,
            restore };
 })();
 // --- backup protocol: end
@@ -475,6 +512,26 @@ const LEFT_SAID = { made: "Some of what you saved isn't in this backup, because 
                     opened: "Some parts were out of reach when it was made, so they aren't in it. Restoring leaves those as they are on the FM-1.", ...EXTRAS.left };
 
 const $ = (id) => document.getElementById(id);
+// one project by itself (EXTRAS.parts, a firmware whose backup has parts worth it): { one, tag (a one-project file's section), n, first, per, ids, rest,
+// describe(objs) -> what it is in a few words (null: empty), save(link, k, objs) -> { sections, note },
+// restored(link, k, objs, sections) -> what to say }
+const PARTS = EXTRAS.parts || null, partsFor = (id) => extrasFor(id).parts || PARTS;
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const option = (v, text) => { const o = document.createElement("option"); o.value = v; o.textContent = text; return o; };
+if (PARTS) {
+  $("savePart").replaceChildren(option("", "Everything"), ...Array.from({ length: PARTS.n }, (_, k) => option(k, `${cap(PARTS.one)} ${k + 1}`)));
+  $("saveRow").hidden = false;
+  $("saveOne").textContent = ` You can also save one ${PARTS.one} by itself.`;
+  $("restoreOne").textContent = ` To restore one ${PARTS.one}, choose a file and pick the ${PARTS.one} and where it goes. Everything else stays as it is.`;
+}
+const asked = () => (!$("partRow").hidden && $("partFrom").value !== "" ? { from: Number($("partFrom").value), to: Number($("partTo").value) } : null);
+$("partFrom").addEventListener("change", () => {
+  const a = asked();
+  $("partToBox").hidden = !a;
+  $("ask").hidden = true;
+  if (a) $("partTo").value = String(a.from);
+});
+$("partTo").addEventListener("change", () => { $("ask").hidden = true; });
 const bar = $("bar");
 let busy = false, picked = null;
 let lastSaid = 0;
@@ -498,6 +555,7 @@ function setBusy(on) {
   $("backup").disabled = on;
   $("restore").disabled = on || !picked;
   $("file").disabled = on;
+  for (const id of ["savePart", "partFrom", "partTo"]) $(id).disabled = on;
   if (on) $("ask").hidden = true;
 }
 window.addEventListener("beforeunload", (e) => { if (busy) { e.preventDefault(); e.returnValue = ""; } });
@@ -560,9 +618,16 @@ $("backup").addEventListener("click", async () => {
     dev = await connect();
     say(`Receiving the backup from ${esc(FW.name)}&hellip;`);
     progress(0);
-    const { image, flags } = await PB.backup(dev.link, (n) => { sayProgress(`Receiving the backup: ${n.toLocaleString("en")} bytes`); bar.removeAttribute("value"); });
-    const sections = [];
-    for (const ex of extrasFor(dev.id)) {
+    const one = PARTS && $("savePart").value !== "" ? Number($("savePart").value) : null;
+    let { image, flags } = await PB.backup(dev.link, (n) => { sayProgress(`Receiving the backup: ${n.toLocaleString("en")} bytes`); bar.removeAttribute("value"); });
+    let sections = [], note = "", said = "";
+    if (one != null) {
+      const part = PB.partsOf(PB.parse(image).objs, PARTS).find((x) => x.k === one);
+      if (!part) throw new Error(`${cap(PARTS.one)} ${one + 1} is empty${PB.parse(image).left ? " or out of reach" : ""}, so there is nothing to save.`);
+      ({ sections, note } = await partsFor(dev.id).save(dev.link, one, part.objs));
+      image = PB.only(image, PARTS, one, one);
+      said = part.said;
+    } else for (const ex of extrasFor(dev.id)) {
       if (!ex.backup) continue;                 // (a section the firmware only restores)
       if (ex.what) say(`Receiving ${esc(ex.what)} from ${esc(FW.name)}&hellip;`);   // (none: a mark, not said)
       lastPct = -100;
@@ -572,7 +637,7 @@ $("backup").addEventListener("click", async () => {
     }
     const file = PB.join(image, sections);
     const d = new Date(), pad = (v) => String(v).padStart(2, "0");
-    const name = `${FW.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.${FW.ext}`;
+    const name = `${FW.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${one != null ? `${PARTS.one}-${one + 1}` : "backup"}-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.${FW.ext}`;
     const url = URL.createObjectURL(new Blob([file], { type: "application/octet-stream" }));
     const a = document.createElement("a");
     a.href = url; a.download = name;
@@ -580,7 +645,9 @@ $("backup").addEventListener("click", async () => {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     progress(null);
     const { objs, left } = PB.parse(image);
-    say(`Done. <b>${esc(name)}</b> is in your downloads. It holds ${esc(PB.summary(objs))}` +
+    if (one != null) say(`Done. <b>${esc(name)}</b> is in your downloads. It holds ${esc(PARTS.one)} ${one + 1} (${esc(said)}).${note ? " " + esc(note) : ""}` +
+        (flags & 1 ? `<br>${esc(FW.name)} was playing, so changes it hadn't saved yet aren't in it. To include them, stop ${esc(FW.name)} and back up again.` : ""));
+    else say(`Done. <b>${esc(name)}</b> is in your downloads. It holds ${esc(PB.summary(objs))}` +
         sections.filter((s) => s.ex.what).map((s) => `, and ${esc(s.ex.check(s.data))}`).join("") + "." +
         (left ? `<br><b>Not everything is in it.</b> ${esc(LEFT_SAID.made)}` : "") +
         (flags & 1 ? `<br>${esc(FW.name)} was playing, so changes it hadn't saved yet aren't in it. To include them, stop ${esc(FW.name)} and back up again.` : ""));
@@ -600,7 +667,7 @@ if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "Mac
 
 $("file").addEventListener("change", async (e) => {
   picked = null;
-  $("ask").hidden = true;
+  $("ask").hidden = $("partRow").hidden = true;
   const f = e.target.files && e.target.files[0];
   const info = $("fileInfo");
   info.hidden = true;
@@ -614,7 +681,17 @@ $("file").addEventListener("change", async (e) => {
       const notes = checked.filter(({ c }) => typeof c !== "string").map(({ c }) => c.note);
       const missing = EXTRAS.filter((ex) => ex.what && !known.some((s) => s.ex === ex));   // (a mark: not missed)
       picked = { image, left, all: sections, name: f.name };   // (its sections checked again for the FM-1 found)
-      info.innerHTML = `<b>${esc(f.name)}</b>: ${esc(PB.summary(objs))}${esc(said)}${flags & 1 ? `, taken while ${esc(FW.name)} was playing` : ""}.` +
+      const parts = PARTS ? PB.partsOf(objs, PARTS) : [], single = PARTS && sections.some((s) => s.tag === PARTS.tag);
+      picked.parts = parts;
+      if (parts.length) {
+        $("partFrom").replaceChildren(...(single ? [] : [option("", "Everything in it")]), ...parts.map((p) => option(p.k, `${cap(PARTS.one)} ${p.k + 1} (${p.said})`)));
+        $("partTo").replaceChildren(...Array.from({ length: PARTS.n }, (_, k) => option(k, `${PARTS.one} ${k + 1}`)));
+        $("partTo").value = String(parts[0].k);
+        $("partToBox").hidden = !single;
+        $("partRow").hidden = false;
+      }
+      if (single && parts.length) info.innerHTML = `<b>${esc(f.name)}</b>: ${esc(PARTS.one)} ${parts[0].k + 1} (${esc(parts[0].said)}).`;
+      else info.innerHTML = `<b>${esc(f.name)}</b>: ${esc(PB.summary(objs))}${esc(said)}${flags & 1 ? `, taken while ${esc(FW.name)} was playing` : ""}.` +
         (left ? ` ${esc(LEFT_SAID.opened)}` : "") +
         (missing.length ? ` It doesn't hold ${esc(missing.map((ex) => ex.what).join(" or "))}, so ${missing.length > 1 ? "those stay" : "they stay"} as they are.` : "") +
         notes.map((n) => ` ${esc(n)}`).join("");
@@ -631,7 +708,10 @@ $("file").addEventListener("change", async (e) => {
 
 $("restore").addEventListener("click", () => {
   if (busy || !picked) return;
-  $("askText").innerHTML = `Replace ${picked.left ? "what's in this backup" : "everything"} on ${esc(FW.name)} with <b>${esc(picked.name)}</b>? ${esc(FW.name)} asks too, on its screen.`;
+  const a = asked();
+  $("askYes").textContent = a ? `Replace ${PARTS.one} ${a.to + 1}` : "Replace everything";
+  if (a) $("askText").innerHTML = `Replace ${esc(PARTS.one)} ${a.to + 1} on ${esc(FW.name)} with ${esc(PARTS.one)} ${a.from + 1} from <b>${esc(picked.name)}</b>? ${esc(PARTS.rest)} ${esc(FW.name)} asks too, on its screen.`;
+  else $("askText").innerHTML = `Replace ${picked.left ? "what's in this backup" : "everything"} on ${esc(FW.name)} with <b>${esc(picked.name)}</b>? ${esc(FW.name)} asks too, on its screen.`;
   $("ask").hidden = false;
   $("askYes").focus();
 });
@@ -646,7 +726,7 @@ $("askYes").addEventListener("click", async () => {
     say(`Sending the backup to ${esc(FW.name)}&hellip;`);
     lastPct = -100;
     progress(0);
-    const code = await PB.restore(dev.link, picked.image, (what, pct) => {
+    const a = asked(), code = await PB.restore(dev.link, a ? PB.only(picked.image, PARTS, a.from, a.to) : picked.image, (what, pct) => {
       if (what === "progress") { sayProgress(`Sending the backup: ${Math.floor(pct)} percent`, Math.floor(pct)); progress(pct); }
       if (what === "ask") {
         progress(100);
@@ -656,14 +736,17 @@ $("askYes").addEventListener("click", async () => {
     progress(null);
     // the file's sections as this FM-1 takes them (EXTRAS.pick: its build's), checked again for it
     const exs = extrasFor(dev.id), secs = [], said = [];
-    for (const s of picked.all) {
+    for (const s of a ? [] : picked.all) {
       const ex = exs.find((e) => e.tag === s.tag);
       if (!ex) continue;
       const c = ex.check(s.data);
       if (typeof c === "string") secs.push({ ...s, ex }); else said.push(c.note);
     }
     const notes = said.map((n) => ` ${esc(n)}`).join("");
-    if (code === 0 && secs.length) {
+    if (code === 0 && a) {
+      const note = await partsFor(dev.id).restored(dev.link, a.to, picked.parts.find((p) => p.k === a.from).objs, picked.all);
+      say(`Done. ${esc(cap(PARTS.one))} ${a.to + 1} is now ${esc(PARTS.one)} ${a.from + 1} from ${esc(picked.name)}.${note ? " " + esc(note) : ""}`);
+    } else if (code === 0 && secs.length) {
       for (const s of secs) {
         say(`Restored. Now sending ${esc(s.ex.what)}&hellip;`);
         lastPct = -100;
@@ -680,7 +763,7 @@ $("askYes").addEventListener("click", async () => {
     else if (code === PB.PLAYING) say(`<b>STOP FIRST.</b> ${esc(FW.name)} is playing. Press <kbd>PLAY</kbd> on the FM-1 to stop it, then press Restore again. Nothing changed.`, "err");
     else if (code === PB.TIMEOUT) say("Not restored. Nobody answered on the FM-1 within a minute. Nothing changed. Press Restore again, then press <kbd>SEL</kbd> on the FM-1.", "err");
     else if (code === PB.DECLINED) say("Not restored. <kbd>HOME</kbd> was pressed on the FM-1. Nothing changed.", "err");
-    else if (code === 4 && picked.left) say(`Not restored. This ${esc(FW.name)} can't take a backup that leaves parts out. Update it on the Install page, then restore again. Nothing changed.`, "err");
+    else if (code === 4 && (picked.left || a)) say(`Not restored. This ${esc(FW.name)} can't take a backup that leaves parts out. Update it on the Install page, then restore again. Nothing changed.`, "err");
     else say(`Not restored. There was a problem with ${esc(PB.ERRORS[code] || "code " + code)}.` + (code === 12 ? "" : " Nothing changed. Try again."), "err");
   } catch (e) {
     progress(null);

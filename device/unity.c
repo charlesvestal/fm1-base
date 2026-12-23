@@ -694,8 +694,9 @@ static int rs_ask(void)                             /* SEL yes, HOME no, playing
 {
     uint32_t t0 = fm1_ms, was = plat_buttons() & ~mirror_in_buttons() & ~remote.btn;
     rs_screen("RESTORE FROM USB?", "SEL yes   HOME no");
-    sys_box(0, 156, 240, SYS_S, APP_BACKUP_WHAT, C_GRAY, 1);
-    ann_say("Restore from USB? It " APP_BACKUP_WHAT ". SEL: yes. HOME: no.", 0, ANN_NOW | ANN_KEEP);
+    sys_box(0, 156, 240, SYS_S, rs_part ? "keeps what is not in it" : APP_BACKUP_WHAT, C_GRAY, 1);
+    ann_say(rs_part ? "Restore from USB? It keeps what is not in the file. SEL: yes. HOME: no."
+                    : "Restore from USB? It " APP_BACKUP_WHAT ". SEL: yes. HOME: no.", 0, ANN_NOW | ANN_KEEP);
     while (fm1_ms - t0 < 60000u) {
         uint32_t b = plat_buttons() & ~mirror_in_buttons() & ~remote.btn, down = b & ~was;
         fm1_wdt_feed();
