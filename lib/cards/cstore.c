@@ -826,6 +826,9 @@ void csc_prof(uint32_t *o) { memcpy(o, &cprof, sizeof cprof); }
 /* a slice start of n frames as kept: packed (cs_pk_bytes, card.c cs_pk_sector: a DD4 file's blocks from the slice's
  * own, any other's encoded), 3.5 times the frames of 16-bit stereo in the same room (2026-12-06: 20 ms each of 32
  * slices did not cover the card's slow reads, up to 50 ms on the user's card) */
+#ifdef PLAT_HOST
+static uint32_t csc_writes __attribute__((unused));   /* (the simulator's tests: how often starts are written) */
+#endif
 static uint32_t csc_bytes(const cs_src_t *s, uint32_t n) { return cs_pk_bytes(s->ch, n); }
 static int csc_write(int j, const csc_want_t *w, int n, unsigned how)
 {
@@ -838,6 +841,9 @@ static int csc_write(int j, const csc_want_t *w, int n, unsigned how)
         csc_drop(j);
         return 0;
     }
+#ifdef PLAT_HOST
+    csc_writes++;
+#endif
     memset(hp, 0xFF, sizeof *hp);
     memset(hp->c, 0, sizeof hp->c);
     for (int i = 0; i < n; i++) {
@@ -1419,6 +1425,48 @@ static int csc_fits(int j, uint32_t need)
     live_set(k, c->nsec, 1);
     return at >= 0;
 }
+/* the longest slice starts, ms, that every slot's have room for at once (the free sectors and those the slice starts hold
+ * now, a slot's in one window); CSE_SLICE_MIN_MS if even those don't fit. Each slot took the longest that fitted when its
+ * turn came: two breaks at 80 ms left a third and a fourth with half of theirs, the rest dry at every hit (2026-12-23) */
+static const uint8_t CSC_MS[] = {CSE_SLICE_MS, 70, 60, 50, CSE_SLICE_MIN_MS};
+static uint32_t csc_fair(csc_want_t *w)
+{
+    enum { NS = CS_NSLOT - CS_NLEAN, NW = 4 };   /* (a fourth window's sectors on: left out, as if taken) */
+    uint8_t room[NW] = {0}, sz[NS];
+    for (int k = 0; k < (int)cse_nsec; k++)
+        if (!live_get(k) && sec_win(k) < NW)
+            room[sec_win(k)]++;
+    for (int j = 0; j < NS; j++)
+        if (cse_slot[j] && csc_slot[j]) {
+            const int q = sec_win(ent_sec((const cs_ent_t *)(const void *)csc_slot[j]));
+            if (q < NW)
+                room[q] = (uint8_t)(room[q] + csc_slot[j]->nsec);
+        }
+    for (unsigned i = 0; i < sizeof CSC_MS; i++) {
+        uint8_t left[NW];
+        memcpy(left, room, sizeof left);
+        for (int j = 0; j < NS; j++) {
+            const int n = cse_slot[j] && BIT(cse_here, j) ? csc_wants(j, w, CSC_MS[i]) : 0;
+            const uint32_t need = n ? csc_need(j, w, n) : 0u;
+            sz[j] = (uint8_t)(need < 255u ? need : 255u);
+        }
+        for (;;) {                               /* (the biggest first, each in the first window with room) */
+            int b = 0, q = 0;
+            for (int j = 1; j < NS; j++)
+                if (sz[j] > sz[b])
+                    b = j;
+            if (!sz[b])
+                return CSC_MS[i];
+            while (q < NW && left[q] < sz[b])
+                q++;
+            if (q == NW)
+                break;
+            left[q] = (uint8_t)(left[q] - sz[b]);
+            sz[b] = 0;
+        }
+    }
+    return CSE_SLICE_MIN_MS;
+}
 /* the flash short of room for slice starts: every number's copies at lower rates given up (and not made again), as a
  * note pitched far up can stream from the file but a slice with no start runs dry at every hit (2026-12-07: a full
  * flash kept 12 of a long file's 31 slice starts; two files' copies held the room for the rest). 1: some were */
@@ -1571,6 +1619,17 @@ void cse_tick(void)
     if (CS_BG && cs_busy())
         return;                                  /* (while samples play: the starts the notes hit only, above; the
                                                   * whole sets at the stop) */
+    int lack = 0, brief = 0;                     /* a slot without all its slice starts; one with shorter ones */
+    for (int j = 0; j < CS_NSLOT - CS_NLEAN; j++) {
+        const cs_chunks_t *c = csc_slot[j];
+        if (!cse_slot[j] || !BIT(cse_here, j))
+            continue;
+        if (c ? (c->rsv & CSC_PART) != 0 : csc_wants(j, w, CSE_SLICE_MIN_MS) > 0)
+            lack = 1;
+        else if (c && c->rsv < CSE_SLICE_MS)
+            brief = 1;
+    }
+    const uint32_t fair = lack || brief ? csc_fair(w) : CSE_SLICE_MS;
     for (int p = 0; p < 2 * (CS_NSLOT - CS_NLEAN); p++) {   /* (a lean number has no slice starts) */
         /* the slots with none, or not the ones wanted, first; those kept short made longer after them (one's rewrites,
          * 2 s each, came before the next one's first starts, 2026-12-22) */
@@ -1583,13 +1642,15 @@ void cse_tick(void)
             n = 0;
         else if (ms) {                           /* (the length it was written at) */
             n = csc_wants(j, w, ms);
-            if (csc_same(j, w, n)) {
-                if (!grow)
+            if (csc_same(j, w, n) && !grow) {
+                if (!lack || ms <= fair)
                     continue;
+                n = csc_wants(j, w, fair);       /* (longer than there is room for in all, another without: shorter) */
+            } else if (csc_same(j, w, n)) {
                 /* written short or partly when the flash was full: made longer (or whole) once there is room again.
                  * Tried again only after the free room changes, so a rewrite that gets no further isn't repeated */
                 const uint32_t free_now = (uint32_t)cse_free_sectors();
-                if (!(ms < CSE_SLICE_MS || (csc_slot[j]->rsv & CSC_PART)) || csc_tried[j] == free_now + 1u)
+                if (!(ms < fair || (csc_slot[j]->rsv & CSC_PART)) || csc_tried[j] == free_now + 1u)
                     continue;
                 /* not while samples play or may: the rewrite drops these first, and every hit then came from the
                  * card for the seconds the new ones took (2026-12-07) */
@@ -1623,19 +1684,20 @@ void cse_tick(void)
             sig_was = sig;
             since = now;
         } else if (now - since >= 1000u) {
-            /* the longest starts that find room; at the shortest, as many as do. A window is 27 sectors at most: a
+            /* the longest starts that find room, no longer than every slot's fit at (csc_fair); at the shortest, as many as do. A window is 27 sectors at most: a
              * long stereo file's 16 slices at 40 ms are 113 KB, past it (none were kept: every slice from the card,
              * 2026-12-06). 10 ms still covers a read's first block at a new place (1.5 to 5 ms) */
             /* Never shorter than CSE_SLICE_MIN_MS: the main loop sees a new start only at its next pass (25-35 ms on the
              * FM-1 under a heavy render) and the card's first block comes after that, so a shorter start runs dry at
              * every hit (16 ms starts: 3-12 ms of silence each, 2026-12-07). Fewer starts kept whole rather than all of
              * them too short to help */
-            static const uint8_t MS[] = {CSE_SLICE_MS, 70, 60, 50, CSE_SLICE_MIN_MS};
             csc_job_hot = 0;
             csc_keep = (csc_hot >> j) & 1u;      /* (a hot entry kept live while the whole set is written) */
-            for (unsigned k = 0; k < sizeof MS; k++) {
-                n = csc_wants(j, w, MS[k]);
-                if ((csc_rc = csc_write(j, w, n, MS[k])) != CSE_E_FULL)
+            for (unsigned k = 0; k < sizeof CSC_MS; k++) {
+                if (CSC_MS[k] > fair)
+                    continue;
+                n = csc_wants(j, w, CSC_MS[k]);
+                if ((csc_rc = csc_write(j, w, n, CSC_MS[k])) != CSE_E_FULL)
                     break;
             }
             if (csc_rc == CSE_E_FULL && !csc_keep && csm_give_up_all()) {   /* (the copies' room, then once more) */
