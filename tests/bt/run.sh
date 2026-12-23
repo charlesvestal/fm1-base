@@ -34,6 +34,7 @@ t() {   # t NAME SOURCE [FLAGS...]: build SOURCE with FLAGS as NAME and run it
     fi
 }
 TLIBS=-lm t bt_rate bt_rate_test.c   # Bluetooth audio from the I2S clock to 44,100 (bt/br/bt_rate.c)
+t bt_rate_hw bt_rate_hw_test.c       # the same by the chip's converter (bt/br/bt_rate_hw.c, fm1.toml bt_audio_src)
 t ble_prim ble_prim_test.c
 t ble_time ble_time_test.c
 t ble_stack ble_stack_test.c

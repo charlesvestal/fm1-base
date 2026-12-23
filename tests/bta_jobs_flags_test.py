@@ -39,6 +39,16 @@ def buffer(v):
         return "stopped"
 
 
+def src(v):
+    build.CONF = {"bt_audio": True, **({} if v is None else {"bt_audio_src": v})}
+    try:
+        return build.bta_src_flags()
+    except SystemExit:
+        return "stopped"
+
+
+ok(src(None) == [] and src(False) == [], "no bt_audio_src, or false: no flag")
+ok(src(True) == ["-DFM1B_BTA_SRC=1"] and src(1) == "stopped", "bt_audio_src = true: the flag; not a boolean: the build stops")
 ok(buffer(None) == [] and buffer(0) == [], "no bt_audio_buffer, or 0: no flag")
 ok(buffer(12) == ["-DFM1B_BTA_BUFFER=12"], "bt_audio_buffer = 12: the flag")
 ok(buffer(25) == buffer(-1) == buffer("12") == buffer(True) == "stopped", "bt_audio_buffer out of range or not a number: the build stops")
