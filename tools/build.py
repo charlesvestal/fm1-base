@@ -199,6 +199,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   sd_read_ahead = 16         with sd: an app's read stream (plat_sd_read_open) read ahead in SPI1's interrupt, up to this many
                              blocks (FM1B_SD_AHEAD: device/sd_ahead.h; ~544 B of the pool each), so the card streams on
                              while the render holds the main loop up. 0 (the default): read as plat_sd_read_next asks
+  sd_wake = true             without sd: an SD card on the panel's wires (the m-card) put in SPI mode at the start
+                             (FM1B_SD_WAKE: device/sd_wake.c), so the panel's traffic doesn't leave it unreadable for a
+                             firmware installed after this one. With no card, a few ms
   sd_clock_fine = true       with sd: the start's clock search (and the steps down after errors) through every clock SPI1
                              has between 20 and 5 MHz (20 15 12 10 8.57 7.5 6.67 6 5; FM1B_SD_FINE), not 20 15 10 5: a
                              board whose ceiling falls between them runs nearer it; the start tries more steps on it
@@ -2162,6 +2165,8 @@ def opt_flags():
         flags.append("-DFM1B_SD_CHECK=2")
     elif CONF.get("sd") and os.environ.get("FM1B_SD_CHECK") == "1":   # (a test build: every block a read stream gives
         flags.append("-DFM1B_SD_CHECK=1")                            # that starts SDCK + its number checked)
+    if CONF.get("sd_wake") and not CONF.get("sd"):   # (sd = true does it itself)
+        flags.append("-DFM1B_SD_WAKE=1")
     if CONF.get("sd") and CONF.get("sd_clock_fine"):
         flags.append("-DFM1B_SD_FINE=1")
     if CONF.get("sd") and CONF.get("sd_sck_hd"):

@@ -45,6 +45,8 @@
  *   FM1B_USB_NET 0          a USB network adapter (fm1.toml usb_net = true: felucca-bsp's FELUCCA_NCM; needs
  *                           wifi_stack = "own"): Link over the cable, and in MODE JANK the computer on the group's air
  *                           (wifi_own.c un_*, wifi/wifi_usbnet.h; plat_usb_net_*)
+ *   FM1B_SD_WAKE 0          without FM1B_SD: a card on the panel's wires put in SPI mode at the start (fm1.toml sd_wake
+ *                           = true: sd_wake.c)
  *   FM1B_SD 0               a microSD card on the LCD's SPI1 and its FAT files (fm1.toml sd = true: sd.c, lib/sd_fs.c,
  *                           lib/fatfs; felucca-bsp's fm1_sd_hw.h)
  *   FM1B_CARDS 0            card samples from the SD card (fm1.toml card_samples = true: lib/cards, docs/CARD-SAMPLES.md;
@@ -113,7 +115,7 @@
 #include "fm1_adc.h"
 #include "fm1_jack.h"               /* the headphone jack's switch (PB5): plat_headphones */
 #include "fm1_lcd_hw.h"
-#if FM1B_SD
+#if FM1B_SD || FM1B_SD_WAKE
 #include "fm1_sd_hw.h"            /* the SD card on the LCD's SPI1 (felucca-bsp: the board's pins; sd.c) */
 #endif
 #if FM1B_WIFI || FM1B_BLE || defined(FELUCCA_USB_SERIAL_FN)
@@ -301,6 +303,9 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #define FM1B_USB_NET 0
 #endif
 #define FELUCCA_NCM FM1B_USB_NET  /* the network adapter: usb.c's CDC-NCM function (wifi_own.c moves its frames) */
+#ifndef FM1B_SD_WAKE
+#define FM1B_SD_WAKE 0
+#endif
 #ifndef FM1B_SD
 #define FM1B_SD 0
 #endif
@@ -585,6 +590,9 @@ static void mirror_mid(uint32_t buttons, uint32_t keys) { (void)buttons, (void)k
 #endif
 #if FM1B_MSC
 #include "msc.c"                  /* disk mode: the FM-1 as a USB drive (plat_disk_*) */
+#endif
+#if FM1B_SD_WAKE
+#include "sd_wake.c"              /* (no card support: an m-card in the FM-1 kept readable for the next firmware) */
 #endif
 #if FM1B_SD
 #if FM1B_USB_DRIVE                /* the m-card's calls under their own names: drive.c's plat_sd_* pick a drive */
