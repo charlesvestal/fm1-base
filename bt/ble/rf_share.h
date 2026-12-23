@@ -20,6 +20,15 @@ static int rfs_rf_up(const uint8_t *x106, const uint8_t *x107, const uint8_t *x1
 {
     if (rfs & RFS_RF)
         return 0;
+#ifdef BLE_RF_PROG_PACKED
+    _Static_assert(sizeof cv_px >= BLE_RF_PROG_RAW_LEN + BOOT_UPKR_PROBS,
+                   "gfx canvas cv_px must hold unpacked ble_rf_prog + UPKR probs");
+    ble_rf_prog_ptr = (uint8_t (*)[BLE_RF_PROG_RAW_LEN])(void *)cv_px;
+    if (!boot_upkr((uint8_t *)cv_px, BLE_RF_PROG_RAW_LEN,
+                   ble_rf_prog_pk, sizeof ble_rf_prog_pk,
+                   (uint8_t *)cv_px + BLE_RF_PROG_RAW_LEN, BLE_RF_PROG_CRC16))
+        return 0;
+#endif
     fm1_ble_rf_init(x106, x107, x108, x187);
     rfs |= RFS_RF;
     return 1;
