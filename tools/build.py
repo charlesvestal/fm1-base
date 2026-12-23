@@ -243,7 +243,7 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   cpu2_stack = 4096          its jobs' stack, bytes (FM1_CPU1_USTACK_BYTES: default 2816, the lowest 256 a guard the
                              core's stack limit traps in), a multiple of 8, 1024..16384: an app whose jobs go deeper
                              (plat_cpu2_stack reads how deep they went)
-  cache_ram_ways = 2         2, 4 or 7 of the data cache's 8 ways of 4 KiB used as RAM at 0x01F28000 (FM1B_CACHE_RAM:
+  cache_ram_ways = 2         2, 4, 6 or 7 of the data cache's 8 ways of 4 KiB used as RAM at 0x01F28000 (FM1B_CACHE_RAM:
                              felucca-bsp's chip/fm1_cache_ram.h, plat_cache_ram in plat.h): set and tested at the start,
                              before anything uses them; a failed test puts the cache back and gives 0 bytes. The ways
                              kept are the flash's data cache: fewer of them make big flash reads slower (7 as RAM: 57x
@@ -1369,12 +1369,12 @@ def usb_serial_note(conf):
 
 
 def cache_ram_ways():
-    """fm1.toml cache_ram_ways: the data cache's ways used as RAM, 0 (none: off), 2, 4 or 7 (FM1B_CACHE_RAM=N in the
+    """fm1.toml cache_ram_ways: the data cache's ways used as RAM, 0 (none: off), 2, 4, 6 or 7 (FM1B_CACHE_RAM=N in the
     environment over it)"""
     v = os.environ.get("FM1B_CACHE_RAM")
     n = int(v) if v is not None and v.isdigit() else CONF.get("cache_ram_ways", 0)
-    if not isinstance(n, int) or isinstance(n, bool) or n not in (0, 2, 4, 7):
-        raise SystemExit(f"fm1.toml cache_ram_ways {n!r}: 0, 2, 4 or 7 (of the data cache's 8 ways)")
+    if not isinstance(n, int) or isinstance(n, bool) or n not in (0, 2, 4, 6, 7):
+        raise SystemExit(f"fm1.toml cache_ram_ways {n!r}: 0, 2, 4, 6 or 7 (of the data cache's 8 ways)")
     return n
 
 

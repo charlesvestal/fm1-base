@@ -41,27 +41,48 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
     st->src = src;
 }
 
+/* the tile that holds the sector whose first frame is a (nt tiles written), or nt: from the one last found on, round
+ * once, as sectors read one after another lie in tiles one after another (tulle's grains ask this hundreds of times a
+ * block; no divide a tile) */
+static inline uint32_t cs_scat_tile(cs_stream_t *st, const cs_tiles_t *t, uint32_t nt, uint32_t a)
+{
+    const uint32_t r0 = st->scat_r < nt ? st->scat_r : 0u;
+    uint32_t r;
+    for (r = r0; r < nt; r++)
+        if (t->L0[r] == a && t->n[r]) {
+            st->scat_r = (uint8_t)r;
+            return r;
+        }
+    for (r = 0; r < r0; r++)
+        if (t->L0[r] == a && t->n[r]) {
+            st->scat_r = (uint8_t)r;
+            return r;
+        }
+    return nt;
+}
+/* the tiles of st's ring and how many are written: tiles q % ns are every tile once the ring has gone round, else
+ * 0 .. wq - 1 */
+static inline const cs_tiles_t *cs_scat_tiles(const cs_stream_t *st, uint32_t *nt)
+{
+    void *const ring = st->ring;                 /* (each read once: the pump, in the main loop, is cut into by the
+                                                  * render, which may take the ring away, 2026-12-08 a crash) */
+    const uint32_t ns = st->cap, wq = st->wq;
+    const cs_tiles_t *t = ring && CS_TILES_OK(ns) ? (const cs_tiles_t *)(const void *)((const uint8_t *)ring + ns * 512u) : 0;
+    *nt = t ? (wq < ns ? wq : ns) : 0u;
+    return t;
+}
 int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n)
 {
     const cs_src_t *s = st->src;
     if (!s || s->fmt != CS_DD4 || !n)
         return 0;
-    const uint32_t fps = s->fps, he = st->h0 + st->head_n;
-    void *const ring = st->ring;                 /* (each read once: the pump, in the main loop, is cut into by the
-                                                  * render, which may take the ring away, 2026-12-08 a crash) */
-    const uint32_t ns = st->cap, wq = st->wq;
-    const cs_tiles_t *t = ring && CS_TILES_OK(ns) ? (const cs_tiles_t *)(const void *)((const uint8_t *)ring + ns * 512u) : 0;
-    const uint32_t nt = t ? (wq < ns ? wq : ns) : 0u;   /* the tiles written: q0 .. wq - 1 as tiles q % ns are every
-                                                  * tile once the ring has gone round, else 0 .. wq - 1 (a scan, no
-                                                  * divide a tile: tulle's grains ask this hundreds of times a block) */
-    for (uint32_t sec = f / fps; sec <= (f + n - 1u) / fps; sec++) {
-        const uint32_t a = sec * fps;
-        if (a >= st->h0 && (a + fps <= he || he >= s->frames))
+    const uint32_t fps = s->fps, h0 = st->h0, he = h0 + st->head_n, last = f + n - 1u;
+    uint32_t nt;
+    const cs_tiles_t *t = cs_scat_tiles(st, &nt);
+    for (uint32_t a = f / fps * fps; a <= last; a += fps) {
+        if (a >= h0 && (a + fps <= he || he >= s->frames))
             continue;                            /* (its start in flash holds it) */
-        uint32_t r = 0;
-        while (r < nt && !(t->L0[r] == a && t->n[r]))
-            r++;
-        if (r == nt)
+        if (cs_scat_tile(st, t, nt, a) == nt)
             return 0;
     }
     return 1;
@@ -71,19 +92,20 @@ uint32_t cs_scat_run(cs_stream_t *st, uint32_t f, int dir, uint32_t max)
     const cs_src_t *s = st->src;
     if (!s || s->fmt != CS_DD4)
         return 0;
-    const uint32_t fps = s->fps;
-    uint32_t got = 0;
-    if (dir > 0) {
-        for (uint32_t sec = f / fps; got < max && sec * fps < s->frames; sec++) {
-            if (!cs_scat_has(st, sec * fps, 1u))
+    const uint32_t fps = s->fps, h0 = st->h0, he = h0 + st->head_n, end = s->frames;
+    uint32_t got = 0, nt, a = f / fps * fps;
+    const cs_tiles_t *t = cs_scat_tiles(st, &nt);
+    while (got < max && (dir <= 0 || a < end)) {
+        if (!(a >= h0 && (a + fps <= he || he >= end)) && cs_scat_tile(st, t, nt, a) == nt)
+            break;                               /* (neither its start in flash nor a tile holds the sector) */
+        if (dir > 0) {
+            a += fps;
+            got = a - f;
+        } else {
+            got = f + 1u - a;
+            if (!a)
                 break;
-            got = (sec + 1u) * fps - f;
-        }
-    } else {
-        for (int32_t sec = (int32_t)(f / fps); got < max && sec >= 0; sec--) {
-            if (!cs_scat_has(st, (uint32_t)sec * fps, 1u))
-                break;
-            got = f + 1u - (uint32_t)sec * fps;
+            a -= fps;
         }
     }
     return got < max ? got : max;
@@ -151,17 +173,23 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
     cs_tiles_t *t = (cs_tiles_t *)(void *)(ring + ns * 512u);
     const uint32_t wq = st->wq;
     uint32_t q = wq > ns ? wq - ns : 0u;         /* (the oldest tile kept) */
-    const uint32_t qd = f / fps - t->sec0;       /* (no loop: the tile straight away; scattered: looked for) */
-    if (!st->scat && st->le == CS_NO_LOOP && wq && qd >= q && qd < wq && L - t->L0[qd % ns] < t->n[qd % ns])
-        q = qd;
-    else
-        while (q < wq && L - t->L0[q % ns] >= t->n[q % ns])
-            q++;
-    if (q >= wq || L < t->L0[q % ns])
-        return 0;
-    const uint32_t sl = q % ns, end = t->skip[sl] + t->n[sl];
-    if (st->scat)
+    uint32_t sl = st->scat_r;                    /* (scattered: the tile last found first, any order holds the same) */
+    if (!(st->scat && sl < (wq < ns ? wq : ns) && L - t->L0[sl] < t->n[sl])) {
+        const uint32_t qd = st->scat ? ~0u : f / fps - t->sec0;   /* (no loop: the tile straight away) */
+        if (st->le == CS_NO_LOOP && wq && qd >= q && qd < wq && L - t->L0[qd % ns] < t->n[qd % ns])
+            sl = qd % ns;
+        else {
+            for (sl = q % ns; q < wq && L - t->L0[sl] >= t->n[sl]; q++)
+                sl = sl + 1u < ns ? sl + 1u : 0u;
+            if (q >= wq)
+                return 0;
+        }
+    }
+    const uint32_t end = t->skip[sl] + t->n[sl];
+    if (st->scat) {
+        st->scat_r = (uint8_t)sl;
         t->use[sl] = t->clk;                     /* (read now: kept) */
+    }
     *j = t->skip[sl] + (L - t->L0[sl]);
     const uint32_t j0 = *j & ~31u;
     *lo = j0 > t->skip[sl] ? j0 : t->skip[sl];

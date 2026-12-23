@@ -262,9 +262,16 @@ static uint32_t t5_gap_max, t5_late, t5_run_max, t5_gap_pc;   /* (t5_gap_pc: whe
 void fm1_timer5_irq(void)
 {
     static uint32_t sub, t5_prev;
+    uint32_t scan;
     fm1_timer5_ack();
     {
-        uint32_t now = fm1_ticks(), gap = (now - t5_prev) / FM1_TICKS_PER_US;
+        uint32_t now = fm1_ticks(), gap;
+        /* a slower input_hz: the scan not on every tick, nor on the app's */
+        scan = FM1B_T5_SCAN_DIV == 1 || sub % FM1B_T5_SCAN_DIV == FM1B_T5_SCAN_DIV - 1u;
+        if (scan)
+            fm1_input_tick_begin();                 /* (what follows runs in the dim LEDs' pulse, which would be waited
+                                                     * out otherwise) */
+        gap = (now - t5_prev) / FM1_TICKS_PER_US;
         if (t5_prev) {
             if (gap > t5_gap_max) {
                 t5_gap_max = gap;
@@ -294,10 +301,8 @@ void fm1_timer5_irq(void)
     fm1b_dbg.timer_irqs++;
     if (fm1b_dbg.in_audio)
         fm1b_dbg.nested++;
-#if FM1B_T5_SCAN_DIV > 1
-    if (sub % FM1B_T5_SCAN_DIV == FM1B_T5_SCAN_DIV - 1u)   /* (a slower input_hz: not on the app's tick) */
-#endif
-        fm1_input_tick();
+    if (scan)
+        fm1_input_tick_end();
 #if FELUCCA_USB_HOST && FELUCCA_USB_HOST_MSC
     usb_msc_tick();                                 /* a USB drive's packets, nested in the render too (usb_host.c) */
 #endif

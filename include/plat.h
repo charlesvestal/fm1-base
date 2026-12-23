@@ -1094,7 +1094,7 @@ uint32_t plat_cpu2_stack(void);        /* how deep its stack (2816 B; fm1.toml c
  * through a pointer, as any flash function. Device: the core's number register (felucca-bsp's fm1_cnum); host: 1
  * while the simulated second core runs a job (an app with APP_HOST_CPU2 has its own) */
 uint32_t plat_core(void);
-/* Cache RAM (fm1.toml cache_ram_ways = 2, 4 or 7: FM1B_CACHE_RAM; felucca-bsp's chip/fm1_cache_ram.h): that many of the
+/* Cache RAM (fm1.toml cache_ram_ways = 2, 4, 6 or 7: FM1B_CACHE_RAM; felucca-bsp's chip/fm1_cache_ram.h): that many of the
  * data cache's 8 ways of 4 KiB used as RAM at 0x01F28000, set and tested at the start before anything else runs; a
  * failed test puts the cache back and gives 0 bytes. Objects the app places there itself (section .cache_ram, NOLOAD:
  * zeroed by the test, never RAM after a failure) come first; base is what is left after them, for the app's own use

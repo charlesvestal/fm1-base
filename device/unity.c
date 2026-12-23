@@ -54,7 +54,7 @@
  *   FM1B_CARD_FILES 0       the card's files over USB (fm1.toml card_files = true: files.c; needs sd and backup)
  *   FM1B_RES 0              the resource region (fm1.toml resources = FILE: res.c; with backup)
  *   FM1B_CPU2 0             the second core (fm1.toml cpu2 = true: cpu2.c, felucca-bsp's fm1_cpu1.h)
- *   FM1B_CACHE_RAM 0        data-cache ways as RAM, 2, 4 or 7 (fm1.toml cache_ram_ways: plat_cache_ram, felucca-bsp's
+ *   FM1B_CACHE_RAM 0        data-cache ways as RAM, 2, 4, 6 or 7 (fm1.toml cache_ram_ways: plat_cache_ram, felucca-bsp's
  *                           fm1_cache_ram.h; set and tested in fm1_cstart, main_fm1.c)
  *   FM1B_COMPANION 0        the companion services over USB (fm1.toml companion = true: companion.c) */
 #include <stdint.h>

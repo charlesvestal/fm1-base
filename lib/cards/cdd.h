@@ -28,16 +28,42 @@ static inline int cdd_pred(int pr, int s1, int s2, int s3)
 {
     return cdd_c16(pr == 0 ? s1 : pr == 1 ? 2 * s1 - s2 : 3 * (s1 - s2) + s3);
 }
+/* codes nibble n .. nibble e - 1 of c (0 the first byte's high one) of step st as samples from o on, the predictor's
+ * formula P (cdd_pred's, picked once a run); a byte read once for its two codes */
+#define CDD_RUN(P)                                                                                                     \
+    do {                                                                                                               \
+        if (n & 1u) {                                                                                                  \
+            const int y = cdd_c16(cdd_c16(P) + (((int)(int8_t)(uint8_t)(c[n >> 1] << 4) >> 4) * st >> 8));             \
+            s3 = s2, s2 = s1, s1 = y;                                                                                  \
+            *o = (int16_t)y;                                                                                           \
+            o += stride;                                                                                               \
+            n++;                                                                                                       \
+        }                                                                                                              \
+        for (c += n >> 1; n + 1u < e; n += 2u) {                                                                       \
+            const int v = (int8_t)*c++;                                                                                \
+            int y = cdd_c16(cdd_c16(P) + ((v >> 4) * st >> 8));                                                        \
+            s3 = s2, s2 = s1, s1 = y;                                                                                  \
+            *o = (int16_t)y;                                                                                           \
+            y = cdd_c16(cdd_c16(P) + (((int)((uint32_t)v << 28) >> 28) * st >> 8));                                    \
+            s3 = s2, s2 = s1, s1 = y;                                                                                  \
+            o[stride] = (int16_t)y;                                                                                    \
+            o += 2 * stride;                                                                                           \
+        }                                                                                                              \
+        if (n < e) {                                                                                                   \
+            const int y = cdd_c16(cdd_c16(P) + (((int)(int8_t)*c >> 4) * st >> 8));                                    \
+            s3 = s2, s2 = s1, s1 = y;                                                                                  \
+            *o = (int16_t)y;                                                                                           \
+        }                                                                                                              \
+    } while (0)
 /* block b of unit u (uk blocks) into o[0], o[stride] .. o[31 * stride]; h the last three samples before it (h[0] the
  * latest: s1, s2, s3), updated to the block's last three. Block 0 takes its first three from the unit (h not read) */
 static inline void cdd_block(const uint8_t *u, uint32_t uk, uint32_t b, int *h, int16_t *o, int stride)
 {
     const uint8_t hd = u[6u + b];
     const int32_t st = cdd_step(hd & 63);
-    const int pr = hd >> 6;
+    const uint8_t *c = u + 6u + uk;               /* (the unit's codes: nibble 0 the first byte's high one) */
+    uint32_t n = 0, e = 29u;
     int s1 = h[0], s2 = h[1], s3 = h[2];
-    uint32_t i = 0;
-    const uint8_t *c;
     if (b == 0) {
         s3 = (int16_t)(u[0] | u[1] << 8);
         s2 = (int16_t)(u[2] | u[3] << 8);
@@ -45,28 +71,15 @@ static inline void cdd_block(const uint8_t *u, uint32_t uk, uint32_t b, int *h, 
         o[0] = (int16_t)s3;
         o[stride] = (int16_t)s2;
         o[2 * stride] = (int16_t)s1;
-        i = 3;
-        c = u + 6u + uk;                          /* (nibble 0 high) */
-        for (; i < 32u; i++) {
-            const uint32_t n = i - 3u;
-            const int q = (int)(int8_t)(uint8_t)((n & 1u ? c[n >> 1] << 4 : c[n >> 1]) & 0xF0) >> 4;
-            const int y = cdd_c16(cdd_pred(pr, s1, s2, s3) + ((q * st) >> 8));
-            s3 = s2;
-            s2 = s1;
-            s1 = y;
-            o[i * (uint32_t)stride] = (int16_t)y;
-        }
+        o += 3 * stride;
     } else {
-        c = u + 6u + uk + 14u + 16u * (b - 1u);   /* (29 codes before: block b's first is nibble 29, a low one) */
-        for (; i < 32u; i++) {
-            const uint32_t n = i + 1u;            /* (nibbles from c: 1 the first, low) */
-            const int q = (int)(int8_t)(uint8_t)((n & 1u ? c[n >> 1] << 4 : c[n >> 1]) & 0xF0) >> 4;
-            const int y = cdd_c16(cdd_pred(pr, s1, s2, s3) + ((q * st) >> 8));
-            s3 = s2;
-            s2 = s1;
-            s1 = y;
-            o[i * (uint32_t)stride] = (int16_t)y;
-        }
+        n = 32u * b - 3u;                         /* (29 codes before block 1: its first is nibble 29, a low one) */
+        e = n + 32u;
+    }
+    switch (hd >> 6) {
+    case 0: CDD_RUN(s1); break;
+    case 1: CDD_RUN(2 * s1 - s2); break;
+    default: CDD_RUN(3 * (s1 - s2) + s3); break;
     }
     h[0] = s1;
     h[1] = s2;

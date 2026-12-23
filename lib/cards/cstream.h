@@ -90,6 +90,8 @@ typedef struct {
      * (a frame that straddles two reads) */
     uint32_t p_gen, p_at;
     uint8_t p_carry[8], p_nc;
+    uint8_t scat_r;                      /* (the voice's) the tile last found: the next search starts there (any value is
+                                          * right, it only saves time) */
 } cs_stream_t;
 
 /* a card sample's entry in the flash cache (cstore.c): sector-aligned, its start (head_n frames of ch int16) at
