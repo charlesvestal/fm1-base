@@ -33,6 +33,24 @@ PYTHON
 test_codec 0
 if [ -n "${UPKR:-}" ] || command -v upkr >/dev/null 2>&1; then
     test_codec 1
+    if [ -f bsp/chip/ble_rf_tables_v15.h ]; then
+        "$PY" - "$T" <<'PYTHON'
+import re, sys
+from pathlib import Path
+sys.path.insert(0, 'tools')
+import boot_pack
+d = Path(sys.argv[1])
+text = Path('bsp/chip/ble_rf_tables_v15.h').read_text()
+m = re.search(r'static const uint8_t ble_rf_prog\[(\d+)\]\s*=\s*\{([^}]+)\};', text, re.S)
+assert m, 'ble_rf_prog not found'
+raw = bytes(int(x, 0) for x in re.findall(r'0x[0-9a-fA-F]+|\d+', m.group(2)))
+assert len(raw) == int(m.group(1))
+(d / 'ble_rf_raw.bin').write_bytes(raw)
+(d / 'ble_rf_packed.bin').write_bytes(boot_pack.pack_images([raw], upkr=True))
+print(f"ble_rf_prog UPKR round-trip input: {len(raw)} B -> {len((d / 'ble_rf_packed.bin').read_bytes())} B (incl. 16 B header)")
+PYTHON
+        "$T/boot_pack_test" "$T/ble_rf_packed.bin" "$T/ble_rf_raw.bin"
+    fi
 else
     echo "skip UPKR (install upkr or set UPKR to its path)"
 fi
