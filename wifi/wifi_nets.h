@@ -22,6 +22,9 @@
 #define WN_RSV_USBNET 0x40u              /* the spare byte: the USB ETH switch (usbnet) is ON; a record without it reads OFF (the adapter is not presented) */
 #define WN_RSV_SW (WN_RSV_JANK | WN_RSV_USBNET)   /* the switches' bits: not the Wi-Fi tuning's */
 #define WN_STORE_SIZE 336u               /* header 4 + 4 entries x 66 + the access point's 68 */
+#ifndef FM1B_WIFI_AP_DIGITS
+#define FM1B_WIFI_AP_DIGITS 0             /* (fm1.toml wifi_ap_digits; wifi_own_ap.c's WA_GEN_N uses it in C, not only in #if) */
+#endif
 #if FM1B_WIFI_AP_DIGITS
 #define WN_AP_GEN_LEN 8u                 /* (fm1.toml wifi_ap_digits: 8 digits, easy to type on a tablet) */
 #else
