@@ -8,7 +8,8 @@
  * A line through zero fits the ten at 6.611 mV a count (6.610 is used), every point within 5 mV, rms 2.6 mV (a count's
  * rounding alone is 1.9). A line with an offset gives 6.568 mV a count + 25 mV, 1.4 standard errors from none: the simple
  * scale stays. The scale is from that unit and a 3.3 V reference with a divider near 1:2; BATT_UV_PER_COUNT is the one number
- * to correct. Nothing was measured below 3.65 V.
+ * to correct. Nothing was measured below 3.65 V;
+ * that unit's reading stopped falling at 522 counts (3.45 V) while the cell went on down.
  *
  * Two readings taken a few seconds after unplugging, 4.102 V at 622 and 4.116 V at 624, are 9 mV under the line (1.4 and 1.3
  * counts): plat_battery_raw is a 16-reading average (1.55 s), and after the charger's 8 counts go away it reads that much high
@@ -23,7 +24,8 @@
 
 #define BATT_UV_PER_COUNT 6610
 
+/* (32 bits are enough: 1023 counts are 6.8 million uV) */
 static inline int32_t batt_mv(int32_t counts)
 {
-    return counts > 0 ? (int32_t)(((int64_t)counts * BATT_UV_PER_COUNT + 500) / 1000) : 0;
+    return counts > 0 ? (counts * BATT_UV_PER_COUNT + 500) / 1000 : 0;
 }
