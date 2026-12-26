@@ -736,6 +736,17 @@ static int log_frame(const uint8_t *p, uint32_t n)
         *q = 0;
         log_line_send(r);
     }
+    {   /* the battery's reading (its slow average: plat_fm1.c plat_battery has the bars' limits); 0: none yet */
+        char r[24], *q = r;
+        const char *t = "battery raw ";
+        uint32_t v = (uint32_t)batt_raw, d = 1000u;
+        while (*t)
+            *q++ = *t++;
+        for (; d; d /= 10u)
+            *q++ = (char)('0' + v / d % 10u);
+        *q = 0;
+        log_line_send(r);
+    }
     {   /* why this boot: the reset's sources (fm1_sys.h fm1_boot: p3 bit0 power-on, 1 VDDIO low, 2 watchdog, 3 VCM,
          * 4 long press, 5 1.2 V, 6 soft; src bit5 soft) and the watchdog's control */
         static const char H[] = "0123456789ABCDEF";
