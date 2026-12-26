@@ -104,3 +104,8 @@ reason = "glibc (MB_CUR_MAX 1 for CP1255, wcrtomb overflow) in the distroless bu
 id = "DEBIAN-CVE-2026-148716"
 ignoreUntil = 2027-01-15
 reason = "glibc in the distroless build image (a DNS answer with RES_NOAAAA): no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-120664"
+ignoreUntil = 2027-01-15
+reason = "openssl (slow path validation of a certificate with repeated RFC 3779 address families) in the distroless build image: no fix in any Debian release yet; offline, unprivileged compile-only container"
