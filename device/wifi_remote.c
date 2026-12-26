@@ -154,6 +154,8 @@ static void wr_admit(uint32_t ip, uint16_t port)
 
 /* How to join the FM-1's own network shown for ms: only with wifi_ap, while the FM-1 is the access point */
 #define WR_PW_MS 30000u                               /* the name and password shown this long when asked */
+#define WR_BOX_MS 100u                                /* the code or the name and password drawn again this often: the app
+                                                         draws over them (its keys lit by a note) and they must not stay hidden */
 static void wr_show_join(uint32_t ms)
 {
 #if FM1B_WIFI_AP
@@ -366,7 +368,7 @@ static void wr_poll(void)
         wr.open = 1;
     wr_play_do();
     if (wr_code_on()) {                               /* drawn again and again: the app draws over it */
-        if (plat_ms() - wr.code_drawn >= 400u) {
+        if (plat_ms() - wr.code_drawn >= WR_BOX_MS) {
             char t[] = "OR CODE 0000";
             uint32_t hs = (uint32_t)sys_h(SYS_S), hb = (uint32_t)sys_h(SYS_B);
             t[8] = digits[wr.code / 1000u], t[9] = digits[wr.code / 100u % 10u];
@@ -382,7 +384,7 @@ static void wr_poll(void)
         }
 #if FM1B_WIFI_AP
     } else if (wr_pw_on()) {                          /* how to join: the network's name and its password */
-        if (plat_ms() - wr.code_drawn >= 400u) {
+        if (plat_ms() - wr.code_drawn >= WR_BOX_MS) {
             char n[48] = "WI-FI ", k[32] = "PASSWORD ";
             char key[PLAT_WIFI_AP_KEY_MAX];
             uint32_t hs = (uint32_t)sys_h(SYS_S), hb = (uint32_t)sys_h(SYS_B);
