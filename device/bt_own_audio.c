@@ -24,6 +24,10 @@
                                                    * plat_bta_job*: two a 256-frame half; 1,280 B of the pool) */
 #define BA_CORE() plat_core()                     /* (the claim's lock: which core calls) */
 #define BA_SYNC() plat_cpu2_sync()                /* (a barrier between the cores: fm1.toml cpu2 = true, cpu2.c) */
+#define BA_NOW() fm1_ticks()
+/* the second core lost to the feed: off (the render's wait gave it up), or its job, left out by the render, waited for
+ * once the frame is 2 ms late (a frame takes a fraction of that). Without cpu2_fallback that wait restarts the FM-1 */
+#define BA_LOST(t0) (!plat_cpu2_on() || ((uint32_t)(fm1_ticks() - (t0)) >= 2000u * FM1_TICKS_PER_US && plat_cpu2_wait() != 0))
 #endif
 #ifndef BTI_RING
 #define BTI_RING 12u                              /* receptions waiting for the main loop (Optimist's 32 overflowed only while

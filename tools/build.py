@@ -81,7 +81,7 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              whose arena gets them back while Bluetooth audio is off. Default "static"
   bt_audio_jobs = true       with bt_audio and cpu2: the app runs the stream's SBC frames as render jobs (plat.h plat_bta_job*,
                              FM1B_BTA_JOBS): 1,280 B more pool for the two kept frames. Off by default: the feed
-                             encodes them, and the calls do nothing. Not with cpu2_fallback
+                             encodes them, and the calls do nothing
   bt_audio_buffer = 12       with bt_audio: packets (8.7 ms each, 24 at most) held back when the stream starts, then sent
                              evenly, so a render that falls behind for a moment leaves no gap in the headphones (FM1B_BTA_BUFFER,
                              bt/br/bt_pace.c). It adds that much latency and no RAM. Off (0) by default
@@ -1173,17 +1173,13 @@ def bta_buffer_flags():
 
 def bta_jobs_flags():
     """fm1.toml bt_audio_jobs = true (with bt_audio): the app runs the stream's SBC frames as render jobs (plat.h
-    plat_bta_job*, FM1B_BTA_JOBS). It needs cpu2 (the jobs' lock is the two cores'), and not cpu2_fallback: a second core
-    retired in the middle of a job leaves its frame in flight and the lock's flag set, and the feed's flush would wait
-    for it in the audio interrupt until the watchdog restarts"""
+    plat_bta_job*, FM1B_BTA_JOBS). It needs cpu2 (the jobs' lock is the two cores'). With cpu2_fallback a second core
+    retired in the middle of a job leaves its frame in flight and the lock's flag set: the feed lets both go and encodes
+    that frame itself (bt_keep.c ba_keep_lost)"""
     if not CONF.get("bt_audio_jobs"):
         return []
     if not CONF.get("cpu2"):
         raise SystemExit("build: fm1.toml bt_audio_jobs = true needs cpu2 = true (the jobs' lock is the two cores')")
-    if CONF.get("cpu2_fallback"):
-        raise SystemExit("build: fm1.toml bt_audio_jobs = true does not go with cpu2_fallback = true (a second core retired "
-                         "in the middle of a job leaves its frame in flight, and the feed would wait for it in the audio "
-                         "interrupt until the watchdog restarts): leave cpu2_fallback off, a failure then restarts the FM-1")
     return ["-DFM1B_BTA_JOBS=1"]
 
 
