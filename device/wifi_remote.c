@@ -36,7 +36,13 @@
  * An app whose PLAY held means something already (Optimist: the TEMPO page) owns the gesture: it defines
  * APP_WIFI_ADMIT (app.h), PLAY is then never watched here, the FM-1 says "WI-FI: DEVICE WAITING" instead, and the app
  * lets the device in from its own UI (a Wi-Fi page) with plat_wifi_remote_admit() (plat_wifi_remote_waiting() says
- * one waits). Without APP_WIFI_ADMIT the app can still call them.
+ * one waits). Without APP_WIFI_ADMIT the app can still call them. A hold counts only if it began once the device
+ * was waiting (one begun before, for the music or for the password, lets nobody in: let go and hold again), and
+ * after letting a device in PLAY is let go before it can let in another.
+ *
+ * How to join the FM-1's own network (wifi_ap: only while it is the access point, never when it has joined another
+ * network): its name and password are shown only when asked, by PLAY held 2 s with nobody waiting or by the app
+ * (plat_wifi_remote_show_join), for 30 s, never over a paired device's screen. Nothing is shown at power-on.
  *
  * Cost (all of it only with the option): this file, one of the app's four UDP ports. Nothing is sent until a peer
  * speaks. Main loop only (the own stack's receive callback runs in it). */
@@ -56,14 +62,14 @@ static struct {
     uint8_t req[WR_REQ_MAX];                          /* one mirror request for the main loop (mr_net_poll) */
     uint32_t req_n, req_peer;
     uint32_t code_ip, code_until, code_try;           /* the pairing under way: its address, until when (plat_ms) */
+    uint32_t code_since;                              /* (when it began waiting: a PLAY hold must begin after) */
     uint16_t code_port;                               /* (its port: the answer when PLAY lets it in) */
     uint32_t play_since;                              /* PLAY held since (plat_ms) while a device waits ... */
-    uint8_t play_down;                                /* ... when this is 1 */
+    uint8_t play_down;                                /* ... when this is 1; 2: a hold used or void, let go first */
     uint16_t code;                                    /* the code shown, 0..9999 */
     uint8_t code_tries, code_shown;
     uint32_t code_drawn, asked;                       /* the last time it was drawn; the last answer asking for it */
     uint32_t pw_until;                                /* the network's name and password on the screen until (plat_ms) */
-    uint8_t pw_shown, pw_boot;                        /* (drawn; shown once at power-on) */
     uint32_t rx, refused, notes, notes_lost;          /* (for a debugger) */
 } wr;
 
@@ -105,6 +111,7 @@ static void wr_new_code(uint32_t ip)
     wr.code = (uint16_t)(((uint32_t)r[0] | (uint32_t)r[1] << 8) % 10000u);
     wr.code_ip = ip;
     wr.code_until = plat_ms() + WR_CODE_MS;
+    wr.code_since = plat_ms();
     wr.code_tries = 0;
     wr.code_drawn = plat_ms() - 1000u;
 }
@@ -143,37 +150,47 @@ static void wr_admit(uint32_t ip, uint16_t port)
     wr.pw_until = plat_ms();                          /* (in: the password off the screen) */
 }
 
+/* How to join the FM-1's own network shown for ms: only with wifi_ap, while the FM-1 is the access point */
+#define WR_PW_MS 30000u                               /* the name and password shown this long when asked */
+static void wr_show_join(uint32_t ms)
+{
+#if FM1B_WIFI_AP
+    if (plat_wifi_ap_state() == WIFI_AP_UP)
+        wr.pw_until = plat_ms() + ms;
+#else
+    (void)ms;
+#endif
+}
+void plat_wifi_remote_show_join(void) { wr_show_join(WR_PW_MS); }
+
 /* The FM-1's own PLAY (plat_buttons, the panel's: never a remote's), down or not, polled: held WR_PLAY_HOLD_MS while
- * a device waits (the hold begun while it waits), it lets that device in. PLAY itself is always the app's: a short
- * press works as ever, and a hold is what the app sees of a held button. Returns 0 (kept for its caller) */
+ * a device waits, the hold begun after it began waiting, it lets that device in; held as long with nobody waiting, how
+ * to join the network is shown. PLAY itself is always the app's: a short press works as ever, and a hold is what the
+ * app sees of a held button. Returns 0 (kept for its caller) */
 #define WR_PLAY_HOLD_MS 2000u
-#define WR_PW_MS 30000u                               /* the name and password shown this long (PLAY held, nobody waiting) */
-#define WR_PW_BOOT_MS 60000u                          /* ... and at power-on */
 static int wr_play(int down)
 {
     if (!down) {
         wr.play_down = 0;
         return 0;
     }
-    if (!wr_code_on()) {                              /* nobody waiting: held 2 s, the network's name and password */
-        if (!wr.play_down) {
-            wr.play_down = 1;
-            wr.play_since = plat_ms();
-        } else if (plat_ms() - wr.play_since >= WR_PLAY_HOLD_MS) {
-            wr.play_down = 2;                         /* (once a hold) */
-            wr.pw_until = plat_ms() + WR_PW_MS;
-        }
-        return 0;
-    }
-    if (wr.play_down == 2)                            /* (the hold that showed the password: let go first) */
-        return 0;
     if (!wr.play_down) {
         wr.play_down = 1;
         wr.play_since = plat_ms();
-    } else if (plat_ms() - wr.play_since >= WR_PLAY_HOLD_MS) {
-        wr.play_down = 0;
-        wr_admit(wr.code_ip, wr.code_port);
     }
+    if (wr.play_down != 1)                            /* (a hold used, or begun before the device asked: let go first) */
+        return 0;
+    if (wr_code_on() && (int32_t)(wr.play_since - wr.code_since) < 0) {
+        wr.play_down = 2;                             /* begun before the device was waiting: it lets nobody in */
+        return 0;
+    }
+    if (plat_ms() - wr.play_since < WR_PLAY_HOLD_MS)
+        return 0;
+    wr.play_down = 2;                                 /* (once a hold) */
+    if (wr_code_on())
+        wr_admit(wr.code_ip, wr.code_port);
+    else
+        wr_show_join(WR_PW_MS);                       /* nobody waiting: the network's name and password */
     return 0;
 }
 
@@ -314,11 +331,15 @@ static void wr_rx(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, uint3
 #endif
 }
 
-/* the name and password shown: asked for (PLAY held, power-on), and no device paired or waiting */
+/* the name and password shown: asked for (PLAY held, the app), the FM-1 still the access point, no device paired */
 static int wr_pw_on(void)
 {
-    if ((int32_t)(wr.pw_until - plat_ms()) <= 0)
+#if FM1B_WIFI_AP
+    if ((int32_t)(wr.pw_until - plat_ms()) <= 0 || plat_wifi_ap_state() != WIFI_AP_UP)
         return 0;
+#else
+    return 0;
+#endif
     for (uint32_t i = 0; i < WR_PEERS; i++)
         if (wr_live(i))
             return 0;
@@ -328,10 +349,6 @@ static int wr_pw_on(void)
 /* the main loop, each pass: the port once there is an address; the code on the screen; a silent peer's notes */
 static void wr_poll(void)
 {
-    if (!wr.pw_boot && plat_wifi_addr()) {            /* the FM-1's network is up: how to join it, for a minute */
-        wr.pw_boot = 1;
-        wr.pw_until = plat_ms() + WR_PW_BOOT_MS;
-    }
     static const char digits[] = "0123456789";
     if (!wr.open && plat_wifi_addr() && plat_net_udp_open(WR_PORT, wr_rx, 0) == 0)
         wr.open = 1;
@@ -350,6 +367,7 @@ static void wr_poll(void)
             wr.code_drawn = plat_ms();
             wr.code_shown = 1;
         }
+#if FM1B_WIFI_AP
     } else if (wr_pw_on()) {                          /* how to join: the network's name and its password */
         if (plat_ms() - wr.code_drawn >= 400u) {
             char n[48] = "WI-FI ", k[32] = "PASSWORD ";
@@ -368,6 +386,7 @@ static void wr_poll(void)
             wr.code_drawn = plat_ms();
             wr.code_shown = 1;
         }
+#endif
     } else if (wr.code_shown) {                       /* paired, or the time is up: the app's screen back */
         wr.code_shown = 0;
         wr.code_ip = 0;

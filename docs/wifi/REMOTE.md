@@ -41,10 +41,11 @@ plat_wifi_mode(WIFI_MODE_AP);
 ```
 
 The network's name and password: `plat_wifi_ap_name`, `plat_wifi_ap_default_key`. With `wifi_remote = true` the FM-1
-shows them itself, so a new player can join: **WI-FI** and the name, **PASSWORD** and the password, at the bottom of
-the screen for a minute once its network is up, and again for 30 s when PLAY is held 2 s with no device waiting;
-never over a paired device's screen, and off once a device is let in (a typed password is never shown: "THE ONE YOU
-SET"). `wifi_ap_digits = true` (`FM1B_WIFI_AP_DIGITS`) makes the password the FM-1 makes for itself 8 digits, easy to
+shows them itself when asked, so a new player can join: **WI-FI** and the name, **PASSWORD** and the password, at the
+bottom of the screen for 30 s when PLAY is held 2 s with no device waiting, or when the app calls
+`plat_wifi_remote_show_join()` (from its own Wi-Fi page, say). Only while the FM-1 is the access point (never when it
+has joined another network), never at power-on, never over a paired device's screen, and off once a device is let in
+(a typed password is never shown: "THE ONE YOU SET"). A build without `wifi_ap` shows nothing. `wifi_ap_digits = true` (`FM1B_WIFI_AP_DIGITS`) makes the password the FM-1 makes for itself 8 digits, easy to
 type on a tablet, instead of 12 letters and digits. The radio is shared with Bluetooth; the tests ran with Bluetooth off
 (`APP_BLE_AT_BOOT 0`).
 
@@ -71,7 +72,9 @@ There are two ways in, and both need someone at the FM-1:
 - **Hold PLAY on the FM-1 for 2 seconds.** No reading needed (for players who don't see the small screen well). Only the
   panel's own PLAY counts, never a remote's, so a device can't let itself in. A shorter press is the app's as always
   (`wr_play`, from `plat_buttons`, only watches): a stray datagram (a broadcast, a second viewer on a club's Wi-Fi) can't
-  take the transport mid-set, and nobody is let in by a press made for the music. The device gets status 1.
+  take the transport mid-set, and nobody is let in by a press made for the music. The 2 seconds start once the device is
+  waiting: a hold begun before it asked lets nobody in, however long (let go and hold again), and after letting a device
+  in PLAY must be let go before it lets in another. The device gets status 1.
 - **Send the code back** (cmd 0x58). One try a second; three wrong codes give a new one.
 
 An app whose PLAY held already means something (Optimist: the TEMPO page) owns the first way in: it defines

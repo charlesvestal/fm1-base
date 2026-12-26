@@ -3,7 +3,9 @@
  * wrong code answered 2, one try a second, three wrong ones give a new code; another address waits its turn; the right
  * code pairs (answer 1) and the code leaves the screen; then a paired peer's MIDI is played, the mirror's request kept
  * for the mirror, anything else handed to the app; a code times out; a fifth peer takes the place of the one heard
- * longest ago; notes from Wi-Fi silenced once every peer is quiet 3 s. The platform is stubbed below. */
+ * longest ago; notes from Wi-Fi silenced once every peer is quiet 3 s. How to join the network: nothing at power-on,
+ * shown when PLAY is held or the app asks, only while the FM-1 is the access point (and never with FM1B_WIFI_AP 0:
+ * the build without wifi_ap). A PLAY hold begun before a device asked lets nobody in. The platform is stubbed below. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,9 +15,17 @@
 static uint32_t now = 1000, wifi_addr = 0xC0A80401u, opened, panics, redraws, draws;
 static uint32_t plat_ms(void) { return now; }
 static uint32_t plat_wifi_addr(void) { return wifi_addr; }
+#ifndef FM1B_WIFI_AP
+#define FM1B_WIFI_AP 1
+#endif
+#if FM1B_WIFI_AP                                      /* (without wifi_ap these are not defined: never used then) */
 #define PLAT_WIFI_AP_KEY_MAX 13u
+enum { WIFI_AP_OFF, WIFI_AP_NOKEY, WIFI_AP_STARTING, WIFI_AP_UP, WIFI_AP_FAILED, WIFI_AP_STOPPED };
+static int ap_state = WIFI_AP_UP;
+static int plat_wifi_ap_state(void) { return ap_state; }
 static int plat_wifi_ap_name(char *n) { strcpy(n, "FM1-0B65"); return 8; }
 static int plat_wifi_ap_default_key(char *out) { strcpy(out, "12345678"); return 1; }
+#endif
 typedef void (*rx_fn)(void *, uint32_t, uint16_t, const uint8_t *, uint32_t, int64_t);
 static rx_fn rx;
 static int plat_net_udp_open(uint16_t port, rx_fn f, void *ctx) { (void)ctx; assert(port == 5959u); rx = f; opened++; return 0; }
@@ -119,14 +129,14 @@ int main(void)
     const uint32_t A = 0xC0A80402u, B = 0xC0A80403u, C = 0xC0A80404u;
     uint8_t w[24], one = 1;
     uint32_t code, i;
-    /* power-on: the network's name and password for a minute, then the app's screen back */
+    /* power-on: nothing shown (the app's screen stays), whatever the network */
     wr_poll();
-    assert(opened == 1 && rx && wr_pw_on());
+    assert(opened == 1 && rx && !wr_pw_on());
     now += 500; wr_poll();
-    assert(!strcmp(shown, "PASSWORD 12345678"));
-    now += WR_PW_BOOT_MS; draws = 0; wr_poll();
-    assert(!wr_pw_on() && !wr.code_shown);
-    /* PLAY held 2 s with nobody waiting: shown again for 30 s; let go and press again before that: still shown */
+    now += 60000; wr_poll();
+    assert(draws == 0 && !wr.code_shown);
+#if FM1B_WIFI_AP
+    /* PLAY held 2 s with nobody waiting: the name and password for 30 s */
     wr_play(1); now += WR_PLAY_HOLD_MS; wr_play(1);
     assert(wr_pw_on());
     now += 500; wr_poll();
@@ -134,6 +144,34 @@ int main(void)
     wr_play(0);
     now += WR_PW_MS; wr_poll();
     assert(!wr_pw_on() && !wr.code_shown);
+    /* the app asks: shown too */
+    plat_wifi_remote_show_join();
+    now += 500; wr_poll();
+    assert(wr_pw_on() && !strcmp(shown, "PASSWORD 12345678"));
+    now += WR_PW_MS; wr_poll();
+    assert(!wr_pw_on() && !wr.code_shown);
+    /* the FM-1 joined another network (not the access point): asked by PLAY or by the app, nothing shown */
+    ap_state = WIFI_AP_OFF, draws = 0;
+    wr_play(1); now += WR_PLAY_HOLD_MS; wr_play(1); wr_play(0);
+    plat_wifi_remote_show_join();
+    now += 500; wr_poll();
+    assert(!wr_pw_on() && draws == 0);
+    /* shown, then the access point stops: gone */
+    ap_state = WIFI_AP_UP;
+    plat_wifi_remote_show_join();
+    now += 500; wr_poll();
+    assert(wr_pw_on() && wr.code_shown);
+    ap_state = WIFI_AP_OFF;
+    now += 500; wr_poll();
+    assert(!wr_pw_on() && !wr.code_shown);
+    ap_state = WIFI_AP_UP;
+#else
+    /* the build without wifi_ap: asked by PLAY or by the app, nothing shown */
+    wr_play(1); now += WR_PLAY_HOLD_MS; wr_play(1); wr_play(0);
+    plat_wifi_remote_show_join();
+    now += 500; wr_poll();
+    assert(!wr_pw_on() && draws == 0);
+#endif
     draws = 0, redraws = 0;
     /* not paired: refused, a code shown, asked for */
     rx(0, A, 4000, note, sizeof note, 0);
@@ -212,6 +250,36 @@ int main(void)
     assert(wr_play(1) == 0 && wr_play(0) == 0);          /* (in: PLAY goes on being the app's) */
     wr_poll();
     assert(redraws == 3);
+    {   /* a hold begun before a device asked lets nobody in, however long; let go and held again, it does */
+        const uint32_t D = 0xC0A80405u, E = 0xC0A80406u;
+        now += 2000;
+        assert(wr_play(1) == 0);                         /* held, nobody waiting */
+        now += 500;
+        rx(0, D, 4004, note, sizeof note, 0);            /* a device asks meanwhile */
+        assert(wr_code_on() && wr.code_ip == D);
+        now += 10;
+        assert(wr_play(1) == 0);
+        now += 5000;
+        assert(wr_play(1) == 0 && wr_code_on() && wr_find(D) < 0);   /* still held, 5.5 s: not let in */
+        assert(wr_play(0) == 0);
+        now += 100;
+        assert(wr_play(1) == 0);                         /* held again, now that it waits */
+        now += WR_PLAY_HOLD_MS;
+        assert(wr_play(1) == 0 && wr_find(D) >= 0 && !wr_code_on());
+        /* still held: a second device asking now is not let in by that hold */
+        now += 10;
+        rx(0, E, 4005, note, sizeof note, 0);
+        assert(wr_code_on() && wr.code_ip == E);
+        now += 5000;
+        assert(wr_play(1) == 0 && wr_find(E) < 0 && wr_code_on());
+        assert(wr_play(0) == 0);
+        now += 100;
+        assert(wr_play(1) == 0);
+        now += WR_PLAY_HOLD_MS;
+        assert(wr_play(1) == 0 && wr_find(E) >= 0);
+        assert(wr_play(0) == 0);
+        wr_poll();
+    }
     /* the app's own way in (APP_WIFI_ADMIT): nobody waiting, nothing; a device waiting, let in */
     assert(!plat_wifi_remote_waiting() && plat_wifi_remote_admit() == 0);
     now += 2000;
