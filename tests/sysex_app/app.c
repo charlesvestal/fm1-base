@@ -42,6 +42,10 @@ int app_sysex(const uint8_t *p, uint32_t n)
     uint32_t i;
     if (n < 4u || p[0] != 0x7Du || p[1] != 0x53u || p[2] != 0x58u) {
         sx_other++;
+        if (n >= 3u && p[0] == 0x7Du && p[1] == 0x53u && p[2] == 0x59u) {   /* taken in app_sysex_byte: never here */
+            static const uint8_t bad[] = {0xF0, 0x7D, 0x53, 0x59, 0x7F, 0xF7};
+            plat_sysex_send(bad, sizeof bad);
+        }
         return 0;
     }
     sx_frames++;

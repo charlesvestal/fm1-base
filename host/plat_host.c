@@ -1292,6 +1292,8 @@ static uint8_t hsx_streaming, hsx_scut;          /* a stream begun (plat_sysex_b
 static uint32_t hsx_sk;                          /* the stream's bytes not yet in a packet (0..3) */
 uint32_t plat_sysex_room(void) { return hsx_session && !hsx_streaming ? (HSX_RING - hsx_q) * 3u : 0u; }
 uint32_t plat_sysex_queued(void) { return hsx_q * 3u; }
+static uint8_t hsx_taken;                        /* plat_sysex_take, in the frame being read (hsx_in; the emulator's web_sx_in) */
+void plat_sysex_take(void) { hsx_taken = 1; }
 uint32_t plat_usb_session(void) { return hsx_session; }
 int plat_usb_alive(void) { return hsx_session != 0u; }   /* (the script's usb unplug: no computer on the bus) */
 static void hsx_ms(void)                        /* one millisecond of USB: the computer reads */
@@ -3684,8 +3686,6 @@ static uint32_t hsx_hex(const char *h, uint8_t *raw, uint32_t max)
 /* "sysex": the frame as felucca-bsp's usb.c collects one (whole, 7-bit, HOST_SX_MAX at most between F0 and F7) and the
  * main loop offers it (device/main_fm1.c: to the app after the platform's own) */
 #define HOST_SX_MAX 640u
-static uint8_t hsx_taken;                         /* plat_sysex_take, in the frame being read */
-void plat_sysex_take(void) { hsx_taken = 1; }
 static int hsx_in(const char *hex)
 {
     static uint8_t raw[8192];

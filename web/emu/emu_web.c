@@ -245,8 +245,11 @@ __attribute__((used, visibility("default"))) int web_sx_in(uint32_t n)
     for (i = 1; i + 1u < n; i++)
         ok &= wsx_in[i] < 0x80u;
 #ifdef APP_SYSEX_BYTE
+    hsx_taken = 0;
     for (i = 0; i < n && (i == 0 || i + 1u == n || wsx_in[i] < 0x80u); i++)
         app_sysex_byte(wsx_in[i]);
+    if (hsx_taken)
+        return 1;                                 /* (plat_sysex_take: the app's, read already, not queued) */
 #endif
     if (!ok || n - 2u > WEB_SX_MAX)
         return 0;                                 /* (a status byte inside, or too long: the device drops it) */
