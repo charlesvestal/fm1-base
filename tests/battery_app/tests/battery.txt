@@ -5,3 +5,5 @@ wait 300
 expect app_frames_read >0
 expect app_battery_raw 620
 expect battery_raw 620
+# the charging state: not available, -1 (the FM-1's chip cannot read its charger; it used to read 0, on the cell)
+expect battery_charging -1
