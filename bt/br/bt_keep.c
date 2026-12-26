@@ -90,11 +90,15 @@ static uint32_t ba_keep_cnt(uint32_t n)            /* a count read from the shar
 static int ba_keep_one(void)                       /* the next kept frame encoded (a job: either core; or the feed): 1; 0 when
                                                     * none is left, one is in flight or the lock was given up (nothing done) */
 {
-    uint32_t c = BA_CORE() & 1u, k = 0, d;
+    uint32_t c = BA_CORE() & 1u, k = 0, b, d;
     if (!ba_keep_lock(c))
         return 0;
+    b = ba_keep_busy.v;                            /* (before the count: the other core sets done, then clears busy, outside
+                                                    * the lock. The count first, and a frame that ended between the two
+                                                    * reads was taken again: a click, in some starts many a second) */
+    BA_SYNC();
     d = ba_keep_done.v;
-    if (!ba_keep_busy.v && d < ba_keep_cnt(ba_keep_n)) {   /* (the index bound: d < BA_KEEP) */
+    if (!b && d < ba_keep_cnt(ba_keep_n)) {        /* (the index bound: d < BA_KEEP) */
         ba_keep_busy.v = 1u;
         k = d + 1u;
     }
