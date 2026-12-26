@@ -283,13 +283,11 @@ int plat_ble_rpa_resolve(const uint8_t irk[16], const uint8_t addr[6]);   /* 1: 
  * plat_ble_aux_ready says so; plat_ble_aux_write sends bytes to it (0 sent, -1 not ready or too long, -2/-3 not now:
  * try again later); its notifications come to app_ble_aux_rx (the radio's interrupt: short). plat_ble_aux_svc lists
  * the device's services (uuid: 2 or 16 bytes, least significant first) for a tool. */
-#ifdef APP_BLE_AUX
 void plat_ble_aux_want(uint16_t uuid16);
 int plat_ble_aux_ready(void);
 int plat_ble_aux_write(const uint8_t *d, uint32_t n);
 int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len);
 void app_ble_aux_rx(const uint8_t *d, uint32_t n);
-#endif
 void app_ble_scan_report(const uint8_t *pdu, uint32_t n, uint32_t rssi);
 void app_ble_device_keys(const struct plat_ble_keys *k);
 /* Bluetooth on or off, as the player asks: off ends every link, stops advertising and scanning (the radio quiet);
@@ -1168,6 +1166,8 @@ int app_stats_quiet(void);
  *   APP_BOOT        void app_boot(void)           once, after the platform is up, before app_ui_init (a radio)
  *   APP_LOOP        void app_loop(void)           every pass of the main loop (a radio's tasks)
  *   APP_YIELD       void app_yield(void)          from plat_yield, inside long work
+ *   APP_BLE_AUX     void app_ble_aux_rx(const uint8_t *d, uint32_t n)   a Bluetooth MIDI device's own settings service
+ *                   (plat_ble_aux_*, above), about 900 B of RAM: its notifications. The radio's interrupt: short
  *   APP_BLE_PEERS   app_ble_scan_report, app_ble_device_keys   the devices one by one (plat_ble_connect_peer, above):
  *                   each advertising report a scan hears, a pairing's keys
  *   APP_OVERLOAD    void app_overload(void)       the render took over 90 % of its time (shed voices)
