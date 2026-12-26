@@ -252,7 +252,8 @@ From the Core spec, the BLE-MIDI spec and HW §21. One link at a time, time-slic
   0x2803): the first writable is the aux write handle, the first notifying gets its CCCD set (Find Information, Write Request
   0x0001) and its notifications go to `app_ble_aux_rx`. `plat_ble_aux_write` sends bytes (Write Without Response when the
   characteristic has it, else a Write Request, one at a time). One request at a time, after MIDI's; an error or a timeout ends
-  the aux step alone, MIDI stays as it is. With no UUID named the services are still listed (`fm1_remote.py dev services`).
+  the aux step alone, MIDI stays as it is. With no UUID named there is no
+  aux step; `fm1_remote.py dev want UUID`, then connect, then `dev services` lists them. Without `APP_BLE_AUX` none of it is built.
   Hardware (2026-12-13, an M-VAVE SMC-PAD Pocket): 0xAE40 found (AE41 write without response, AE42 notify), the pad's colours set
   live from the FM-1 with its own configuration frames, no pairing asked.
 - **RPA:** `ble_rpa_resolve(irk, addr)` = ah (Core Vol 3 Part H 2.2.2) with the software AES, checked against the Core sample.

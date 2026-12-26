@@ -73,7 +73,6 @@ static void ble_app_midi_in(uint32_t pkt, uint16_t ts, uint16_t last)
     (void)last;
 }
 static void ble_app_state(void) {}
-static void ble_app_aux_rx(const uint8_t *p, uint16_t n) { (void)p, (void)n; }
 #if BLE_SMP_LEGACY
 static int bond_n;
 static void ble_app_bond(const uint8_t rand[8], uint16_t ediv, const uint8_t ltk[16])

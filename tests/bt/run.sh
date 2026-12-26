@@ -51,7 +51,9 @@ t ble_scan_driver ble_scan_driver_test.c -I$T/ble_fake
 t ble_scan_driver_nodiag ble_scan_driver_test.c -I$T/ble_fake -DBLE_DIAG=0
 t ble_scan ble_scan_test.c
 t ble_central ble_central_test.c
+t ble_central_aux ble_central_test.c -DBLE_AUX=1    # a device's settings service (app.h APP_BLE_AUX)
 t ble_central_min ble_central_test.c -DBLE_CENTRAL=3
+t ble_central_min_aux ble_central_test.c -DBLE_CENTRAL=3 -DBLE_AUX=1
 t ble_central_min_bond ble_central_test.c -DBLE_CENTRAL=3 -DFELUCCA_BLE_BOND=1
 t ble_stack_central_min ble_stack_test.c -DBLE_CENTRAL=3
 t ble_central_driver ble_central_driver_test.c -I$T/ble_fake

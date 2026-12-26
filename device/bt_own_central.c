@@ -170,6 +170,7 @@ int plat_ble_device(void)
     }
 }
 
+#if BLE_AUX
 /* a device's settings service (plat.h APP_BLE_AUX; ble_gattc.c's aux step) */
 static uint8_t own_aux_log[640];                 /* the notifications since the remote's last write (for the remote) */
 static volatile uint16_t own_aux_n;
@@ -180,12 +181,8 @@ BLE_API void ble_app_aux_rx(const uint8_t *p, uint16_t n)
     for (i = 0; i < n && own_aux_n < sizeof own_aux_log; i++)
         own_aux_log[own_aux_n++] = p[i];
     own_aux_count++;
-#ifdef APP_BLE_AUX
-    void app_ble_aux_rx(const uint8_t *d, uint32_t n);
     app_ble_aux_rx(p, n);
-#endif
 }
-#ifdef APP_BLE_AUX
 void plat_ble_aux_want(uint16_t uuid16) { ble_gattc_aux_want(uuid16); }
 int plat_ble_aux_ready(void) { return ble_state == BLE_READY && ble_gattc_aux_ready(); }
 int plat_ble_aux_write(const uint8_t *d, uint32_t n)
@@ -211,10 +208,12 @@ int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len)
 
 /* ---- the USB remote (main_fm1.c; tools/fm1_remote.py dev ...): F0 7D 4C 44 cmd [arg] F7
  *   1 scan on  2 scan off  3 the devices found, a line each ("<i> <name>")  4 i: connect  5 disconnect
- *   6 the state ("<BLE_DEV_*> <fail> <code>")  7 the device's services and the aux service's characteristics, a line
+ *   6 the state ("<BLE_DEV_*> <fail> <code>")
+ *   with APP_BLE_AUX:  7 the device's services and the aux service's characteristics, a line
  *   each ("svc <start>-<end> <uuid hex, most significant first>", "chr <uuid16> <props> <handle>", "aux <step>
  *   <ready> <notifications> <bytes>", then "ntf <hex>" lines)  8 nibbles: bytes to the aux service  9 four nibbles: the
  *   aux service to look for from the next connection (0: none) */
+#if BLE_AUX
 static char *put_hex(char *q, const uint8_t *d, uint32_t n)
 {
     static const char H[] = "0123456789ABCDEF";
@@ -224,9 +223,10 @@ static char *put_hex(char *q, const uint8_t *d, uint32_t n)
     }
     return q;
 }
+#endif
 static void dev_line(const char *t)
 {
-    uint8_t f[72];
+    uint8_t f[BLE_AUX ? 72 : 48];
     uint32_t n = 0;
     f[n++] = 0xF0; f[n++] = 0x7D; f[n++] = 0x4C; f[n++] = 0x44; f[n++] = 0x10;
     while (*t && n < sizeof f - 1u)
@@ -238,7 +238,7 @@ static int dev_frame(const uint8_t *p, uint32_t n)
 {
     static const char *const ST[] = {"off", "scanning", "connecting", "searching", "ready"};
     static const uint8_t end[6] = {0xF0, 0x7D, 0x4C, 0x44, 0x11, 0xF7};
-    char b[64], nm[24], *q;
+    char b[BLE_AUX ? 64 : 40], nm[24], *q;
     int i, rssi, st;
     if (n < 4u || p[0] != 0x7Du || p[1] != 0x4Cu || p[2] != 0x44u)
         return 0;
@@ -291,6 +291,7 @@ static int dev_frame(const uint8_t *p, uint32_t n)
 #endif
         dev_line(b);
         break;
+#if BLE_AUX
     case 7: {
         uint8_t u[16], l, pr;
         uint16_t ss, ee, cu, cv;
@@ -394,6 +395,7 @@ static int dev_frame(const uint8_t *p, uint32_t n)
         break;
     }
     case 9: ble_gattc_aux_want(n >= 7u ? (uint16_t)(p[4] << 12 | p[5] << 8 | p[6] << 4 | (n >= 8u ? p[7] : 0)) : 0); break;
+#endif
     default: break;
     }
     ota_wire_send(end, sizeof end);

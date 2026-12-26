@@ -126,7 +126,9 @@ int ble_app_midi_peek(uint32_t *pkt, uint32_t *t)
 void ble_app_midi_pop(void) { out_r++; }
 void ble_app_midi_in(uint32_t pkt, uint16_t ts, uint16_t last) { (void)ts, (void)last, in_pkt[in_n++ % 64] = pkt; }
 void ble_app_state(void) { state_calls++; }
+#if BLE_AUX
 void ble_app_aux_rx(const uint8_t *p, uint16_t n) { (void)p, (void)n; }
+#endif
 void ble_app_bond(const uint8_t rand[8], uint16_t ediv, const uint8_t ltk[16]) { (void)rand, (void)ediv, (void)ltk; }
 void ble_app_peer_id(const uint8_t irk[16], const uint8_t a[6], uint8_t r) { (void)irk, (void)a, (void)r; }
 static struct ble_keys got_keys;
@@ -1146,6 +1148,7 @@ static void test_gatt_variants(void)
           ble_central_fail() == BLE_CF_NO_MIDI && ble_dgc.gc_no_midi >= 1 && hw.adv_on);
 }
 
+#if BLE_AUX
 static void test_aux(void)
 {
     static const uint8_t cfg[] = {0x00, 0x59, 0x22, 0x0B, 0x00, 0x00};
@@ -1178,6 +1181,7 @@ static void test_aux(void)
     leave();
     ble_gattc_aux_want(0);
 }
+#endif
 
 static void test_endings(void)
 {
@@ -1300,7 +1304,9 @@ int main(void)
     test_no_pairing();
 #endif
     test_gatt_variants();
+#if BLE_AUX
     test_aux();
+#endif
     test_endings();
     test_gatt_malformed();
 #if BLE_CEN_PAIR
