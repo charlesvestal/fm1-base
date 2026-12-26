@@ -34,6 +34,19 @@ BLE_API void ble_gattc_start(void);
 BLE_API void ble_gattc_retry(void);                     /* the link is encrypted: the request that asked again */
 BLE_API int ble_gattc_rx(const uint8_t *p, uint16_t n); /* 1: a PDU for the client (responses, notifications) */
 BLE_API uint16_t ble_gattc_midi(void);                  /* the MIDI I/O value handle once subscribed, else 0 */
+#if BLE_AUX
+/* the aux step (a device's own settings service beside BLE-MIDI, docs/bt/BLE-STACK.md 9.2): the 16-bit service to look for
+ * from the next READY (0: none, no aux step); its step (GA_*), handles and the CCCD write's answer; 1 when
+ * its write handle is known; service i / characteristic i as listed (0: none); bytes to it (0 sent, -1 not ready or too
+ * long, -2 / -3 not now) */
+BLE_API void ble_gattc_aux_want(uint16_t uuid16);
+BLE_API int ble_gattc_aux_state(void);
+BLE_API void ble_gattc_aux_info(uint16_t h[4], uint8_t *cccd_ans, uint8_t *props);
+BLE_API int ble_gattc_aux_ready(void);
+BLE_API int ble_gattc_svc(uint32_t i, uint8_t uuid[16], uint8_t *len, uint16_t *s, uint16_t *e);
+BLE_API int ble_gattc_chr(uint32_t i, uint16_t *uuid, uint8_t *props, uint16_t *val);
+BLE_API int ble_gattc_aux_write(const uint8_t *d, uint16_t n);
+#endif
 BLE_API void ble_gattc_event(uint32_t now);
 /* ble_central.c: the host's side of the central role */
 BLE_API void ble_central_connected(void);

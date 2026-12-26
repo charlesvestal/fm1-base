@@ -117,6 +117,13 @@
 #if BLE_CENTRAL < 0 || BLE_CENTRAL > 3 || BLE_CENTRAL == 2
 #error "BLE_CENTRAL: 0 off, 1 full, 3 minimal"
 #endif
+#ifndef BLE_AUX                          /* the central's aux step: a device's settings service beside BLE-MIDI (app.h APP_BLE_AUX) */
+#ifdef APP_BLE_AUX
+#define BLE_AUX 1
+#else
+#define BLE_AUX 0
+#endif
+#endif
 #ifndef BLE_CEN_PAIR
 #define BLE_CEN_PAIR (BLE_CENTRAL == 1)  /* the central pairs (SMP initiator, LL encryption as master, passkey, RPA search) */
 #endif

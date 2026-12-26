@@ -826,6 +826,32 @@ int plat_ble_rpa_resolve(const uint8_t irk[16], const uint8_t addr[6]) { (void)i
 #else
 static void bdev_report(void) {}
 #endif
+/* the device's settings service (plat.h APP_BLE_AUX): the stand-in has one once READY; writes counted and the last
+ * kept (host tests: "expect aux_writes N") */
+#ifdef APP_BLE_AUX
+static uint16_t baux_want;
+static uint32_t baux_writes;
+static uint8_t baux_last[256];
+static uint32_t baux_last_n;
+void plat_ble_aux_want(uint16_t uuid16) { baux_want = uuid16; }
+int plat_ble_aux_ready(void) { return baux_want && bdev_state == BLE_DEV_READY; }
+int plat_ble_aux_write(const uint8_t *d, uint32_t n)
+{
+    if (!plat_ble_aux_ready() || n > sizeof baux_last)
+        return -1;
+    memcpy(baux_last, d, n);
+    baux_last_n = n;
+    baux_writes++;
+    return 0;
+}
+int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len)
+{
+    if (i != 0 || !plat_ble_aux_ready())
+        return 0;
+    uuid[0] = (uint8_t)baux_want, uuid[1] = (uint8_t)(baux_want >> 8), *len = 2;
+    return 1;
+}
+#endif
 void plat_ble_enable(int on)
 {
     if (!on) {
@@ -3437,6 +3463,12 @@ static int expect(const char *what, const char *val)
         got = ble_state;
     else if (!strcmp(what, "ble_dev"))              /* the Bluetooth MIDI device: BLE_DEV_* (4 connected) */
         got = bdev_state;
+#ifdef APP_BLE_AUX
+    else if (!strcmp(what, "aux_writes"))           /* plat_ble_aux_write calls taken */
+        got = (int)baux_writes;
+    else if (!strncmp(what, "aux_byte", 8))         /* aux_byteN: byte N of the last write */
+        got = (uint32_t)atoi(what + 8) < baux_last_n ? baux_last[atoi(what + 8)] : -1;
+#endif
 #ifdef APP_CPU_KHZ
     else if (!strcmp(what, "cpu_khz"))              /* plat_cpu_khz: the CPU's clock (the host's: 0, none) */
         got = (int)plat_cpu_khz();

@@ -12,3 +12,9 @@ int plat_ble_device_fail(uint32_t *code)
 uint32_t plat_ble_device_flags(void) { return 0; }
 int plat_ble_rpa_resolve(const uint8_t irk[16], const uint8_t addr[6]) { (void)irk, (void)addr; return 0; }
 #endif
+#ifdef APP_BLE_AUX
+void plat_ble_aux_want(uint16_t uuid16) { (void)uuid16; }
+int plat_ble_aux_ready(void) { return 0; }
+int plat_ble_aux_write(const uint8_t *d, uint32_t n) { (void)d, (void)n; return -1; }
+int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len) { (void)i, (void)uuid, (void)len; return 0; }
+#endif

@@ -28,6 +28,28 @@ enum { GE_AUTHEN = 0x05, GE_NOT_SUPP = 0x06, GE_KEY_SIZE = 0x0C, GE_NOT_FOUND = 
 static const uint8_t GC_UUID_MIDI_IO[16] = {0xF3, 0x6B, 0x10, 0x9D, 0x66, 0xF2, 0xA9, 0xA1,
                                             0x12, 0x41, 0x68, 0x38, 0xDB, 0xE5, 0x72, 0x77};
 
+#if BLE_AUX
+/* After READY, with a service asked for, the device's other services (the aux step, BLE_AUX): every primary service listed (ble_gattc_svc), and in the
+ * one with the 16-bit UUID asked for (ble_gattc_aux_want, e.g. a maker's settings service such as M-VAVE's 0xAE40)
+ * its characteristics (ble_gattc_chr): the first that can be written is the aux write handle, the first that notifies
+ * gets its CCCD set and its notifications go to ble_app_aux_rx. Only one request at a time, after MIDI's; an error
+ * or a timeout here ends the aux step alone: MIDI stays as it is. */
+#define GC_NSVC 10u
+#define GC_NCHR 8u
+enum { GA_IDLE, GA_SVC, GA_CHR, GA_DSC, GA_CCCD, GA_DONE };
+static uint16_t gc_aux_want;                   /* the service asked for (0: none, no aux step) */
+static uint8_t gc_cccd_ans;                    /* (the remote's look: the CCCD write's answer) */
+static struct {
+    uint8_t st, n, nc, wr_props, wr_wait;      /* GA_*; services, characteristics listed; the write's properties; a Write
+                                                * Request of ours not yet answered */
+    uint16_t s[GC_NSVC], e[GC_NSVC];
+    uint8_t ulen[GC_NSVC], uuid[GC_NSVC][16];  /* (16-bit UUIDs in the first two octets) */
+    uint16_t c_uuid[GC_NCHR], c_val[GC_NCHR];  /* the aux service's characteristics: 16-bit UUID (0 a 128-bit one), value */
+    uint8_t c_props[GC_NCHR];
+    uint16_t as, ae, wr, ntf, ntf_end, cccd;
+} bga;
+#endif
+
 /* (ble_central.c) */
 static void ble_central_gattc_ready(void);
 static void ble_central_gattc_fail(uint8_t why, uint8_t code);
@@ -247,10 +269,188 @@ static void gc_error(const uint8_t *p)
     }
 }
 
+#if BLE_AUX
+static void ga_done(void) { bga.st = GA_DONE; }
+static void ga_chars(uint16_t from)
+{
+    bga.st = GA_CHR;
+    gc_req_range(0x08, from, bga.ae, 0x2803);
+}
+static void ga_pick(void)                      /* the service's characteristics known: the write one, the notify one */
+{
+    uint32_t i;
+    for (i = 0; i < bga.nc; i++) {
+        if (!bga.wr && (bga.c_props[i] & 0x0Cu))
+            bga.wr = bga.c_val[i], bga.wr_props = bga.c_props[i];
+        if (!bga.ntf && (bga.c_props[i] & 0x10u)) {
+            bga.ntf = bga.c_val[i];
+            bga.ntf_end = i + 1u < bga.nc ? (uint16_t)(bga.c_val[i + 1u] - 2u) : bga.ae;   /* (the next declaration's
+                                                * handle is its value's minus 1) */
+        }
+    }
+    if (!bga.ntf || bga.ntf_end <= bga.ntf) {
+        ga_done();
+        return;
+    }
+    bga.st = GA_DSC;
+    gc_req_range(0x04, (uint16_t)(bga.ntf + 1u), bga.ntf_end, 0);
+}
+static void ga_list_end(void)                  /* every service listed: the one asked for, if there */
+{
+    uint32_t i;
+    for (i = 0; i < bga.n; i++)
+        if (gc_aux_want && bga.ulen[i] == 2u && ble_rd16(bga.uuid[i]) == gc_aux_want) {
+            bga.as = bga.s[i], bga.ae = bga.e[i];
+            ga_chars(bga.as);
+            return;
+        }
+    ga_done();
+}
+static void ga_start(void)
+{
+    bga.st = GA_SVC;
+    gc_req_range(0x10, 1, 0xFFFF, 0x2800);
+}
+static void ga_rsp(uint8_t op, const uint8_t *p, uint16_t n)   /* an answer during the aux step */
+{
+    uint16_t i, el, last = 0;
+    bgc.t_req = 0;
+    if (op == 0x01u && bga.st == GA_CCCD && n == 5u)
+        gc_cccd_ans = p[4] | 0x80u;            /* (the CCCD write refused: its error | 0x80) */
+    if (op == 0x01u) {                         /* Error Response: a list's end (Attribute Not Found), else stop */
+        if (n == 5u && p[1] == bgc.req[0] && p[4] == GE_NOT_FOUND) {
+            if (bga.st == GA_SVC)
+                ga_list_end();
+            else if (bga.st == GA_CHR)
+                ga_pick();
+            else
+                ga_done();
+        } else
+            ga_done();
+        return;
+    }
+    if (op != (uint8_t)(bgc.req[0] + 1u))
+        return;
+    switch (bga.st) {
+    case GA_SVC:                                /* Read By Group Type: start, end, UUID (2 or 16 octets) */
+        el = p[1];
+        for (i = 2; el >= 6u && i + el <= n; i = (uint16_t)(i + el)) {
+            last = ble_rd16(p + i + 2);
+            if (bga.n < GC_NSVC) {
+                bga.s[bga.n] = ble_rd16(p + i), bga.e[bga.n] = last;
+                bga.ulen[bga.n] = (uint8_t)(el - 4u > 16u ? 16u : el - 4u);
+                ble_cpy(bga.uuid[bga.n], p + i + 4, bga.ulen[bga.n]);
+                bga.n++;
+            }
+        }
+        if (!last || last == 0xFFFFu)
+            ga_list_end();
+        else
+            gc_req_range(0x10, (uint16_t)(last + 1u), 0xFFFF, 0x2800);
+        return;
+    case GA_CHR:                                /* Read By Type 0x2803: declaration, properties, value, UUID */
+        el = p[1];
+        for (i = 2; el >= 7u && i + el <= n; i = (uint16_t)(i + el)) {
+            last = ble_rd16(p + i);
+            if (bga.nc < GC_NCHR) {
+                bga.c_props[bga.nc] = p[i + 2];
+                bga.c_val[bga.nc] = ble_rd16(p + i + 3);
+                bga.c_uuid[bga.nc] = el == 7u ? ble_rd16(p + i + 5) : 0u;
+                bga.nc++;
+            }
+        }
+        if (!last || last >= bga.ae)
+            ga_pick();
+        else
+            ga_chars((uint16_t)(last + 1u));
+        return;
+    case GA_DSC:                                /* Find Information: the CCCD */
+        el = p[1] == 1u ? 4u : 18u;
+        for (i = 2; i + el <= n; i = (uint16_t)(i + el)) {
+            last = ble_rd16(p + i);
+            if (el == 4u && ble_rd16(p + i + 2) == 0x2902u) {
+                bga.cccd = last;
+                bga.st = GA_CCCD;
+                bgc.req[0] = 0x12;
+                ble_wr16(bgc.req + 1, last);
+                bgc.req[3] = 0x01, bgc.req[4] = 0x00;
+                bgc.req_n = 5;
+                gc_send();
+                return;
+            }
+        }
+        if (!last || last >= bga.ntf_end)
+            ga_done();
+        else
+            gc_req_range(0x04, (uint16_t)(last + 1u), bga.ntf_end, 0);
+        return;
+    case GA_CCCD:
+        gc_cccd_ans = op;
+        ga_done();
+        return;
+    default:
+        return;
+    }
+}
+#endif
+
 BLE_API void ble_gattc_reset(void)
 {
     ble_zero((uint8_t *)&bgc, sizeof bgc);
+#if BLE_AUX
+    ble_zero((uint8_t *)&bga, sizeof bga);
+#endif
 }
+
+#if BLE_AUX
+/* the aux step: the service to look for (from the next READY on); 0: no aux step, nothing listed */
+BLE_API void ble_gattc_aux_want(uint16_t uuid16) { gc_aux_want = uuid16; }
+BLE_API int ble_gattc_aux_state(void) { return bga.st; }
+/* (the remote's look at the aux step: handles, the CCCD write's answer, an ATT read's answer) */
+BLE_API void ble_gattc_aux_info(uint16_t h[4], uint8_t *cccd_ans, uint8_t *props)
+{
+    h[0] = bga.wr, h[1] = bga.ntf, h[2] = bga.cccd, h[3] = bga.ntf_end;
+    *cccd_ans = gc_cccd_ans, *props = bga.wr_props;
+}
+
+BLE_API int ble_gattc_aux_ready(void) { return bgc.st == G_READY && bga.st == GA_DONE && bga.wr != 0u; }
+/* service i listed: its UUID (len 2 or 16), its handles; 0 = none */
+BLE_API int ble_gattc_svc(uint32_t i, uint8_t uuid[16], uint8_t *len, uint16_t *s, uint16_t *e)
+{
+    if (i >= bga.n)
+        return 0;
+    ble_cpy(uuid, bga.uuid[i], bga.ulen[i]);
+    *len = bga.ulen[i], *s = bga.s[i], *e = bga.e[i];
+    return 1;
+}
+/* characteristic i of the aux service: its 16-bit UUID (0: 128-bit), properties, value handle; 0 = none */
+BLE_API int ble_gattc_chr(uint32_t i, uint16_t *uuid, uint8_t *props, uint16_t *val)
+{
+    if (i >= bga.nc)
+        return 0;
+    *uuid = bga.c_uuid[i], *props = bga.c_props[i], *val = bga.c_val[i];
+    return 1;
+}
+/* bytes to the aux write characteristic: Write Without Response if it has it, else a Write Request (then one at a
+ * time: -3 while the last is unanswered). 0 sent, -1 not ready / too long, -2 no room now. Interrupts held. */
+BLE_API int ble_gattc_aux_write(const uint8_t *d, uint16_t n)
+{
+    uint8_t b[BLE_ATT_MTU_MAX];
+    int cmd = (bga.wr_props & 0x04u) != 0;
+    if (!ble_gattc_aux_ready() || n + 3u > ble_att_mtu() || n + 3u > sizeof b)
+        return -1;
+    if (!cmd && bga.wr_wait)
+        return -3;
+    b[0] = cmd ? 0x52u : 0x12u;
+    ble_wr16(b + 1, bga.wr);
+    ble_cpy(b + 3, d, n);
+    if (!ble_ll_send(L2CAP_CID_ATT, b, (uint16_t)(n + 3u)))
+        return -2;
+    if (!cmd)
+        bga.wr_wait = 1;
+    return 0;
+}
+#endif
 
 /* a link as central is up: MTU first */
 BLE_API void ble_gattc_start(void)
@@ -290,10 +490,28 @@ BLE_API int ble_gattc_rx(const uint8_t *p, uint16_t n)
             BLE_DG(ble_dgc.gc_ntf_rx++);
         if (n >= 3u && bgc.st == G_READY && ble_rd16(p + 1) == bgc.val)
             ble_att_midi_packet(p + 3, (uint16_t)(n - 3u));
+#if BLE_AUX
+        else if (n >= 3u && bgc.st == G_READY && bga.ntf && ble_rd16(p + 1) == bga.ntf)
+            ble_app_aux_rx(p + 3, (uint16_t)(n - 3u));
+#endif
         return 1;
     }
     if (op != 0x01u && (!(op & 1u) || op > 0x19u))
         return 0;                              /* requests and commands: the server's */
+#if BLE_AUX
+    if (bgc.st == G_READY && op == 0x13u && bga.st == GA_DONE) {
+        bga.wr_wait = 0;                       /* (an aux Write Request answered) */
+        return 1;
+    }
+    if (bgc.st == G_READY && op == 0x01u && n == 5u && p[1] == 0x12u && bga.st == GA_DONE) {
+        bga.wr_wait = 0;                       /* (... or refused) */
+        return 1;
+    }
+    if (bgc.st == G_READY && bga.st > GA_IDLE && bga.st < GA_DONE) {
+        ga_rsp(op, p, n);                      /* (the aux step's answer) */
+        return 1;
+    }
+#endif
     if (bgc.st == G_IDLE || bgc.st == G_READY || bgc.st == G_FAIL || bgc.wait_sec || bgc.late_at)
         return 1;                              /* (nothing of ours outstanding) */
     if (op == 0x01u) {
@@ -337,6 +555,10 @@ BLE_API int ble_gattc_rx(const uint8_t *p, uint16_t n)
         gc_step(G_READY);
         BLE_DG(ble_dgc.gc_subscribed++);
         ble_central_gattc_ready();
+#if BLE_AUX
+        if (gc_aux_want)
+            ga_start();                        /* (then the device's other services) */
+#endif
         return 1;
     default:
         return 1;
@@ -346,6 +568,15 @@ BLE_API int ble_gattc_rx(const uint8_t *p, uint16_t n)
 /* each connection event: a request waiting for room, or to be asked again; the 30 s timeout */
 BLE_API void ble_gattc_event(uint32_t now)
 {
+#if BLE_AUX
+    if (bgc.st == G_READY && bga.st > GA_IDLE && bga.st < GA_DONE) {   /* the aux step: room, or its timeout */
+        if (bgc.due)
+            gc_send();
+        else if (bgc.t_req && now - bgc.t_req > BLE_GATTC_TIMEOUT_US)
+            ga_done();
+        return;
+    }
+#endif
     if (bgc.st == G_IDLE || bgc.st == G_READY || bgc.st == G_FAIL || bgc.wait_sec)
         return;
     if (bgc.late_at) {

@@ -70,6 +70,11 @@ enum { BLE_CF_NONE, BLE_CF_LOST, BLE_CF_NO_MIDI, BLE_CF_PAIRING, BLE_CF_AUTH, BL
  * peripheral asks, or wants it), MIDI both ways: BLE_CS_READY. Called like ble_enable (the BLE interrupts held) */
 BLE_API int ble_central_connect(const struct ble_peer *p);
 BLE_API void ble_central_cancel(void);   /* stop initiating, or leave our central link (a peripheral link stays) */
+#if BLE_AUX
+/* the firmware implements: a notification of the device's aux service (ble_gattc_aux_want: the settings service a
+ * maker's device has beside BLE-MIDI, e.g. M-VAVE's 0xAE40), payload only (BLE interrupts' context: copy it) */
+BLE_API void ble_app_aux_rx(const uint8_t *p, uint16_t n);
+#endif
 BLE_API uint8_t ble_central_state(void);
 BLE_API uint8_t ble_central_fail(void);  /* why the last connection out ended before / after READY (BLE_CF_*) */
 BLE_API uint8_t ble_central_code(void);  /* ... its code: the LL reason, the ATT error or the SMP reason */

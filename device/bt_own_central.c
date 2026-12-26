@@ -170,12 +170,63 @@ int plat_ble_device(void)
     }
 }
 
+#if BLE_AUX
+/* a device's settings service (plat.h APP_BLE_AUX; ble_gattc.c's aux step) */
+static uint8_t own_aux_log[640];                 /* the notifications since the remote's last write (for the remote) */
+static volatile uint16_t own_aux_n;
+static uint32_t own_aux_count;
+BLE_API void ble_app_aux_rx(const uint8_t *p, uint16_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n && own_aux_n < sizeof own_aux_log; i++)
+        own_aux_log[own_aux_n++] = p[i];
+    own_aux_count++;
+    app_ble_aux_rx(p, n);
+}
+void plat_ble_aux_want(uint16_t uuid16) { ble_gattc_aux_want(uuid16); }
+int plat_ble_aux_ready(void) { return ble_state == BLE_READY && ble_gattc_aux_ready(); }
+int plat_ble_aux_write(const uint8_t *d, uint32_t n)
+{
+    int r;
+    if (ble_state != BLE_READY || n > 0xFFFFu)
+        return -1;
+    own_held(1);
+    r = ble_gattc_aux_write(d, (uint16_t)n);
+    own_held(0);
+    return r;
+}
+int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len)
+{
+    uint8_t l;
+    uint16_t s, e;
+    if (i < 0 || !ble_gattc_svc((uint32_t)i, uuid, &l, &s, &e))
+        return 0;
+    *len = l;
+    return 1;
+}
+#endif
+
 /* ---- the USB remote (main_fm1.c; tools/fm1_remote.py dev ...): F0 7D 4C 44 cmd [arg] F7
  *   1 scan on  2 scan off  3 the devices found, a line each ("<i> <name>")  4 i: connect  5 disconnect
- *   6 the state ("<BLE_DEV_*> <fail> <code>") */
+ *   6 the state ("<BLE_DEV_*> <fail> <code>")
+ *   with APP_BLE_AUX:  7 the device's services and the aux service's characteristics, a line
+ *   each ("svc <start>-<end> <uuid hex, most significant first>", "chr <uuid16> <props> <handle>", "aux <step>
+ *   <ready> <notifications> <bytes>", then "ntf <hex>" lines)  8 nibbles: bytes to the aux service  9 four nibbles: the
+ *   aux service to look for from the next connection (0: none) */
+#if BLE_AUX
+static char *put_hex(char *q, const uint8_t *d, uint32_t n)
+{
+    static const char H[] = "0123456789ABCDEF";
+    while (n--) {
+        *q++ = H[d[n] >> 4];
+        *q++ = H[d[n] & 15u];
+    }
+    return q;
+}
+#endif
 static void dev_line(const char *t)
 {
-    uint8_t f[48];
+    uint8_t f[BLE_AUX ? 72 : 48];
     uint32_t n = 0;
     f[n++] = 0xF0; f[n++] = 0x7D; f[n++] = 0x4C; f[n++] = 0x44; f[n++] = 0x10;
     while (*t && n < sizeof f - 1u)
@@ -187,7 +238,7 @@ static int dev_frame(const uint8_t *p, uint32_t n)
 {
     static const char *const ST[] = {"off", "scanning", "connecting", "searching", "ready"};
     static const uint8_t end[6] = {0xF0, 0x7D, 0x4C, 0x44, 0x11, 0xF7};
-    char b[40], nm[24], *q;
+    char b[BLE_AUX ? 64 : 40], nm[24], *q;
     int i, rssi, st;
     if (n < 4u || p[0] != 0x7Du || p[1] != 0x4Cu || p[2] != 0x44u)
         return 0;
@@ -240,6 +291,111 @@ static int dev_frame(const uint8_t *p, uint32_t n)
 #endif
         dev_line(b);
         break;
+#if BLE_AUX
+    case 7: {
+        uint8_t u[16], l, pr;
+        uint16_t ss, ee, cu, cv;
+        for (i = 0; ble_gattc_svc((uint32_t)i, u, &l, &ss, &ee); i++) {
+            q = b;
+            for (const char *t = "svc "; *t; )
+                *q++ = *t++;
+            q = put_dec(q, ss);
+            *q++ = '-';
+            q = put_dec(q, ee);
+            *q++ = ' ';
+            q = put_hex(q, u, l);
+            *q = 0;
+            dev_line(b);
+        }
+        for (i = 0; ble_gattc_chr((uint32_t)i, &cu, &pr, &cv); i++) {
+            uint8_t c2[2] = {(uint8_t)cu, (uint8_t)(cu >> 8)};
+            q = b;
+            for (const char *t = "chr "; *t; )
+                *q++ = *t++;
+            q = put_hex(q, c2, 2);
+            *q++ = ' ';
+            q = put_dec(q, pr);
+            *q++ = ' ';
+            q = put_dec(q, cv);
+            *q = 0;
+            dev_line(b);
+        }
+        q = b;
+        for (const char *t = "aux "; *t; )
+            *q++ = *t++;
+        q = put_dec(q, (uint32_t)ble_gattc_aux_state());
+        *q++ = ' ';
+        q = put_dec(q, (uint32_t)ble_gattc_aux_ready());
+        *q++ = ' ';
+        q = put_dec(q, own_aux_count);
+        *q++ = ' ';
+        q = put_dec(q, own_aux_n);
+        *q = 0;
+        dev_line(b);
+        {
+            uint16_t h[4];
+            uint8_t ca, pr2;
+            ble_gattc_aux_info(h, &ca, &pr2);
+            q = b;
+            for (const char *t = "dbg wr "; *t; )
+                *q++ = *t++;
+            q = put_dec(q, h[0]); *q++ = '/'; q = put_dec(q, pr2);
+            for (const char *t = " ntf "; *t; )
+                *q++ = *t++;
+            q = put_dec(q, h[1]); *q++ = ' '; q = put_dec(q, h[2]); *q++ = ' '; q = put_dec(q, h[3]);
+            for (const char *t = " cccd_ans "; *t; )
+                *q++ = *t++;
+            q = put_dec(q, ca);
+#if BLE_DIAG
+            for (const char *t = " wcmd "; *t; )
+                *q++ = *t++;
+            q = put_dec(q, ble_dg.att_wcmd_n);
+            for (const char *t = " ntf_n "; *t; )
+                *q++ = *t++;
+            q = put_dec(q, ble_dg.att_ntf_n);
+            for (const char *t = " err "; *t; )
+                *q++ = *t++;
+            q = put_dec(q, ble_dgc.gc_last_err);
+#endif
+            *q = 0;
+            dev_line(b);
+        }
+        for (i = 0; i < (int)own_aux_n; i += 24) {      /* the notifications' bytes, in order, 24 a line */
+            int j;
+            q = b;
+            for (const char *t = "ntf "; *t; )
+                *q++ = *t++;
+            for (j = i; j < (int)own_aux_n && j < i + 24; j++)
+                q = put_hex(q, own_aux_log + j, 1);
+            *q = 0;
+            dev_line(b);
+        }
+        break;
+    }
+    case 8: {                                     /* bytes to the aux service, two nibbles each (high first) */
+        uint8_t w[200];
+        uint32_t k, m = (n - 5u) / 2u;
+        int r;
+        if (n < 7u || m > sizeof w)
+            break;
+        for (k = 0; k < m; k++)
+            w[k] = (uint8_t)((p[4 + 2 * k] & 15u) << 4 | (p[5 + 2 * k] & 15u));
+        own_aux_n = 0;
+        own_held(1);
+        r = ble_gattc_aux_write(w, (uint16_t)m);
+        own_held(0);
+        q = b;
+        for (const char *t = "write "; *t; )
+            *q++ = *t++;
+        if (r < 0)
+            *q++ = '-', r = -r;
+        q = put_dec(q, (uint32_t)r);
+        *q = 0;
+        dev_line(b);
+        break;
+    }
+    case 9: ble_gattc_aux_want(n >= 7u ? (uint16_t)(p[4] << 12 | p[5] << 8 | p[6] << 4 | (n >= 8u ? p[7] : 0)) : 0); break;
+#endif
     default: break;
     }
     ota_wire_send(end, sizeof end);

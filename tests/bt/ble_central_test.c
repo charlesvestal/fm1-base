@@ -126,6 +126,9 @@ int ble_app_midi_peek(uint32_t *pkt, uint32_t *t)
 void ble_app_midi_pop(void) { out_r++; }
 void ble_app_midi_in(uint32_t pkt, uint16_t ts, uint16_t last) { (void)ts, (void)last, in_pkt[in_n++ % 64] = pkt; }
 void ble_app_state(void) { state_calls++; }
+#if BLE_AUX
+void ble_app_aux_rx(const uint8_t *p, uint16_t n) { (void)p, (void)n; }
+#endif
 void ble_app_bond(const uint8_t rand[8], uint16_t ediv, const uint8_t ltk[16]) { (void)rand, (void)ediv, (void)ltk; }
 void ble_app_peer_id(const uint8_t irk[16], const uint8_t a[6], uint8_t r) { (void)irk, (void)a, (void)r; }
 static struct ble_keys got_keys;
@@ -159,6 +162,8 @@ static struct {
     int smp_st, paired, keys_from_master;
     int cccd, writes, midi_ok;
     uint8_t wcmd[8];
+    int aux_writes;                             /* Write Commands to the battery service's value (the aux test) */
+    uint8_t aux_w[8];
     int ltk_used;
     /* an iPhone app's MIDI characteristic (blell-dev3, docs/BLE-STACK.md §9.2): authenticated encryption needed */
     int mitm_need, iphone, sc_only, io;        /* CCCD only with an authenticated key; its Pairing Response AuthReq 01
@@ -517,6 +522,10 @@ static void p_att_rx(const uint8_t *p, int n)
             r[0] = 0x09, r[1] = 21, r[2] = PH_MIDI_D, r[3] = 0, r[4] = 0x16, r[5] = PH_MIDI_V, r[6] = 0;
             memcpy(r + 7, MIDI_IO, 16);
             p_att(r, 23);
+        } else if (s <= PH_BAT_D && e >= PH_BAT_D) {   /* (the aux test's: 0x2A19, write without response + notify) */
+            r[0] = 0x09, r[1] = 7, r[2] = PH_BAT_D, r[3] = 0, r[4] = 0x14, r[5] = PH_BAT_V, r[6] = 0, r[7] = 0x19;
+            r[8] = 0x2A;
+            p_att(r, 9);
         } else
             p_att_err(0x08, s, 0x0A);
         return;
@@ -555,6 +564,9 @@ static void p_att_rx(const uint8_t *p, int n)
         if (p[1] == PH_MIDI_V) {
             P.writes++;
             memcpy(P.wcmd, p + 3, n - 3 < 8 ? n - 3 : 8);
+        } else if (p[1] == PH_BAT_V) {
+            P.aux_writes++;
+            memcpy(P.aux_w, p + 3, n - 3 < 8 ? n - 3 : 8);
         }
         return;
     default:
@@ -1136,6 +1148,41 @@ static void test_gatt_variants(void)
           ble_central_fail() == BLE_CF_NO_MIDI && ble_dgc.gc_no_midi >= 1 && hw.adv_on);
 }
 
+#if BLE_AUX
+static void test_aux(void)
+{
+    static const uint8_t cfg[] = {0x00, 0x59, 0x22, 0x0B, 0x00, 0x00};
+    uint8_t u[16], l;
+    uint16_t s, e, h[4];
+    int n0, i, svcs = 0, bat = 0;
+    ble_gattc_aux_want(0x180F);                  /* (the fake's battery service stands in for a vendor one) */
+    connect(0);
+    p_events(40);
+    for (i = 0; ble_gattc_svc((uint32_t)i, u, &l, &s, &e); i++)
+        svcs++, bat += l == 2 && u[0] == 0x0F && u[1] == 0x18 && s == PH_BAT && e == PH_BAT_V;
+    {
+        uint8_t ca, pr;
+        ble_gattc_aux_info(h, &ca, &pr);
+    }
+    check("aux: after ready the device's four services listed, the one asked for found, its write handle known; MIDI ready",
+          ble_central_state() == BLE_CS_READY && ble_midi_ready() && svcs == 4 && bat == 1 && ble_gattc_aux_ready() &&
+              h[0] == PH_BAT_V);
+    n0 = P.writes;
+    check("aux: bytes sent as a Write Command to that handle, not to MIDI",
+          ble_gattc_aux_write(cfg, sizeof cfg) == 0 && (p_events(4), P.aux_writes == 1) && !memcmp(P.aux_w, cfg, 6) &&
+              P.writes == n0);
+    leave();
+    ble_gattc_aux_want(0xAE40);                  /* a service the device does not have */
+    connect(0);
+    p_events(40);
+    check("aux: a service the device lacks: not ready, a write refused, MIDI unaffected",
+          ble_central_state() == BLE_CS_READY && ble_midi_ready() && !ble_gattc_aux_ready() &&
+              ble_gattc_aux_write(cfg, sizeof cfg) == -1);
+    leave();
+    ble_gattc_aux_want(0);
+}
+#endif
+
 static void test_endings(void)
 {
     connect(0);
@@ -1257,6 +1304,9 @@ int main(void)
     test_no_pairing();
 #endif
     test_gatt_variants();
+#if BLE_AUX
+    test_aux();
+#endif
     test_endings();
     test_gatt_malformed();
 #if BLE_CEN_PAIR
