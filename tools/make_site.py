@@ -139,7 +139,7 @@ def main(app, pkg, version, out):
         raise SystemExit(f"{pkg}: no update loader in it")
     emu = app / "build" / "emu"
     if not (emu / "app.wasm").exists():
-        raise SystemExit(f"no {emu}/app.wasm: run tools/build.py {app} --web (needs Emscripten)")
+        raise SystemExit(f"no {emu}/app.wasm: run tools/build.py {app} --web (needs Zig: tools/setup_toolchain.sh --only zig)")
     name = f"{file_name}-{re.sub(r'[^A-Za-z0-9.-]', '-', version)}.fwsc"
     if out.exists():
         shutil.rmtree(out)

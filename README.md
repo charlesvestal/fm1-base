@@ -21,12 +21,15 @@ app runs on the computer in the host simulator and in the browser: try the templ
 
 To build for the FM-1 you need JieLi's Linux toolchain and three files of the AC79 SDK. `tools/get_toolchain.sh`
 fetches the latest toolchain into `~/.jieli` (the quick way; set `JIELI_TOOLCHAIN` and `AC79_SDK`). Or pin
-everything: `tools/setup_toolchain.sh` fetches the toolchain, the SDK's three files, Node, osv-scanner and
+everything: `tools/setup_toolchain.sh` fetches the toolchain, the SDK's three files, Zig, Node, osv-scanner and
 fm1-reader into `.toolchain/` in the repository, each checked against the SHA-256 or commit in
 `tools/toolchain.lock` before it is unpacked, and `tools/build.py` finds them there when the variables are unset;
 its `python` step makes `.venv` from `uv.lock` (Pillow pinned, every package by hash: `pyproject.toml`), so
 `.venv/bin/python tools/build.py ...` rasterises the fonts the same on every machine. Any `python3` with Pillow
-still works.
+still works. The browser builds (`--web`, `--rfm1`) need only Zig: its `zig cc` compiles to WebAssembly with a
+wasi-libc it builds from the source it ships, so there is no Emscripten tree and no npm. They have no radio: an app's
+Bluetooth and WiFi there are fm1-base's stand-ins (`host/plat_host.c`), as in the host simulator, never JieLi's
+stack or the own one, and the build says so. The device build keeps the real ones, compiled by JieLi's clang as ever.
 On macOS the toolchain runs in a container (Docker or podman): the image pinned in the lock (distroless's `cc`,
 glibc and libstdc++, and busybox for its keep-alive), one long-lived container a tree, as you, with no network and
 no capabilities. `FM1B_ISOLATE=1` gives each tool a container of its own instead, with the tree read-only and only
@@ -314,7 +317,7 @@ manifest (name, version, licence, the source at its commit), your credits and th
 from your release and put it in the app's firmware folder. The format is RemoteFM1IOS's
 [docs/RFM1-FORMAT.md](https://github.com/Quixotic7/RemoteFM1IOS/blob/main/docs/RFM1-FORMAT.md).
 
-    tools/build.py APP_DIR --rfm1                    # APP_DIR/build/rfm1/ID-dev+COMMIT.rfm1 (emcc, as --web)
+    tools/build.py APP_DIR --rfm1                    # APP_DIR/build/rfm1/ID-dev+COMMIT.rfm1 (zig cc, as --web)
     tools/build.py APP_DIR --rfm1 --release X.Y      # APP_DIR/build/NAME-X.Y.rfm1, beside NAME-X.Y.fwsc
 
 The ID is fm1.toml's `name` in lower case. Without `--release` the version is `dev+` and the app repository's commit.
