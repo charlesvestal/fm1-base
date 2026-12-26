@@ -382,8 +382,26 @@ static uint8_t ba_live;                            /* bt_audio_feed streams (the
 #if BA_KEEP
 #include "bt_keep.c"                               /* the frames kept for the app's render jobs (plat_bta_job*) */
 #endif
-#include "bt_rate.c"                               /* the I2S clock's 44,117.6 Hz to the stream's 44,100 */
+#ifndef FM1B_BTA_SRC
+#define FM1B_BTA_SRC 0                             /* fm1.toml bt_audio_src = true: by the chip's converter */
+#endif
+#if FM1B_BTA_SRC                                   /* the I2S clock's 44,117.6 Hz to the stream's 44,100 */
+#include "fm1_src.h"
+#define BRS_START(in, n, out, room, hist, st) fm1_src_start((in), (n), (out), (room), 2u, 2500u, 2499u, (hist), (st))
+#define BRS_DONE() fm1_src_done()
+#define BRS_END(room, n, left, st) fm1_src_end((room), (n), (left), (st))
+#define BRS_NOW() fm1_ticks()
+#define BRS_TICKS_US FM1_TICKS_PER_US
+#define BRS_MEM IN_POOL
+#include "bt_rate_hw.c"
+_Static_assert(HALF_FRAMES <= BRS_BLOCK, "bt_audio_src: a half of one converter block at most (more: the audio interrupt "
+               "would wait for a job it has just started)");
+#define BA_RATE_LAG (BRS_BLOCK + 12u)              /* frames later: a block, and the converter's own delay */
+#else
+#include "bt_rate.c"
 static struct bt_rate ba_rate;
+#define BA_RATE_LAG 0u
+#endif
 static uint32_t ba_qavg;                           /* the audio packets queued (bt_page.c bp_mq), mean over ~0.7 s, Q8 */
 
 /* how much later than the FM-1's own output the Bluetooth stream leaves us, TIMER4 ticks; -1 not streaming
@@ -393,7 +411,7 @@ static uint32_t ba_qavg;                           /* the audio packets queued (
 static int32_t bta_lat_t(void)
 {
     uint32_t pk = (bp.slots5 == 2u ? BA_MFRAMES : 1u) * BT_SBC_SAMPLES_PER_FRAME;
-    int32_t smp = (int32_t)(pk / 2u + ((ba_qavg * pk) >> 8)) - HALF_FRAMES;
+    int32_t smp = (int32_t)(pk / 2u + BA_RATE_LAG + ((ba_qavg * pk) >> 8)) - HALF_FRAMES;
     return ba_live ? (int32_t)(((int64_t)smp * SY_TPS_Q8) >> 8) : -1;
 }
 static void ba_media_send(const uint8_t *sbc_frame, uint32_t sbc_len, uint32_t frames)   /* one L2CAP frame, whole */
@@ -439,6 +457,21 @@ static void ba_sbc_out(const uint8_t *frame, uint32_t slen)   /* an encoded fram
     }
 }
 
+static void ba_pcm_full(void)                      /* ba_pcm_acc holds a frame's samples: kept for a job, or encoded and sent */
+{
+    uint8_t frame[128];
+    ba_pcm_cnt = 0;
+#if BA_KEEP
+    if (ba_keep_add(ba_pcm_acc))                   /* kept for the next render's jobs (its PCM copied) */
+        return;
+    ba_keep_flush();                               /* (not kept: the kept ones first, in order) */
+#endif
+    ba_sbc_out(frame, bt_sbc_encode(&ba_sbc, ba_pcm_acc, frame));
+#if BA_KEEP
+    ba_feed_enc++;
+#endif
+}
+
 int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.c mutes the FM-1's own output) */
 {
     uint32_t i;
@@ -457,7 +490,11 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
     if (!ba_live) {
         ba_sbc_init_done = 0;                      /* (set again: another device may have agreed other settings) */
         ba_qavg = (bp_mq.w - bp_mq.r) << 8;        /* (the mean from the depth now) */
+#if FM1B_BTA_SRC
+        brs_reset();
+#else
         bt_rate_init(&ba_rate);
+#endif
         BP_PACE_NEW();                             /* (a new stream: its buffer fills first, bt_pace.c) */
     }
     ba_live = 1;
@@ -478,24 +515,24 @@ int bt_audio_feed(const int32_t *q15_pcm, uint32_t n)   /* 1: it streams (audio.
         int32_t r = q15_pcm[2u * i + 1u];
         if (l < -32768) l = -32768; else if (l > 32767) l = 32767;
         if (r < -32768) r = -32768; else if (r > 32767) r = 32767;
+#if FM1B_BTA_SRC
+        if (!brs.n) {                              /* a block begins: the last one's frames, converted */
+            const int16_t *p;
+            uint32_t j, k = brs_take(&p);
+            for (j = 0; j < k; j++) {
+                ba_pcm_acc[2u * ba_pcm_cnt] = p ? p[2u * j] : 0;
+                ba_pcm_acc[2u * ba_pcm_cnt + 1u] = p ? p[2u * j + 1u] : 0;
+                if (++ba_pcm_cnt >= BT_SBC_SAMPLES_PER_FRAME)
+                    ba_pcm_full();
+            }
+        }
+        brs_put(l, r);
+#else
         if (!bt_rate_put(&ba_rate, l, r, &ba_pcm_acc[2u * ba_pcm_cnt]))
             continue;
-        ba_pcm_cnt++;
-        if (ba_pcm_cnt >= BT_SBC_SAMPLES_PER_FRAME) {
-            uint8_t frame[128];
-#if BA_KEEP
-            if (ba_keep_add(ba_pcm_acc)) {             /* kept for the next render's jobs (its PCM copied) */
-                ba_pcm_cnt = 0;
-                continue;
-            }
-            ba_keep_flush();                       /* (not kept: the kept ones first, in order) */
+        if (++ba_pcm_cnt >= BT_SBC_SAMPLES_PER_FRAME)
+            ba_pcm_full();
 #endif
-            ba_sbc_out(frame, bt_sbc_encode(&ba_sbc, ba_pcm_acc, frame));
-#if BA_KEEP
-            ba_feed_enc++;
-#endif
-            ba_pcm_cnt = 0;
-        }
     }
     return 1;
 }
