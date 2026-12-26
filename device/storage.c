@@ -315,9 +315,12 @@ static void st_pool_read(void)
                 st_ps[i].st = ST_PS_BROKEN;
     }
 }
+/* the pooled objects saved since st_pool_room was last asked (a bit each, the first 32): the app asks before a save of
+ * several objects, and until all are written the copies they replace are the ones it would fall back to */
+static uint32_t st_pool_saved;
 /* how good a sector is to write object obj's next copy into (st_pool_read first): 0 erased or broken, 1 an older
- * copy of obj's own, 2 another object's with two newer, 3 another's previous copy; 0xFF none (a current copy, unread,
- * or past the pool's end) */
+ * copy of obj's own, 2 another object's with two newer, 3 another's previous copy, 4 one replaced in this same save
+ * (st_pool_saved); 0xFF none (a current copy, unread, or past the pool's end) */
 static uint32_t st_pool_rank(uint32_t obj, uint32_t i)
 {
     const st_ps_t *t = &st_ps[i];
@@ -330,7 +333,12 @@ static uint32_t st_pool_rank(uint32_t obj, uint32_t i)
         newer += st_ps[j].st == ST_PS_COPY && st_ps[j].type == t->type && st_ps[j].seq > t->seq;
     if (!newer)
         return 0xFFu;
-    return t->type == obj ? 1u : newer >= 2u ? 2u : 3u;
+    if (t->type == obj)
+        return 1u;
+    if (newer >= 2u)
+        return 2u;
+    newer = t->type - APP_STORE_POOL_OBJ0;
+    return newer < 32u && st_pool_saved >> newer & 1u ? 4u : 3u;
 }
 static int st_pool_pick(uint32_t obj)               /* the best sector for obj's next copy, -1 none */
 {
@@ -349,6 +357,7 @@ static int st_pool_pick(uint32_t obj)               /* the best sector for obj's
 static int st_pool_room(void)
 {
     int n = 0;
+    st_pool_saved = 0;
     st_pool_read();
     for (uint32_t i = 0; i < APP_STORE_POOL_N; i++)
         n += st_pool_rank(0xFFFFu, i) != 0xFFu;
@@ -440,7 +449,31 @@ static int st_save(uint32_t obj, const void *src, uint32_t len)
         if (st_head(obj, c, &chk) || chk.seq != h.seq || st_body(obj, c, &chk))
             return -7;
     }
+#ifdef APP_STORE_POOL
+    if (st_pooled(obj) && obj - APP_STORE_POOL_OBJ0 < 32u)
+        st_pool_saved |= 1u << (obj - APP_STORE_POOL_OBJ0);
+#endif
     return 0;
+}
+
+/* the current copy taken away, so the one before it is the current one again: a save of several objects was cut off or
+ * failed, and the app goes back to its last whole save (else the next save could overwrite those copies, and one cut
+ * off too would leave no whole save). Nothing without a copy before it. 0 = done or nothing to do */
+static int st_revert(uint32_t obj)
+{
+    st_hdr_t h;
+    int cur = st_current(obj, &h), prev = !cur;
+    if (cur < 0)
+        return 0;
+#ifdef APP_STORE_POOL
+    if (st_pooled(obj)) {
+        if (st_pool_find(obj, &h, h.seq) < 0)
+            return 0;
+    } else
+#endif
+    if (st_head(obj, (uint32_t)prev, &h) || st_body(obj, (uint32_t)prev, &h))
+        return 0;
+    return st_erase(st_sector(obj, (uint32_t)cur));
 }
 
 /* the copy before the current one (A/B: the other; the pool: the next older valid one): a stream torn across objects

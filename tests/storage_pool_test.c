@@ -170,6 +170,141 @@ static int tail_clear(void)                         /* no copy left past the poo
     return 1;
 }
 
+/* a project as LOOM-8 saves it: its first PARTS objects, each holding the save's number; it loads when some choice of
+ * each part's current or previous copy is all of one save (project.c). A load that needed a previous copy takes the
+ * newer ones away (st_revert), so the last whole save's copies are the current ones again. As the app, a save that
+ * the pool has no room for (st_pool_room) is not started */
+#define PARTS 4
+#define PART_LEN 300                                   /* (two pages: a save is 4 writes a part) */
+#define PROJ_WRITES (PARTS * 4)
+#define POOL_LEN (APP_STORE_POOL_N * ST_SECTOR)
+static uint8_t part[ST_PAYLOAD_MAX];
+static int proj_save(uint32_t o0, uint32_t gen)       /* 0 saved, else cut */
+{
+    if (st_pool_room() < PARTS)
+        return 1;
+    for (uint32_t k = 0; k < PARTS; k++) {
+        fill(part, PART_LEN, gen * 8u + k);
+        part[0] = (uint8_t)gen, part[1] = (uint8_t)k;
+        if (st_save(o0 + k, part, PART_LEN))
+            return 1;
+    }
+    return 0;
+}
+static int proj_load(uint32_t o0)                     /* the save it loads as, -1 none */
+{
+    int g[PARTS][2];
+    for (uint32_t k = 0; k < PARTS; k++) {
+        g[k][0] = st_load(o0 + k, part, sizeof part) == PART_LEN && part[1] == k ? part[0] : -1;
+        g[k][1] = st_load_prev(o0 + k, part, sizeof part) == PART_LEN && part[1] == k ? part[0] : -1;
+    }
+    for (int b = 0; b <= PARTS; b++)
+        for (uint32_t m = 0; m < 1u << PARTS; m++) {
+            int ok = __builtin_popcount(m) == b && g[0][m & 1u] >= 0;
+            for (uint32_t k = 1; k < PARTS && ok; k++)
+                ok = g[k][m >> k & 1u] == g[0][m & 1u];
+            if (!ok)
+                continue;
+#ifndef NO_REVERT
+            for (uint32_t k = 0; k < PARTS; k++)
+                if (m >> k & 1u)
+                    st_revert(o0 + k);
+#endif
+            return g[0][m & 1u];
+        }
+    return -1;
+}
+/* a save, or two in a row, cut off at every place (and the taking away cut too): the project is always a whole save.
+ * others: other objects in the pool, others_prev of them with a previous copy */
+static void proj_cuts(const char *what, uint32_t others, uint32_t others_prev, int last, int twice)
+{
+    static uint8_t base[POOL_LEN], once[POOL_LEN];
+    uint8_t *pool = nor + APP_STORE_POOL_BASE;
+    const uint32_t o0 = OBJ_PROJ0, q0 = OBJ_PROJ0 + PROJ_NOBJ;
+    int lost = 0, runs = 0, unsaved = 0;
+    fail_after = -1;
+    memset(nor, 0xFF, sizeof nor);
+    st_pool_scan = APP_STORE_POOL_N;
+    unsaved += proj_save(o0, 1);
+    for (uint32_t k = 0; k < others; k++)
+        fill(part, PART_LEN, 900u + k), unsaved += st_save(q0 + k, part, PART_LEN) != 0;
+    if (last)                                         /* (the others saved after ours: they take our previous copies) */
+        unsaved += proj_save(o0, 2);
+    for (uint32_t k = 0; k < others_prev; k++)        /* (these with a previous copy) */
+        fill(part, PART_LEN, 950u + k), unsaved += st_save(q0 + k, part, PART_LEN) != 0;
+    if (!last)
+        unsaved += proj_save(o0, 2);
+    memcpy(base, pool, POOL_LEN);
+    for (int i = 0; i <= PROJ_WRITES; i++) {
+        int done1;
+        memcpy(pool, base, POOL_LEN);
+        fail_after = i;
+        done1 = !proj_save(o0, 3);
+        fail_after = -1;
+        memcpy(once, pool, POOL_LEN);
+        if (!twice) {
+            int g = proj_load(o0);
+            runs++, lost += g != 3 && (done1 || g != 2);
+        }
+        for (int c = -1; twice && c < PARTS; c++)     /* the load after it, cut at its c'th erase (-1: not) */
+            for (int j = 0; j <= PROJ_WRITES; j++) {
+                int g;
+                memcpy(pool, once, POOL_LEN);
+                if (c >= 0) {
+                    fail_after = c;
+                    proj_load(o0);
+                    fail_after = -1;
+                }
+                proj_load(o0);
+                fail_after = j;
+                proj_save(o0, 4);
+                fail_after = -1;
+                g = proj_load(o0);
+                runs++, lost += g < 2;
+            }
+    }
+    printf("  %d runs, %d lost, %d not saved\n", runs, lost, unsaved);
+    check(what, runs > PROJ_WRITES && !lost && !unsaved);
+}
+
+/* random histories: two projects and single objects saved in turn, cut off now and then; after each, both projects load
+ * as their last whole save or the one cut off */
+static void proj_random(void)
+{
+    uint32_t rng = 7;
+    int lost = 0, cuts = 0, full = 0, last[2] = {-1, -1};
+    memset(nor, 0xFF, sizeof nor);
+    st_pool_scan = APP_STORE_POOL_N;
+    for (int n = 1; n < 6000; n++) {
+        const uint32_t w = (rng = rng * 1103515245u + 12345u) >> 16, r = (rng = rng * 1103515245u + 12345u) >> 16;
+        fail_after = r % 3u ? -1 : (int)(r / 3u % PROJ_WRITES);
+        if (w % 3u < 2u) {
+            const uint32_t p = w % 3u, o0 = OBJ_PROJ0 + p * PROJ_NOBJ;
+            const int gen = n % 250;
+            int g, rc;
+            if (st_pool_room() < PARTS) {
+                full++;
+                continue;
+            }
+            rc = proj_save(o0, (uint32_t)gen);
+            cuts += rc;
+            fail_after = -1;
+            g = proj_load(o0);
+            lost += rc ? g != gen && g != last[p] : g != gen;
+            last[p] = g;
+        } else {                                      /* (the third project's objects, alone: some emptied) */
+            fail_after = -1;
+            fill(part, PART_LEN, (uint32_t)n);
+            st_save(OBJ_PROJ0 + 2u * PROJ_NOBJ + (w >> 4) % PROJ_NOBJ, part, w >> 8 & 3u ? PART_LEN : 0u);
+        }
+        for (uint32_t p = 0; p < 2u; p++)             /* (the other project whole too) */
+            if (proj_load(OBJ_PROJ0 + p * PROJ_NOBJ) != last[p])
+                lost++, last[p] = proj_load(OBJ_PROJ0 + p * PROJ_NOBJ);
+    }
+    printf("  %d cut, %d refused (no room), %d lost\n", cuts, full, lost);
+    check("projects saved in random order with random cuts: always whole", cuts > 500 && !lost);
+}
+
 int main(void)
 {
     static uint8_t a[ST_PAYLOAD_MAX], b[ST_PAYLOAD_MAX], got[ST_PAYLOAD_MAX];
@@ -228,13 +363,13 @@ int main(void)
     printf("-- saves in the pool\n");
     old_layout();
     st_pool_boot();
-    fill(a, 3000, 1);
+    fill(a, PART_LEN, 1);
     fill(b, 2000, 2);
     o = OBJ_PROJ0 + 3;
-    check("save a new object", st_save(o, a, 3000) == 0 && loads_as(o, a, 3000));
+    check("save a new object", st_save(o, a, PART_LEN) == 0 && loads_as(o, a, PART_LEN));
     check("save it again: the new loads, the previous is the old", st_save(o, b, 2000) == 0 && loads_as(o, b, 2000) &&
-                                                                     st_load_prev(o, got, sizeof got) == 3000 &&
-                                                                     !memcmp(got, a, 3000));
+                                                                     st_load_prev(o, got, sizeof got) == PART_LEN &&
+                                                                     !memcmp(got, a, PART_LEN));
     want_len[o] = 2000;
     memcpy(want[o], b, 2000);
     check("the others as they were", all_load());
@@ -329,5 +464,15 @@ int main(void)
         check("4000 random saves with cuts: every object as last saved", ok);
     }
     printf(bad ? "STORAGE POOL TESTS FAILED\n" : "storage pool tests passed\n");
+    proj_random();
+    for (int twice = 0; twice < 2; twice++) {
+        static const uint8_t FILL[5][3] = {{0, 0, 0}, {6, 3, 0}, {8, 4, 0}, {12, 0, 0}, {12, 4, 1}};
+        for (int n = 0; n < 5; n++) {
+            char t[72];
+            snprintf(t, sizeof t, "a project, %u of others' (%u previous%s), %s cut: whole", FILL[n][0], FILL[n][1],
+                     FILL[n][2] ? ", last" : "", twice ? "two saves" : "a save");
+            proj_cuts(t, FILL[n][0], FILL[n][1], FILL[n][2], twice);
+        }
+    }
     return bad != 0;
 }
