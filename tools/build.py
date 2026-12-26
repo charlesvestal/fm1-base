@@ -369,6 +369,9 @@ app.h); the build prints what it has.
                              wifi/wifi_ap.c, wifi_ap_dhcp.c; FM1B_WIFI_AP, plat_wifi_ap_*): WPA2-PSK, up to 4 clients,
                              DHCP on 192.168.4.0/24, Link (with link) over it; WIFI_MODE_AP / WIFI_MODE_AP_MAN. With no
                              typed password, one made for the FM-1 at random and kept (plat_wifi_ap_default_key)
+  wifi_ap_power_save = 2     with wifi_ap = true: power save for dozing clients (FM1B_WIFI_AP_PSQ): up to that many frames
+                             (1..8, 576 B each, in the access point's memory) held for a phone or laptop that dozes
+                             between beacons, the beacon's TIM, PS-Poll. Off by default (true: 2)
   wifi_jank = true           with wifi_stack = "own": MODE JANK (FM1B_WIFI_JANK, wifi/wifi_jank.h), the FM-1s of a group on
                              one channel with no access point. Its frames are open (no keys): anyone in range can read
                              them and send into the group, so it is off by default
@@ -508,6 +511,7 @@ WIFI = False                        # fm1.toml wifi = true (JieLi's WiFi librari
 WIFI_OWN = False                    # fm1.toml wifi = true, wifi_stack = "own" (wifi/, device/wifi_own.c)
 LINK = False                        # fm1.toml link = true (link/, with WIFI_OWN)
 WIFI_AP = False                     # fm1.toml wifi_ap = true (MODE AP: device/wifi_own_ap.c, with WIFI_OWN)
+WIFI_AP_PSQ = 0                     # fm1.toml wifi_ap_power_save = N: frames held for dozing clients (0: off)
 CPU2 = False                        # fm1.toml cpu2 = true (FM1B_CPU2=0 / 1 in the environment: without / with)
 STEM = None                         # the build's file names: NAME, or NAME-usb (--no-ble)
 BT_SYMS = ("btstack_init", "bt_ble_init", "bt_max_pwr_set", "le_controller_set_mac", "lmp_set_sniff_disable",
@@ -1449,6 +1453,8 @@ def wifi_own_flags(host=False):
         f += ["-DFM1B_LINK=1", *I(SRC / "link")]
     if WIFI_AP:
         f.append("-DFM1B_WIFI_AP=1")
+        if WIFI_AP_PSQ:                             # power save: frames held for dozing clients (device/wifi_own_ap.c)
+            f.append(f"-DFM1B_WIFI_AP_PSQ={WIFI_AP_PSQ}")
     if CONF.get("wifi_jank"):                       # MODE JANK: open frames, no keys (plat.h FM1B_WIFI_JANK)
         f.append("-DFM1B_WIFI_JANK=1")
     if CONF.get("usb_net"):                         # the USB network adapter (plat.h plat_usb_net_*)
@@ -2586,7 +2592,7 @@ def build_rfm1():
 
 
 def main():
-    global PRODUCT, VERSION, RELEASE, APP, OUT, GEN, LDR, ROOT, CONF, NAME, BLE, OWN, WIFI, WIFI_OWN, LINK, WIFI_AP, CPU2, STEM, OPEN
+    global PRODUCT, VERSION, RELEASE, APP, OUT, GEN, LDR, ROOT, CONF, NAME, BLE, OWN, WIFI, WIFI_OWN, LINK, WIFI_AP, WIFI_AP_PSQ, CPU2, STEM, OPEN
     ap = argparse.ArgumentParser()
     ap.add_argument("app", type=Path, help="the app's directory (with fm1.toml)")
     ap.add_argument("--release", metavar="X.Y[.Z]", help="release build: identity id_prefix + XXYYZZ, version string X.Y[.Z]")
@@ -2630,6 +2636,16 @@ def main():
             raise SystemExit(f"fm1.toml {key} = true: with wifi = true and wifi_stack = \"own\"")
     LINK = WIFI_OWN and bool(CONF.get("link"))
     WIFI_AP = WIFI_OWN and bool(CONF.get("wifi_ap"))
+    v = CONF.get("wifi_ap_power_save", 0)
+    if v is True:
+        v = 2
+    if v is False:
+        v = 0
+    if not isinstance(v, int) or not 0 <= v <= 8:
+        raise SystemExit("fm1.toml wifi_ap_power_save: a number of frames held, 1..8 (true: 2), or 0 / false: off")
+    if v and not WIFI_AP:
+        raise SystemExit("fm1.toml wifi_ap_power_save: with wifi_ap = true (the FM-1 as the access point)")
+    WIFI_AP_PSQ = v
     if LINK and CONF.get("licence") not in ("GPL-3.0-only", "GPL-3.0-or-later"):
         raise SystemExit("fm1.toml link = true: Ableton Link (link/) is GPL-3.0-only, so the firmware as a whole is: "
                          "say licence = \"GPL-3.0-only\" (or \"GPL-3.0-or-later\") in fm1.toml (LICENSING.md)")
