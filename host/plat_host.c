@@ -644,7 +644,8 @@ static int usbh_expect(const char *what, int *got)    /* the model's state for e
 }
 uint32_t plat_midi_ago(int port, int out)
 {
-    return port < 0 || port >= NPORTS || !midi_t[port][!!out] ? 0xFFFFFFFFu : plat_ms() - midi_t[port][!!out];
+    uint32_t t = port < 0 || port >= NPORTS ? 0 : midi_t[port][!!out], ago = plat_ms() - t;
+    return !t ? 0xFFFFFFFFu : (int32_t)ago < 0 ? 0 : ago;    /* (| 1u: the stamp can be 1 ms ahead) */
 }
 static uint32_t midi_in_from;
 uint32_t plat_midi_in_from(void) { return midi_in_from; }

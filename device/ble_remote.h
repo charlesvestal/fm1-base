@@ -82,7 +82,7 @@ static uint8_t br_to_link(void)
 {
     if (br.route)
         return 1;
-    return br.seen && fm1_ms - br.seen < BR_KEEP_MS && ble_midi_connected(0) &&
+    return br.seen && (int32_t)(fm1_ms - br.seen) < (int32_t)BR_KEEP_MS && ble_midi_connected(0) &&
            (!(usb.config && !usb.suspended) || !br.usb_seen || (int32_t)(br.seen - br.usb_seen) > 0);
 }
 static int br_hook(const uint8_t *p, uint32_t n)
