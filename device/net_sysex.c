@@ -50,7 +50,7 @@ static int nx_on(void)
 {
     if (nx.route)
         return 1;
-    return nx.have && wr_live(nx.peer) && fm1_ms - nx.seen < WR_PEER_MS &&
+    return nx.have && wr_live(nx.peer) && (int32_t)(fm1_ms - nx.seen) < (int32_t)WR_PEER_MS &&   /* (signed: seen may be 1 ms ahead) */
            (!(usb.config && !usb.suspended) || !nx.usb_seen || (int32_t)(nx.seen - nx.usb_seen) > 0);
 }
 

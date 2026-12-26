@@ -174,6 +174,8 @@ run card-files sh -c "FM1B_CARD_FILES=1 $PY tools/build.py examples/sd --host >/
 run drive-files node tests/drive_files_web_test.mjs
 # the remote over Bluetooth (device/ble_remote.h): SysEx packets from the link into a frame, answers into packets
 run ble-remote sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -o $OUT/ble_remote_test tests/ble_remote_test.c && $OUT/ble_remote_test"
+# whose the app's SysEx answers are, a Wi-Fi peer's or USB's (device/net_sysex.c)
+run net-sysex sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/net_sysex_test tests/net_sysex_test.c && $OUT/net_sysex_test"
 # the Wi-Fi remote (device/wifi_remote.c): pairing by the code on the screen, then MIDI, the mirror's and the app's frames
 run wifi-remote sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/wifi_remote_test tests/wifi_remote_test.c && $OUT/wifi_remote_test"
 # ... and built without wifi_ap (plat_wifi_ap_* not defined): how to join is never shown

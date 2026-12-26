@@ -35,7 +35,7 @@ static uint8_t mr_via_net;                            /* the viewer's link: 0 US
 /* the viewers: the paired peers (wifi_remote.c) that asked lately, several at once (a computer and a tablet), each
  * sent every datagram. The same numbers to all: each drops what it has had */
 static uint32_t mw_heard;                             /* plat_ms of the last request from any viewer on Wi-Fi */
-static int mwn_viewer(uint32_t i) { return wr_p[i].ip && wr_p[i].view && plat_ms() - wr_p[i].view <= MW_VIEWER_MS; }
+static int mwn_viewer(uint32_t i) { return wr_p[i].ip && wr_p[i].view && (int32_t)(plat_ms() - wr_p[i].view) <= (int32_t)MW_VIEWER_MS; }
 static uint32_t mwn_viewers(void)
 {
     uint32_t i, n = 0;
