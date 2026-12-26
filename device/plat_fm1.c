@@ -243,6 +243,7 @@ uint32_t plat_sysex_room(void)
     return !usb.config || usb.suspended || sx_busy ? 0u : (SXQ - (so_w - so_r)) * 3u;   /* (3 bytes a USB-MIDI packet) */
 }
 uint32_t plat_sysex_queued(void) { return (so_w - so_r) * 3u; }
+void plat_sysex_take(void) { sx_collect = 0; }   /* (usb.c: the frame being read is not queued; its F7 finds nothing to queue) */
 uint32_t plat_usb_session(void) { return usb.config ? usb.resets + 1u : 0u; }   /* (usb.c counts the bus resets) */
 int plat_usb_alive(void) { return usb.config && !usb.suspended; }   /* (usb.config stays set when the cable is pulled; usb.suspended says the bus went idle) */
 /* a stream: usb.c's SysEx ring held (sx_busy: ep1_tx sends no note, ann_wire_send waits) from begin to end, a USB-MIDI
