@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-only
+/* SPDX-License-Identifier: GPL-3.0-only OR MPL-2.0
  * Copyright (C) 2026 w0ts */
 /* The app's SysEx over the Wi-Fi (the Wi-Fi remote's link, wifi_remote.c: fm1.toml wifi_remote = true, for an app with
  * APP_SYSEX): a computer on the same network talks to the app as over USB-MIDI, while the USB port is busy (a host
