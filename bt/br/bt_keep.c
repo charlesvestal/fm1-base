@@ -14,7 +14,8 @@
  * on a line of 32 bytes (BA_LINE: the alignment felucca-bsp's fm1_cpu1.h gives its mailbox, "a cache line of their
  * own"), not bytes packed into one block. A flag has the one writer that is its core (felucca-bsp's rule, fm1_cpu1.h: a
  * single writer for each word); turn has two by Peterson's design, busy and done have the core that holds the claim, one
- * at a time. The lock has not run on two real cores yet.
+ * at a time. The first core waits BA_LOCK_SPINS turns at most, then encodes nothing in that job: a second core that
+ * stopped while holding the lock must not keep the render's interrupt from plat_cpu2_wait, which notices the failure.
  * Needs from the includer: IN_POOL, bt_sbc_encode and ba_sbc, ba_sbc_out(frame, len); BA_CORE() (0 or 1: the calling core)
  * and BA_SYNC() (a barrier between the cores' reads and writes) where there are two cores */
 #ifndef BA_CORE
@@ -25,6 +26,10 @@
 #endif
 #ifndef BA_LINE
 #define BA_LINE 32u                                 /* the data cache line, bytes (felucca-bsp fm1_cpu1.h: its mailbox words) */
+#endif
+#ifndef BA_LOCK_SPINS
+#define BA_LOCK_SPINS 4096u                         /* the first core's wait for the lock at most, in turns (the other holds
+                                                    * it for a few instructions: far past that, it has stopped) */
 #endif
 #ifndef BA_ENCODE
 #define BA_ENCODE(pcm, out) bt_sbc_encode(&ba_sbc, (pcm), (out))
@@ -42,14 +47,22 @@ static ba_word ba_keep_flag[2], ba_keep_turn;      /* the claim's lock: a flag a
 static uint32_t ba_feed_enc;                       /* frames encoded here at the feed, on CPU0 after the render (not a job;
                                                     * plat_bta_job_inline: the app's CPU TIMES) */
 
-static void ba_keep_lock(uint32_t c)
+static int ba_keep_lock(uint32_t c)                /* 1 taken; 0 given up (the first core only), its own flag let go as if
+                                                    * it never asked */
 {
-    uint32_t o = c ^ 1u;
+    uint32_t o = c ^ 1u, n = 0;
     ba_keep_flag[c].v = 1u;
     ba_keep_turn.v = o;
     BA_SYNC();
-    while (ba_keep_flag[o].v && ba_keep_turn.v == o)
+    while (ba_keep_flag[o].v && ba_keep_turn.v == o) {
         BA_SYNC();
+        if (c == 0u && ++n >= BA_LOCK_SPINS) {
+            ba_keep_flag[c].v = 0u;
+            BA_SYNC();
+            return 0;
+        }
+    }
+    return 1;
 }
 static void ba_keep_unlock(uint32_t c)
 {
@@ -75,10 +88,11 @@ static uint32_t ba_keep_cnt(uint32_t n)            /* a count read from the shar
 }
 
 static int ba_keep_one(void)                       /* the next kept frame encoded (a job: either core; or the feed): 1; 0 when
-                                                    * none is left or one is in flight (nothing done) */
+                                                    * none is left, one is in flight or the lock was given up (nothing done) */
 {
     uint32_t c = BA_CORE() & 1u, k = 0, d;
-    ba_keep_lock(c);
+    if (!ba_keep_lock(c))
+        return 0;
     d = ba_keep_done.v;
     if (!ba_keep_busy.v && d < ba_keep_cnt(ba_keep_n)) {   /* (the index bound: d < BA_KEEP) */
         ba_keep_busy.v = 1u;
