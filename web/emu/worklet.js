@@ -40,6 +40,7 @@ class Fm1 extends AudioWorkletProcessor {
           return 0;
         },
         fd_write: (fd, iov, n, out) => { new DataView(this.mem.buffer).setUint32(out, 0, true); return 0; },
+        fd_prestat_get: () => 8,                      // (no folders: WASI's EBADF; 0 would be one, without end)
         proc_exit: () => {},
       };
       const stub = new Proxy(wasi, { get: (t, k) => (k in t ? t[k] : () => 0) });
