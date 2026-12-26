@@ -174,6 +174,10 @@ run card-files sh -c "FM1B_CARD_FILES=1 $PY tools/build.py examples/sd --host >/
 run drive-files node tests/drive_files_web_test.mjs
 # the remote over Bluetooth (device/ble_remote.h): SysEx packets from the link into a frame, answers into packets
 run ble-remote sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -o $OUT/ble_remote_test tests/ble_remote_test.c && $OUT/ble_remote_test"
+# the Wi-Fi remote (device/wifi_remote.c): pairing by the code on the screen, then MIDI, the mirror's and the app's frames
+run wifi-remote sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/wifi_remote_test tests/wifi_remote_test.c && $OUT/wifi_remote_test"
+# ... and built without wifi_ap (plat_wifi_ap_* not defined): how to join is never shown
+run wifi-remote-no-ap sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function -DFM1B_WIFI_AP=0 -o $OUT/wifi_remote_noap_test tests/wifi_remote_test.c && $OUT/wifi_remote_noap_test"
 run storage-pool sh -c "$CC -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/storage_pool_test \
     tests/storage_pool_test.c && $OUT/storage_pool_test"     # the pool (APP_STORE_POOL): the move, saves, cuts
 # the same with app.h APP_STORE_BOUNCE: the boot's move, the placeholders and the previous copy through the one page

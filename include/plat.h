@@ -404,6 +404,24 @@ int plat_net_task(void (*fn)(void *), void *arg, const char *name);   /* a task 
 #ifndef FM1B_WIFI_OWN
 #define FM1B_WIFI_OWN 0
 #endif
+/* The Wi-Fi remote's way in (fm1.toml wifi_remote = true, device/wifi_remote.c, docs/wifi/REMOTE.md): a device not
+ * paired yet waits a minute. By default the panel's PLAY held 2 s lets it in; an app whose PLAY held is its own
+ * defines APP_WIFI_ADMIT (app.h) and lets it in from its own UI. Main loop only. (Without the option: none waits.)
+ *   int plat_wifi_remote_waiting(void)  1 while a device waits to be let in
+ *   int plat_wifi_remote_admit(void)    let that device in: 1 done, 0 none waiting
+ *   void plat_wifi_remote_show_join(void)  how to join the FM-1's own network (its name and password) on the screen
+ *                                       for 30 s, as PLAY held 2 s with nobody waiting does: only with wifi_ap, while
+ *                                       the FM-1 is the access point, and never over a paired device's screen.
+ *                                       Nothing is shown unless asked (not at power-on) */
+#if FM1B_WIFI_REMOTE
+int plat_wifi_remote_waiting(void);
+int plat_wifi_remote_admit(void);
+void plat_wifi_remote_show_join(void);
+#else
+static inline int plat_wifi_remote_waiting(void) { return 0; }
+static inline int plat_wifi_remote_admit(void) { return 0; }
+static inline void plat_wifi_remote_show_join(void) {}
+#endif
 #define PLAT_WIFI_STORE_SIZE 336u
 enum { WIFI_MODE_OFF, WIFI_MODE_AUTO, WIFI_MODE_MAN, WIFI_MODE_AP, WIFI_MODE_AP_MAN, WIFI_MODE_JANK, WIFI_MODE_JANK_HOST, WIFI_MODE_JANK_AUTO };   /* JANK_AUTO: MODE JANK (wifi/wifi_jank.h: the FM-1s of a GROUP on one channel, no access point), what is stored; WIFI_MODE_JANK asks for it too, and a
                                          * record's JANK or JANK_HOST (from before 2026-11-04) reads as it */

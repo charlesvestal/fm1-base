@@ -372,6 +372,13 @@ app.h); the build prints what it has.
   wifi_ap_power_save = 2     with wifi_ap = true: power save for dozing clients (FM1B_WIFI_AP_PSQ): up to that many frames
                              (1..8, 576 B each, in the access point's memory) held for a phone or laptop that dozes
                              between beacons, the beacon's TIM, PS-Poll. Off by default (true: 2)
+  wifi_ap_digits = true      with wifi_ap: the password made for the FM-1's own network is 8 digits, easy to type on a
+                             phone or tablet (FM1B_WIFI_AP_DIGITS), instead of 12 letters and digits
+  wifi_remote = true         with wifi_stack = "own": what a computer sends over USB-MIDI, over Wi-Fi too, on one UDP
+                             link (FM1B_WIFI_REMOTE, device/wifi_remote.c, docs/wifi/REMOTE.md; port 5959): the screen
+                             mirror (with mirror = true: mirror_wifi.c, viewers beside USB's), the app's SysEx (an app
+                             with APP_SYSEX: net_sysex.c) and MIDI. A device is taken only once it sends the code the
+                             FM-1's screen shows. Off by default: with the mirror, its ring is ~4.7 KB of RAM
   wifi_jank = true           with wifi_stack = "own": MODE JANK (FM1B_WIFI_JANK, wifi/wifi_jank.h), the FM-1s of a group on
                              one channel with no access point. Its frames are open (no keys): anyone in range can read
                              them and send into the group, so it is off by default
@@ -1455,6 +1462,10 @@ def wifi_own_flags(host=False):
         f.append("-DFM1B_WIFI_AP=1")
         if WIFI_AP_PSQ:                             # power save: frames held for dozing clients (device/wifi_own_ap.c)
             f.append(f"-DFM1B_WIFI_AP_PSQ={WIFI_AP_PSQ}")
+    if CONF.get("wifi_remote"):                     # the Wi-Fi remote: mirror, the app's SysEx, MIDI (device/wifi_remote.c)
+        f.append("-DFM1B_WIFI_REMOTE=1")
+    if CONF.get("wifi_ap_digits"):                  # the password made for the FM-1's own network: 8 digits (wifi/wifi_nets.h)
+        f.append("-DFM1B_WIFI_AP_DIGITS=1")
     if CONF.get("wifi_jank"):                       # MODE JANK: open frames, no keys (plat.h FM1B_WIFI_JANK)
         f.append("-DFM1B_WIFI_JANK=1")
     if CONF.get("usb_net"):                         # the USB network adapter (plat.h plat_usb_net_*)
@@ -2631,7 +2642,7 @@ def main():
             raise SystemExit("wifi_stack = \"own\" needs the own Bluetooth stack's radio: not with --no-ble")
         if CONF.get("net"):
             raise SystemExit("fm1.toml net: lwIP's sockets, not with wifi_stack = \"own\" (plat_net_udp_* instead)")
-    for key in ("link", "wifi_ap", "wifi_jank", "usb_net"):
+    for key in ("link", "wifi_ap", "wifi_jank", "usb_net", "wifi_remote", "wifi_ap_digits"):
         if CONF.get(key) and not WIFI_OWN:
             raise SystemExit(f"fm1.toml {key} = true: with wifi = true and wifi_stack = \"own\"")
     LINK = WIFI_OWN and bool(CONF.get("link"))
