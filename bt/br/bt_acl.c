@@ -32,6 +32,8 @@ static struct {
     uint32_t rxn, rxneed;                          /* bytes of the frame so far, its whole length */
     struct ba_ch ch[BA_NCH];
     uint8_t stage, id, label, cont[17], contn, acp, conf[4];
+    uint8_t sinks[14], nsinks, next_sink;          /* the device's free audio sinks, asked in turn until one takes SBC: the
+                                                    * first may be another codec's (after RESON-8) */
     uint32_t t0;                                   /* fm1_ms: the set-up's start (BA_SETUP_MS: given up) */
     uint32_t sdps_ms;                              /* fm1_ms: the device's last SDP request to us */
     uint32_t auth_ms;                              /* fm1_ms: our authentication done, the device's awaited (BA_AUTH_WAIT_MS) */
@@ -93,6 +95,7 @@ static void ba_reset(void)
     ba.stage = BA_IDLE;
     ba.id = 0;
     ba.label = 0;
+    ba.nsinks = ba.next_sink = 0;
     ba.sdpn = 0;
     ba.contn = 0;
     ba.paused = 0;
@@ -239,6 +242,20 @@ static void ba_av_cmd(uint32_t sig, const uint8_t *par, uint32_t n)
     ba_line("AVDTP command (signal, label)", sig, ba.label);
 }
 
+static void ba_av_next_sink(uint32_t why, uint32_t a, uint32_t b)   /* why, a, b: the last one's failure, if none is left */
+{
+    uint8_t par;
+    if (ba.next_sink >= ba.nsinks) {
+        ba_fail(why, a, b);
+        return;
+    }
+    ba.acp = ba.sinks[ba.next_sink++];
+    ba_line("AVDTP asking a sink's codec (SEID, of how many)", ba.acp, ba.nsinks);
+    par = (uint8_t)(ba.acp << 2);
+    ba_av_cmd(BV_GET_CAPS, &par, 1);
+    ba.stage = BA_AV_CAPS;
+}
+
 static void ba_av_reject(uint32_t label, uint32_t sig)   /* the device's command: rejected (BAD_STATE 0x31) */
 {
     uint8_t f[8];
@@ -267,25 +284,27 @@ static void ba_av_in(const uint8_t *p, uint32_t n)
     }
     if (msg != BV_ACCEPT) {
         ba_line("AVDTP rejected (signal, error)", sig, n > 2u ? p[n - 1u] : 0);
+        if (sig == BV_GET_CAPS && ba.stage == BA_AV_CAPS && label == ba.label) {
+            ba_av_next_sink(BA_WHY_AVDTP, sig, n > 2u ? p[n - 1u] : 0);
+            return;
+        }
         ba_fail(BA_WHY_AVDTP, sig, n > 2u ? p[n - 1u] : 0);   /* (the error is the last byte: SET_CONFIGURATION's and START's
                                                     * rejections name a category or an endpoint before it) */
         return;
     }
     if (sig == BV_DISCOVER) {
-        ba.acp = (uint8_t)bv_pick_sink(p, n);
-        ba_line("AVDTP DISCOVER accepted (endpoints, the free audio sink's SEID)", (n - 2u) / 2u, ba.acp);
-        if (!ba.acp)
-            return;
-        par[0] = (uint8_t)(ba.acp << 2);
-        ba_av_cmd(BV_GET_CAPS, par, 1);
-        ba.stage = BA_AV_CAPS;
+        ba.nsinks = (uint8_t)bv_sinks(p, n, ba.sinks, sizeof ba.sinks);
+        ba.next_sink = 0;
+        ba_line("AVDTP DISCOVER accepted (endpoints, the free audio sinks)", (n - 2u) / 2u, ba.nsinks);
+        if (ba.nsinks)                             /* (none: given up at BA_SETUP_MS) */
+            ba_av_next_sink(BA_WHY_AVDTP, sig, 0);
     } else if (sig == BV_GET_CAPS) {
         const int sbc = bv_caps_sbc(p, n, cap);
         for (uint32_t i = 0; sbc && i < 4u; i++)
             ba.cap[i] = cap[i];
         if (!sbc || !bv_sbc_choose(cap, ba.conf)) {
             ba_line("AVDTP GET_CAPABILITIES: no SBC we can use (bytes, 0)", n, 0);
-            ba_fail(BA_WHY_SBC, 0, 0);
+            ba_av_next_sink(BA_WHY_SBC, 0, 0);
             return;
         }
         ba_line("AVDTP SBC capabilities (freq|mode block|sub|alloc, bitpool min|max)", cap[0] << 8 | cap[1],

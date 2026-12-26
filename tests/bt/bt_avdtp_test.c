@@ -29,6 +29,13 @@ int main(void)
     check("a fragmented packet is not read", !bv_hdr((const uint8_t *)"\x14\x01", 2, &l, &m, &s));
     check("DISCOVER answer: the free sink is SEID 3", bv_pick_sink(disc, 8) == 3);
     check("... none when only a source", bv_pick_sink(disc, 4) == 0);
+    {   /* two free sinks around one in use, then a source: the free ones in order, no more than asked for */
+        static const uint8_t two[10] = {0x12, 0x01, 5 << 2, 0x08, 2 << 2 | 2, 0x08, 7 << 2, 0x08, 4 << 2, 0x00};
+        uint8_t q[4] = {0, 0, 0, 0};
+        check("DISCOVER answer: the free sinks are SEIDs 5 and 7", bv_sinks(two, 10, q, 4) == 2 && q[0] == 5 && q[1] == 7);
+        q[1] = 0;
+        check("... one asked for: only the first", bv_sinks(two, 10, q, 1) == 1 && q[0] == 5 && q[1] == 0);
+    }
     check("GET_CAPABILITIES answer: SBC FF FF 02 35", bv_caps_sbc(caps, 14, sbc) && sbc[0] == 0xFF && sbc[3] == 53);
     check("... no codec, no SBC", !bv_caps_sbc(caps, 6, sbc));
     check("SBC choice: 44.1 kHz joint stereo, 16 blocks 8 subbands loudness, bitpool 2..53",

@@ -70,6 +70,9 @@ t bt_l2cap bt_l2cap_test.c
 t bt_sdps bt_sdps_test.c
 t bt_avrcp bt_avrcp_test.c
 t bt_avdtp bt_avdtp_test.c
+# a device with several audio sinks: bt_acl.c's own AVDTP answers, cut out of it
+sed -n '/^static void ba_av_cmd(/,/^static void ba_chan_open(/p' bt/br/bt_acl.c | sed '$d' > "$OUT/bt_av_in.inc"
+t bt_sinks bt_sinks_test.c -I"$OUT"
 # the frames kept for the app's render jobs (bt_keep.c): their bytes after a flush, two callers
 t bt_keep bt_keep_test.c -O2 -w
 t bt_pace bt_pace_test.c -O2
