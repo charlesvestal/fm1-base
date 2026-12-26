@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Drew Robinson
 # Check everything the build runs against the OSV vulnerability database (osv.dev), with osv-scanner. After ESTAMPIE's
 # tools/osv_scan.sh, offered to fm1-base under MPL-2.0.
-#   python       uv.lock (the font generator, the installer tools)
+#   python       uv.lock (the font generator, the installer tools); accepted findings in tools/osv-python.toml
 #   node         whether a newer release of the pinned Node line is a security release (OSV doesn't cover Node)
 #   build-image  the pinned container the JieLi tools run in (needs Docker or podman); accepted findings, each with a reason and
 #                an expiry, are in tools/osv-build-image.toml. A newer image of the tag is scanned too: once it fixes an
@@ -51,7 +51,7 @@ skip() { echo "osv_scan: $1: skipped ($2)"; }
 for part in $PARTS; do
     case $part in
     python)
-        scan python source --lockfile uv.lock ;;
+        scan python source --config tools/osv-python.toml --lockfile uv.lock ;;
     node)
         # The Node pinned in the lock, not whatever node is on the PATH (a CI runner's own is not ours).
         have=$(awk '$1 == "node" { print "v" $3; exit }' tools/toolchain.lock)

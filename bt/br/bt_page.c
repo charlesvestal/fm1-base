@@ -46,6 +46,9 @@ static struct {
     uint32_t stop_ms;
     uint8_t slots5;                                /* the multi-slot request: 0 not asked, 1 asked for 5, 2 granted 5, 3
                                                     * asked for 3 (5 refused), 4 granted 3, 5 refused both */
+    uint8_t max_slot;                              /* the longest packet the device takes now, slots (LMP_max_slot) */
+    uint8_t slot_ask;                              /* 3 slots asked for after a lower limit */
+    uint16_t mq_off;                               /* bytes sent of the queue's first packet (blt_part) */
     uint32_t mq_drop, mq_sent;                     /* audio packets dropped (the queue full), sent */
     uint32_t mq_hi, mq_busy;                       /* the queue's deepest this second; audio waiting with both TX
                                                     * buffers still held by the engine (its retransmissions) */
@@ -70,6 +73,33 @@ static struct {
     uint8_t afh_map[10], afh_on;                   /* the hop set (79 bits, all at a new link), AFH wanted (a switch
                                                     * under way: bt_ltx.c blt.afh_state) */
 } bp;
+/* FM1B_BT_STATS=1 (a build to find a dropout with: tools/bt_stats.py, the remote's bta 11 and 12): each stage's worst
+ * time since the last read, ms, and its totals */
+#ifndef FM1B_BT_STATS
+#define FM1B_BT_STATS 0
+#endif
+#if FM1B_BT_STATS
+static struct {
+    uint32_t feed_ms, load_ms, poll_ms;            /* when it last happened */
+    uint32_t feed, wait, load, ans, poll, hi;      /* the worst: between feeds, a packet in the queue, between packets
+                                                    * given to the radio, between good answers, between main loop polls;
+                                                    * the deepest queue */
+    uint32_t rep, hdr, oth;                        /* bad receptions by rxstat's high byte: 0xAF a repeat, 0x83, other */
+    uint32_t dm1, lmp_op;
+    uint32_t dry, refill;                          /* how late the buffer (bt_pace.c) ran with nothing queued, ms (the worst);
+                                                    * how often it filled again */
+    uint16_t qms[BP_MQ];
+    uint8_t ch[80];                                /* the last window's answers a channel */
+} bts;
+static void bts_max(uint32_t *w, uint32_t v)
+{
+    if (v < 0x80000000u && v > *w)
+        *w = v;
+}
+#define BTS(x) do { x; } while (0)
+#else
+#define BTS(x) do { } while (0)
+#endif
 #define BP_CH_SEC 30u                              /* the channel assessment's window, s (~2 answers a channel a second) */
 /* the audio packets (bt_acl.c ba_media_send, from the audio interrupt): whole L2CAP frames, each one DH5 (or DH3 / DH1
  * when shorter), never cut; IRQ 40 sends them after the LMP and L2CAP signalling (bt_ltx.c blt_fill) */
@@ -92,7 +122,7 @@ static void bp_mem_set(void *p)                    /* (the interrupts off: bp_me
 {
     bp_mqp = (struct bp_mq_mem *)p;
     bti_ringp = p ? (struct bti_rx *)((uint8_t *)p + ((sizeof(struct bp_mq_mem) + 3u) / 4u * 4u)) : 0;
-    bp_mq.r = bp_mq.w;                             /* (nothing queued from before) */
+    bp_mq.r = bp_mq.w, bp.mq_off = 0;              /* (nothing queued from before) */
     bti_rr = bti_rw;
 }
 #else
@@ -116,25 +146,72 @@ static int bp_media_queue(const uint8_t *frame, uint32_t len)   /* 1 queued; 0 d
     for (i = 0; i < len; i++)
         BP_MQ_D(k)[i] = frame[i];
     BP_MQ_N(k) = (uint16_t)len;
+    BTS(bts.qms[k] = (uint16_t)fm1_ms);
     bp_mq.w++;
+    BTS(bts_max(&bts.hi, bp_mq.w - bp_mq.r));
     if (bp_mq.w - bp_mq.r > bp.mq_hi)
         bp.mq_hi = bp_mq.w - bp_mq.r;
     return 1;
 }
+/* the stream's buffer (bt_pace.c): fm1.toml bt_audio_buffer packets of 8.7 ms, 0 none (each sent as soon as it is made) */
+#ifndef FM1B_BTA_BUFFER
+#define FM1B_BTA_BUFFER 0
+#endif
+#if FM1B_BTA_BUFFER
+#include "bt_pace.c"
+_Static_assert(FM1B_BTA_BUFFER <= 24u, "fm1.toml bt_audio_buffer: 24 at most, the queue's rest for the radio's pauses");
+static struct bt_pace bp_pace;                     /* (IRQ 40's; the feed only clears `on`: a new stream fills it) */
+#if FM1B_BT_STATS
+static uint8_t bp_pace_n = FM1B_BTA_BUFFER;        /* (the remote's bta 13: another length, live) */
+#else
+#define bp_pace_n FM1B_BTA_BUFFER
+#endif
+#define BP_PK_FRAMES (bp.slots5 == 2u ? 3u : 1u)   /* (bt_acl.c BA_MFRAMES in a DH5; a DH3 one) */
+static int bp_media_ready(void)
+{
+    const uint32_t n = bp_mq.w - bp_mq.r, now = fm1_ticks();
+    const uint8_t was = bp_pace.on;
+    int r;
+    (void)was;
+    if (!BTI_MEM_HAVE)
+        return 0;
+    if (bp.mq_off)
+        return 1;                                  /* (the rest of a packet begun) */
+    if (!n) {
+        BTS(if (bp_pace.on && bp_pace_n && (int32_t)(now - bp_pace.t) > 0) bts_max(&bts.dry, (now - bp_pace.t) / 24000u));
+        return 0;
+    }
+    r = bt_pace_ready(&bp_pace, n, bp.slots5 == 2u ? bp_pace_n : 2u * bp_pace_n > 32u ? 32u : 2u * bp_pace_n, bp.mq_drop,
+                      BP_PK_FRAMES, now);
+    BTS(bts.refill += was && !bp_pace.on);
+    return r;
+}
+#define BP_PACE_SENT() bt_pace_next(&bp_pace, BP_PK_FRAMES)
+#define BP_PACE_NEW() (bp_pace.on = 0)
+#else
+#define bp_media_ready() (BTI_MEM_HAVE && bp_mq.r != bp_mq.w)
+#define BP_PACE_SENT() ((void)0)
+#define BP_PACE_NEW() ((void)0)
+#endif
 /* the next audio packet into TX buffer i (BR §5.5), DH5 / DH3 / DH1 by its length: IRQ 40 itself (each reception and
  * each alarm: the stream needs 172 DH5 a second and the main loop runs ~65 times, measured 2026-10-20 on the
  * WH-1000XM4: audio_sent 2,008, dropped 3,527 in 30 s), or the main loop with IRQ 40 held (bt_ltx.c blt_fill) */
+static uint32_t blt_part(uint32_t len, uint16_t *off, uint32_t slots, uint32_t *type, uint32_t *llid);   /* bt_ltx.c */
 static void bp_media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
 {
-    uint32_t q = bp_mq.r % BP_MQ, n = BP_MQ_N(q), k, t;
+    uint32_t q = bp_mq.r % BP_MQ, from = bp.mq_off, t, llid, k;
+    uint32_t n = blt_part(BP_MQ_N(q), &bp.mq_off, bp.max_slot, &t, &llid);
+    BTS(bts_max(&bts.wait, (uint16_t)(fm1_ms - bts.qms[q])); bts_max(&bts.load, fm1_ms - bts.load_ms); bts.load_ms = fm1_ms);
     for (k = 0; k < n; k++)
-        tab[(i ? BP_OFF_TXB1 : BP_OFF_TXB0) + k] = BP_MQ_D(q)[k];
-    t = n > 183u ? 15u : n > 27u ? 11u : 4u;       /* DH5, DH3, DH1 (BR §5.2) */
+        tab[(i ? BP_OFF_TXB1 : BP_OFF_TXB0) + k] = BP_MQ_D(q)[from + k];
     f->txptr[i] = (uint16_t)(i ? BP_OFF_TXB1 : BP_OFF_TXB0);
-    f->txphdr[i] = (uint16_t)(n << 3 | 1u << 2 | 2u);   /* LLID 2: an L2CAP start, whole; FLOW 1 */
+    f->txphdr[i] = (uint16_t)(n << 3 | 1u << 2 | llid);   /* FLOW 1 */
     f->linkcntl[i] = (uint16_t)((f->linkcntl[i] & 0x80B0u) | t | 0x4000u);
     f->txbufcntl[i] &= (uint8_t)~1u;
+    if (bp.mq_off)
+        return;                                    /* (more of it to come) */
     bp_mq.r++;
+    BP_PACE_SENT();
     bp.mq_sent++;
 }
 /* the TX side: the signalling queue, the hand-over from IRQ 40, the AFH switch at its instant (bt_ltx.c) */
@@ -142,7 +219,9 @@ static void bp_media_load(struct fm1_br_frame *f, uint8_t *tab, uint32_t i)
 #define BLT_AFH_MAP(w) fm1_br_afh_map(0, (w))       /* (map 0 goes with hop table 1: btctrler.a bdhw_set_afh) */
 #define BLT_OFF_TX0 BP_OFF_TX0
 #define BLT_OFF_TX1 BP_OFF_TX1
-#define BLT_MEDIA_READY() (BTI_MEM_HAVE && bp_mq.r != bp_mq.w)
+#define BLT_MEDIA_READY() bp_media_ready()
+#define BLT_MEDIA_PART() (bp.mq_off != 0u)
+#define BLT_MAX_SLOT() (bp.max_slot ? bp.max_slot : 5u)   /* (0: not granted yet, only DM1 goes) */
 #define BLT_MEDIA_LOAD(f, tab, i) bp_media_load((f), (tab), (i))
 #define BLT_NOTE_SIG(llid) (bp.lmp_out += (llid) == 3u)
 #define BLT_NOTE_BUSY() (bp.mq_busy++)
@@ -340,6 +419,7 @@ static void bp_stat_note(uint32_t stat)            /* IRQ 40: one rxstat into th
 static void bp_good_note(const struct fm1_br_frame *f)   /* IRQ 40: a good reception's RF channel (and, BT_DIAG, its gap) */
 {
     uint32_t c = f->rxfreq & 0x7Fu;
+    BTS(bts_max(&bts.ans, fm1_ms - bp.last_good_ms));
     if (c > 78u)
         c = 79u;
     if (bp.ch_good[c] < 0xFFFFu)
@@ -397,6 +477,7 @@ static void bp_conn_rx(void)                       /* a packet in the connection
             }
         } else {
             bp.bad++;
+            BTS(if (stat >> 8 == 0xAFu) bts.rep++; else if (stat >> 8 == 0x83u) bts.hdr++; else bts.oth++);
         }
         f->rxbufcntl[i] &= (uint8_t)~1u;            /* re-armed (BR §5.5) */
         f->linkcntl[i] |= 1u << 14;
@@ -511,11 +592,15 @@ static void bp_e0(uint32_t step)
     con_puts(step == 1u ? "btpage: E0 key loaded, RX decryption on\r\n" : "btpage: TX encryption on: the link is encrypted\r\n");
 }
 #endif
+#if FELUCCA_BT_AUDIO
+static void ba_refused(uint32_t op);              /* (bt_acl.c, below) */
+#endif
 static void bp_lmp_in(const struct bti_rx *r)
 {
     uint8_t out[BTL_MAX + 8];
     uint32_t tid = 0, op = btl_opcode(r->data, r->len, &tid), n, i;
     bp.lmp_in++;
+    BTS(bts.lmp_op = op);
     con_puts("btpage: LMP in  ");
     con_puts(btl_name(op));
     bti_kv(" op=", op);
@@ -553,8 +638,21 @@ static void bp_lmp_in(const struct bti_rx *r)
         }
     } else if (op == BTL_ACCEPTED && r->len > 1u && r->data[1] == BTL_MAX_SLOT_REQ && (bp.slots5 == 1u || bp.slots5 == 3u)) {
         bp.slots5 = bp.slots5 == 1u ? 2u : 4u;
+        bp.max_slot = bp.slots5 == 2u ? 5u : 3u;
         con_puts(bp.slots5 == 2u ? "btpage: 5-slot packets granted: the audio in DH5, two SBC frames each\r\n"
                                  : "btpage: 3-slot packets granted: the audio in DH3, one SBC frame each\r\n");
+    } else if (op == BTL_ACCEPTED && r->len > 1u && r->data[1] == BTL_MAX_SLOT_REQ && bp.slot_ask) {
+        bp.max_slot = 3;                               /* (asked for below) */
+    } else if (op == BTL_MAX_SLOT && r->len > 1u) {    /* its limit from now on, lower or higher (Part C 4.1.10) */
+        bp.max_slot = r->data[1];
+        if (bp.max_slot >= 3u) {
+            bp.slot_ask = 0;
+        } else if (!bp.slot_ask) {                     /* (DH1 alone cannot carry the stream: 3 asked for, once) */
+            bp.slot_ask = 1;
+            out[0] = (uint8_t)(BTL_MAX_SLOT_REQ << 1 | 0u);
+            out[1] = 3;
+            bp_queue(out, 2, "3-slot packets at least");
+        }
     } else if (op == BTL_NAME_RES && r->len >= 3u) {   /* a fragment of its name (offset, whole length, 14 bytes) */
         uint32_t off = r->data[1], whole = r->data[2];
         if (off + 14u < whole && off + 14u < 248u) {
@@ -589,6 +687,10 @@ static void bp_lmp_in(const struct bti_rx *r)
     n = btl_answer(r->data, r->len, "OPTIMIST BT", out);
     if (n)
         bp_queue(out, n, "answer");
+#if FELUCCA_BT_AUDIO
+    if (n && (out[0] >> 1 == BTL_NOT_ACCEPTED || (out[0] >> 1 == BTL_ESCAPE && out[1] == BTL_X_NOT_ACCEPTED)))
+        ba_refused(op);
+#endif
     if (bp.setup_in && bp.setup_out && !bp.slots5) {   /* the link set up: 5-slot packets for the audio (Part C 4.1.10) */
         out[0] = (uint8_t)(BTL_MAX_SLOT_REQ << 1 | 0u);
         out[1] = 5;
@@ -803,6 +905,7 @@ static void bp_sec_tick(void)                      /* the main loop, once a seco
         bp.ch_good[i] = 0;
     }
     ch[79] = bp.ch_good[79];
+    BTS(for (i = 0; i < 80u; i++) bts.ch[i] = (uint8_t)(ch[i] > 255u ? 255u : ch[i]));
     bp.ch_good[79] = 0;
     fm1_br_irqs_hold(0);
 #if FELUCCA_CDC && FELUCCA_BT_DIAG
@@ -822,6 +925,7 @@ static void bp_sec_tick(void)                      /* the main loop, once a seco
 }
 static void bp_poll(void)                          /* the main loop, page / connection modes */
 {
+    BTS(bts_max(&bts.poll, fm1_ms - bts.poll_ms); bts.poll_ms = fm1_ms);
     bp_tx_service();
     ba_poll();
     if (bti.mode == BTI_M_CONN && bti_st.phase == BTI_INQ_RUN) {
@@ -898,7 +1002,7 @@ static int bp_start(const uint8_t addr[6], uint32_t slots)
     f->rxptr[1] = FM1_BR_OFF_FHS;
     bp.page_ids = bp.fhs_acked = bp.good = bp.bad = bp.nobuf = bp.acl = bp.lmp_in = bp.lmp_out = 0;
     bp.setup_out = bp.setup_in = bp.stopping = 0;
-    bp.slots5 = 0;
+    bp.slots5 = bp.max_slot = bp.slot_ask = 0;
     bp.name_done = 0;
     bp.mq_drop = bp.mq_sent = bp.mq_hi = bp.mq_busy = bp.flow0 = bp.rs_sum = bp.rs_n = bp.rs_max = 0;
     bp.rs_min = 0xFFFFFFFFu;
@@ -915,7 +1019,7 @@ static int bp_start(const uint8_t addr[6], uint32_t slots)
     bp.afh_map[9] = 0x7Fu;
     bp.afh_on = FELUCCA_BT_AFH && !FELUCCA_BT_DIAG;   /* (a diagnostics build switches only when told: btpage afh=) */
     blt_reset();                                   /* (a new link: no signalling queued, no switch due) */
-    bp_mq.r = bp_mq.w;                            /* (a new link: no audio queued) */
+    bp_mq.r = bp_mq.w, bp.mq_off = 0;             /* (a new link: no audio queued) */
     ba_reset();
     for (i = 0; i < 16u; i++)
         bp.type_n[i] = 0;

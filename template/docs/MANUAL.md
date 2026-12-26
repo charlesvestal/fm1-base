@@ -57,7 +57,7 @@ can recover an FM-1 that doesn't start, too. For details, see felucca-bsp's `too
 | Control | What it does |
 | --- | --- |
 | Keys | Play the voice, louder the harder they land. Each key also sends its note with its velocity over USB and Bluetooth, on channel 1. Press a held key harder to send aftertouch. The last key you pressed is the one that sounds. |
-| OCT− · OCT+ | Set the octave, from −2 to +2. |
+| OCT− · OCT+ | Set the octave, from −2 to +2. A key you're holding keeps its note until you let it go. |
 | PRESET | Picks the wave: sine or triangle. |
 | MASTER | Sets the volume. |
 | SAVE | Saves the octave, the wave and whether Bluetooth is on or off. SAVE lights while there's something to save. |

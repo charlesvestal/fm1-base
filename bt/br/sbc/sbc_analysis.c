@@ -1072,6 +1072,9 @@ void SbcAnalysisFilter4(SBC_ENC_PARAMS* pstrEncParams, int16_t* input) {
 
 /* ////////////////////////////////////////////////////////////////////////// */
 void SbcAnalysisFilter8(SBC_ENC_PARAMS* pstrEncParams, int16_t* input) {
+  /* (changed from AOSP's, fm1-base) the window's sums local, the DCT inlined (sbc_dct.c): they stay in registers, and
+   * the one the DCT never reads (Y[12]: its cosines are all zero) is not computed. The same values */
+  int32_t s32DCTY[16];
   int16_t* ps16PcmBuf;
   int32_t* ps32SbBuf;
   int32_t s32Blk, s32Ch; /* counter for block*/

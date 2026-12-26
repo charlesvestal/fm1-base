@@ -54,7 +54,7 @@ export function cfCrc32(d) {
 }
 
 const STAT_WAIT = 300000;                     // (a stat's CRC: ~1.5 s a MB on the card; a 100 MB file ~150 s)
-export const CF = { LIST: 0x70, STAT: 0x71, READ: 0x72, WRITE: 0x73, DELETE: 0x74, RENAME: 0x75, MKDIR: 0x76 };
+export const CF = { LIST: 0x70, STAT: 0x71, READ: 0x72, WRITE: 0x73, DELETE: 0x74, RENAME: 0x75, MKDIR: 0x76, SREAD: 0x77, SDATA: 0x78 };
 export const CF_E = { CARD: 1, NONE: 2, IO: 3, BAD: 4, OFFSET: 5, EXISTS: 6 };
 const WHY = { 1: "There's no card in the FM-1.", 2: "No such file or folder on the card.",
               3: "The FM-1 couldn't read or write its card.", 4: "The FM-1 didn't understand the request.",
@@ -162,6 +162,46 @@ export class CardFiles {
       if (a.length - 5 < 120) break;
     }
     if (at !== st.size || cfCrc32(out) !== st.crc) throw new CardError(-1, "The file arrived damaged. Try again.");
+    return out;
+  }
+  // a file's bytes at the FM-1's full pace (its streamed read, 0x77: frames of a sector each, back to back, then the
+  // answer with the file's size; device/files.c). size: the file's when known (for progress), else learnt from the
+  // answer. A piece lost on the way is asked for again from where it starts. A firmware without the streamed read:
+  // read() instead
+  async readFast(path, size, onPart) {
+    const parts = new Map();                    // offset -> bytes (a sector's)
+    let from = 0, tries = 0, got = 0;
+    if (this.link.q) this.link.q.length = 0;
+    for (;;) {
+      this.link.send(cfFrame(CF.SREAD, [...le32(from), ...le32(0), ...z(path)]));
+      let done = null;
+      for (;;) {
+        const p = await this.link.read(got ? 2000 : this.timeout);
+        if (!p) break;
+        const f = cfParse(p);
+        if (!f) continue;
+        if (f.cmd === CF.SDATA && f.body.length > 4) {
+          const at = rd32(f.body, 0);
+          if (at % 512 || parts.has(at)) continue;
+          parts.set(at, f.body.slice(4));
+          got += f.body.length - 4;
+          if (onPart) onPart(got, size || 0);
+        } else if (f.cmd === CF.SREAD) { done = f.body; break; }
+      }
+      if (!done && !got) return this.read(path, onPart);   // (an older firmware: never answers 0x77)
+      if (done) {
+        this.ok(done);
+        if (done.length >= 9) size = rd32(done, 5);
+      }
+      if (size == null) throw new CardError(-1, WHY[5]);
+      let next = 0;
+      while (next < size && parts.has(next)) next += 512;
+      if (next >= size) break;
+      if (next === from && ++tries > 3) throw new CardError(-1, WHY[5]);
+      from = next;
+    }
+    const out = new Uint8Array(size);
+    for (const [at, d] of parts) if (at < size) out.set(d.subarray ? d.subarray(0, size - at) : d.slice(0, size - at), at);
     return out;
   }
   async write(path, data, onPart) {

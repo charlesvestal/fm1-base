@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only OR MPL-2.0 */
 /* The one radio, BLE's and BR/EDR's (Bluetooth MIDI and Bluetooth audio at the same time; docs/BT-CLASSIC.md §9.1).
  * Both stacks start it the first time they need it; whichever comes first runs the start-up, the other finds it up:
- *   rfs_rf_up(trims)   the radio's start-up (hal/fm1_ble.h fm1_ble_rf_init), once per boot -> 1 run now, 0 up already.
+ *   rfs_rf_up(trims)   the radio's start-up (hal/fm1_ble.h fm1_ble_rf_init), once per boot -> 1 run now, 0 up already,
+ *                      -1 its program did not unpack (boot_pack = "upkr"): the radio not started, nothing written to it.
  *                      BLE (ble_hw_wl82.c ble_hw_wl82_start) and BR/EDR (bt/bt_inq.c bti_radio_up) both call it: a
  *                      second start-up under a live link would retune the radio under it
  *   rfs_le_ble(b, n)   BLE's baseband window (fm1_ble_bb_init with the driver's RAM): always, it is the LE block's owner;
@@ -20,6 +21,16 @@ static int rfs_rf_up(const uint8_t *x106, const uint8_t *x107, const uint8_t *x1
 {
     if (rfs & RFS_RF)
         return 0;
+#ifdef BLE_RF_PROG_PACKED
+    _Static_assert(sizeof cv_px >= BLE_RF_PROG_RAW_LEN + BOOT_UPKR_PROBS,
+                   "gfx canvas cv_px must hold unpacked ble_rf_prog + UPKR probs");
+    lcd_sync();                                         /* (the last strip may still be going out of cv_px by DMA) */
+    ble_rf_prog_ptr = (uint8_t (*)[BLE_RF_PROG_RAW_LEN])(void *)cv_px;
+    if (!boot_upkr((uint8_t *)cv_px, BLE_RF_PROG_RAW_LEN,
+                   ble_rf_prog_pk, sizeof ble_rf_prog_pk,
+                   (uint8_t *)cv_px + BLE_RF_PROG_RAW_LEN, BLE_RF_PROG_CRC16))
+        return -1;
+#endif
     fm1_ble_rf_init(x106, x107, x108, x187);
     rfs |= RFS_RF;
     return 1;

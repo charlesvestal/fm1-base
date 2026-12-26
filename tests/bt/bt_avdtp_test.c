@@ -34,8 +34,10 @@ int main(void)
     check("SBC choice: 44.1 kHz joint stereo, 16 blocks 8 subbands loudness, bitpool 2..53",
           bv_sbc_choose(sbc, conf) && conf[0] == 0x21 && conf[1] == 0x15 && conf[2] == 2 && conf[3] == 53);
     sbc[0] = 0x12, sbc[3] = 250;
-    check("... 48 kHz stereo when that is all, bitpool capped at 53",
-          bv_sbc_choose(sbc, conf) && conf[0] == 0x12 && conf[3] == 53);
+    check("... no choice when 48 kHz is all", !bv_sbc_choose(sbc, conf));
+    sbc[0] = 0x32, sbc[1] = 0x16;
+    check("... plain stereo and SNR when that is all, bitpool capped at 53",
+          bv_sbc_choose(sbc, conf) && conf[0] == 0x22 && conf[1] == 0x16 && conf[3] == 53);
     sbc[1] = 0x20;
     check("... no choice without 16 blocks", !bv_sbc_choose(sbc, conf));
     conf[0] = 0x21, conf[1] = 0x15, conf[2] = 2, conf[3] = 53;

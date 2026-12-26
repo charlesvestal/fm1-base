@@ -41,24 +41,48 @@ void cs_start(cs_stream_t *st, const cs_src_t *src, const int16_t *head, uint32_
     st->src = src;
 }
 
+/* the tile that holds the sector whose first frame is a (nt tiles written), or nt: from the one last found on, round
+ * once, as sectors read one after another lie in tiles one after another (tulle's grains ask this hundreds of times a
+ * block; no divide a tile) */
+static inline uint32_t cs_scat_tile(cs_stream_t *st, const cs_tiles_t *t, uint32_t nt, uint32_t a)
+{
+    const uint32_t r0 = st->scat_r < nt ? st->scat_r : 0u;
+    uint32_t r;
+    for (r = r0; r < nt; r++)
+        if (t->L0[r] == a && t->n[r]) {
+            st->scat_r = (uint8_t)r;
+            return r;
+        }
+    for (r = 0; r < r0; r++)
+        if (t->L0[r] == a && t->n[r]) {
+            st->scat_r = (uint8_t)r;
+            return r;
+        }
+    return nt;
+}
+/* the tiles of st's ring and how many are written: tiles q % ns are every tile once the ring has gone round, else
+ * 0 .. wq - 1 */
+static inline const cs_tiles_t *cs_scat_tiles(const cs_stream_t *st, uint32_t *nt)
+{
+    void *const ring = st->ring;                 /* (each read once: the pump, in the main loop, is cut into by the
+                                                  * render, which may take the ring away, 2026-12-08 a crash) */
+    const uint32_t ns = st->cap, wq = st->wq;
+    const cs_tiles_t *t = ring && CS_TILES_OK(ns) ? (const cs_tiles_t *)(const void *)((const uint8_t *)ring + ns * 512u) : 0;
+    *nt = t ? (wq < ns ? wq : ns) : 0u;
+    return t;
+}
 int cs_scat_has(cs_stream_t *st, uint32_t f, uint32_t n)
 {
     const cs_src_t *s = st->src;
     if (!s || s->fmt != CS_DD4 || !n)
         return 0;
-    const uint32_t fps = s->fps, he = st->h0 + st->head_n;
-    void *const ring = st->ring;                 /* (each read once: the pump, in the main loop, is cut into by the
-                                                  * render, which may take the ring away, 2026-12-08 a crash) */
-    const uint32_t ns = st->cap, wq = st->wq, q0 = wq > ns ? wq - ns : 0u;
-    const cs_tiles_t *t = ring && CS_TILES_OK(ns) ? (const cs_tiles_t *)(const void *)((const uint8_t *)ring + ns * 512u) : 0;
-    for (uint32_t sec = f / fps; sec <= (f + n - 1u) / fps; sec++) {
-        const uint32_t a = sec * fps;
-        if (a >= st->h0 && (a + fps <= he || he >= s->frames))
+    const uint32_t fps = s->fps, h0 = st->h0, he = h0 + st->head_n, last = f + n - 1u;
+    uint32_t nt;
+    const cs_tiles_t *t = cs_scat_tiles(st, &nt);
+    for (uint32_t a = f / fps * fps; a <= last; a += fps) {
+        if (a >= h0 && (a + fps <= he || he >= s->frames))
             continue;                            /* (its start in flash holds it) */
-        int got = 0;
-        for (uint32_t q = q0; t && q < wq && !got; q++)
-            got = t->L0[q % ns] == a && t->n[q % ns];
-        if (!got)
+        if (cs_scat_tile(st, t, nt, a) == nt)
             return 0;
     }
     return 1;
@@ -68,19 +92,20 @@ uint32_t cs_scat_run(cs_stream_t *st, uint32_t f, int dir, uint32_t max)
     const cs_src_t *s = st->src;
     if (!s || s->fmt != CS_DD4)
         return 0;
-    const uint32_t fps = s->fps;
-    uint32_t got = 0;
-    if (dir > 0) {
-        for (uint32_t sec = f / fps; got < max && sec * fps < s->frames; sec++) {
-            if (!cs_scat_has(st, sec * fps, 1u))
+    const uint32_t fps = s->fps, h0 = st->h0, he = h0 + st->head_n, end = s->frames;
+    uint32_t got = 0, nt, a = f / fps * fps;
+    const cs_tiles_t *t = cs_scat_tiles(st, &nt);
+    while (got < max && (dir <= 0 || a < end)) {
+        if (!(a >= h0 && (a + fps <= he || he >= end)) && cs_scat_tile(st, t, nt, a) == nt)
+            break;                               /* (neither its start in flash nor a tile holds the sector) */
+        if (dir > 0) {
+            a += fps;
+            got = a - f;
+        } else {
+            got = f + 1u - a;
+            if (!a)
                 break;
-            got = (sec + 1u) * fps - f;
-        }
-    } else {
-        for (int32_t sec = (int32_t)(f / fps); got < max && sec >= 0; sec--) {
-            if (!cs_scat_has(st, (uint32_t)sec * fps, 1u))
-                break;
-            got = f + 1u - (uint32_t)sec * fps;
+            a -= fps;
         }
     }
     return got < max ? got : max;
@@ -148,17 +173,23 @@ static const uint8_t *cs_dd4_loc(cs_stream_t *st, uint32_t L, uint32_t hi, uint3
     cs_tiles_t *t = (cs_tiles_t *)(void *)(ring + ns * 512u);
     const uint32_t wq = st->wq;
     uint32_t q = wq > ns ? wq - ns : 0u;         /* (the oldest tile kept) */
-    const uint32_t qd = f / fps - t->sec0;       /* (no loop: the tile straight away; scattered: looked for) */
-    if (!st->scat && st->le == CS_NO_LOOP && wq && qd >= q && qd < wq && L - t->L0[qd % ns] < t->n[qd % ns])
-        q = qd;
-    else
-        while (q < wq && L - t->L0[q % ns] >= t->n[q % ns])
-            q++;
-    if (q >= wq || L < t->L0[q % ns])
-        return 0;
-    const uint32_t sl = q % ns, end = t->skip[sl] + t->n[sl];
-    if (st->scat)
+    uint32_t sl = st->scat_r;                    /* (scattered: the tile last found first, any order holds the same) */
+    if (!(st->scat && sl < (wq < ns ? wq : ns) && L - t->L0[sl] < t->n[sl])) {
+        const uint32_t qd = st->scat ? ~0u : f / fps - t->sec0;   /* (no loop: the tile straight away) */
+        if (st->le == CS_NO_LOOP && wq && qd >= q && qd < wq && L - t->L0[qd % ns] < t->n[qd % ns])
+            sl = qd % ns;
+        else {
+            for (sl = q % ns; q < wq && L - t->L0[sl] >= t->n[sl]; q++)
+                sl = sl + 1u < ns ? sl + 1u : 0u;
+            if (q >= wq)
+                return 0;
+        }
+    }
+    const uint32_t end = t->skip[sl] + t->n[sl];
+    if (st->scat) {
+        st->scat_r = (uint8_t)sl;
         t->use[sl] = t->clk;                     /* (read now: kept) */
+    }
     *j = t->skip[sl] + (L - t->L0[sl]);
     const uint32_t j0 = *j & ~31u;
     *lo = j0 > t->skip[sl] ? j0 : t->skip[sl];
@@ -211,7 +242,8 @@ static inline int cs_get_any(cs_stream_t *st, cs_blk_t *bc, uint32_t L, uint32_t
 
 #define CS_HOLD_MAX 2205u                /* output frames a voice waits for a frame not there yet (50 ms); then
                                           * silence and on, as before (a card stalled: the voice is not held for good) */
-void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
+void cs_win(cs_stream_t *st, uint32_t w, int16_t *o) { cs_win_on(st, w, o, 0, 0, 0); }
+void cs_win_on(cs_stream_t *st, uint32_t w, int16_t *o, const int16_t *prev, int16_t *h, int16_t *hv)
 {
     const uint32_t hi = st->hi, end = cs_way_end(st);
     const cs_src_t *const src = st->src;         /* (once: the main loop may stop the stream meanwhile) */
@@ -225,6 +257,29 @@ void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
         const uint32_t c_ = st->cap;
         if (dd4 && r_ && CS_TILES_OK(c_) && !st->scat)
             bc = &((cs_tiles_t *)(void *)(r_ + c_ * 512u))->b;
+    }
+    if (h && *hv && bc == &own && dd4 && w >= 32u) {   /* (a reader's own history of the block before, both channels:
+                                                  * as prev's below, stereo too) */
+        for (int i = 0; i < 6; i++)
+            own.blk[58 + i] = h[i];
+        own.f0 = cs_file_frame(st, w - 32u);
+        own.L0 = 0;
+        own.n = 0;
+        own.off = 0;
+        own.gen = st->gen;
+    } else if (prev && bc == &own && dd4 && src->ch == 1 && w >= 32u) {   /* (a mono window's before, given: its last three
+                                                  * the decoder's history, as cs_head_win's. Its block held as the one
+                                                  * before, so cs_dd4_fill carries on from it only when this window's
+                                                  * block starts 32 file frames after it: else from its unit's start,
+                                                  * as without. A grain's every window decoded its unit's blocks before
+                                                  * it again, most of tulle's cost) */
+        for (int i = 29; i < 32; i++)
+            own.blk[2 * i] = own.blk[2 * i + 1] = prev[i];
+        own.f0 = cs_file_frame(st, w - 32u);
+        own.L0 = 0;
+        own.n = 0;                               /* (holds no frame of its own) */
+        own.off = 0;
+        own.gen = st->gen;
     }
     for (uint32_t k = 0; k < 33u;) {
         const uint32_t L = w + k;
@@ -275,6 +330,13 @@ void cs_win(cs_stream_t *st, uint32_t w, int16_t *o)
             dry += (uint32_t)miss;
         }
         k++;
+    }
+    if (h) {                                     /* (the block this window began on, decoded whole: its last three of
+                                                  * each channel kept, for the window after) */
+        *hv = (int16_t)(bc == &own && own.gen == st->gen && own.n && own.f0 == cs_file_frame(st, w));
+        if (*hv)
+            for (int i = 0; i < 6; i++)
+                h[i] = own.blk[58 + i];
     }
     if (!st->rdv && w > st->rd)
         st->rd = w;

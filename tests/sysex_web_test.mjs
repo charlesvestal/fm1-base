@@ -56,5 +56,14 @@ run(20);
 check(out().length === 0, "nothing answers them");
 const fit = Uint8Array.from([0xf0, 0x7d, 0x53, 0x58, 0x02, ...new Array(636).fill(0x55), 0xf7]);
 check(send(fit) === 1, "640 bytes between F0 and F7: the app's");
+run(20);
+ex.web_sx_out_clear();
+// F0 7D 53 59: the app takes it as it comes (plat_sysex_take); the next frame is not affected
+check(send(hex("F0 7D 53 59 01 F7")) === 1, "a frame the app takes byte by byte: the app's");
+run(20);
+check(out().length === 0, "it isn't queued: no answer");
+send(echo);
+run(20);
+check(same(out(), echo), "the frame after it reaches the app as before");
 console.log(fails ? `${fails} failed` : "all passed");
 process.exit(fails ? 1 : 0);

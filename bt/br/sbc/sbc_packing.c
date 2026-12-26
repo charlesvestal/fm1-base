@@ -54,28 +54,17 @@ uint32_t EncPacking(SBC_ENC_PARAMS* pstrEncParams, uint8_t* output) {
   int32_t s32Ch;         /* counter for channel*/
   int32_t s32Sb;         /* counter for sub-band*/
   int32_t s32PresentBit; /* represents bit to be stored*/
-  /*int32_t s32LoopCountI;                       loop counter*/
-  int32_t s32LoopCountJ;                              /* loop counter*/
-  uint32_t u32QuantizedSbValue, u32QuantizedSbValue0; /* temp variable to store quantized sb val*/
-  int32_t s32LoopCount;                               /* loop counter*/
-  uint8_t u8XoredVal;                                 /* to store XORed value in CRC calculation*/
-  uint8_t u8CRC;                                      /* to store CRC value*/
+  int32_t s32LoopCountJ;  /* loop counter*/
+  int32_t s32LoopCount;   /* loop counter*/
+  uint8_t u8XoredVal;     /* to store XORed value in CRC calculation*/
+  uint8_t u8CRC;          /* to store CRC value*/
   int16_t* ps16GenPtr;
   int32_t s32NumOfBlocks;
   int32_t s32NumOfSubBands = pstrEncParams->s16NumOfSubBands;
   int32_t s32NumOfChannels = pstrEncParams->s16NumOfChannels;
-  uint32_t u32SfRaisedToPow2; /*scale factor raised to power 2*/
   int16_t* ps16ScfPtr;
   int32_t* ps32SbPtr;
-  uint16_t u16Levels; /*to store levels*/
-  int32_t s32Temp1;   /*used in 64-bit multiplication*/
-  int32_t s32Low;     /*used in 64-bit multiplication*/
-#if (SBC_IS_64_MULT_IN_QUANTIZER == TRUE)
-  int32_t s32Hi1, s32Low1, s32Hi, s32Temp2;
-#if (SBC_ARM_ASM_OPT != TRUE)
-  int64_t s64OutTemp;
-#endif
-#endif
+  uint32_t u16PacketLength;
 
   pu8PacketPtr = output; /*Initialize the ptr*/
   if (pstrEncParams->Format == SBC_FORMAT_MSBC) {
@@ -131,123 +120,79 @@ uint32_t EncPacking(SBC_ENC_PARAMS* pstrEncParams, uint8_t* output) {
   }
 
   /* Pack samples */
-  ps32SbPtr = pstrEncParams->s32SbBuffer;
-  /*Temp=*pu8PacketPtr;*/
-  s32NumOfBlocks = pstrEncParams->s16NumOfBlocks;
-  for (s32Blk = s32NumOfBlocks - 1; s32Blk >= 0; s32Blk--) {
+  /* (changed from AOSP's, fm1-base) each subband's quantizer set once a frame (its levels, offset and shift) and the
+   * bits written through a word: the same bytes. The quantized value is bits scf+14 .. scf+29 of the 64-bit product,
+   * which AOSP put together from the two halves; the filter's output stays under 2^30 (|sb| <= 2^(scf+15)), so the
+   * value never has more bits than its allocation and the writer needs no mask. The product in 32-bit arithmetic,
+   * exact: floor(t * lev / 2^14) = (t >> 14) * lev + ((t & 0x3FFF) * lev >> 14), both terms and their sum under 2^32
+   * (t <= 2^29, lev < 2^16), then >> scf: no 64-bit multiply at all. The CRC four
+   * bits at a time. */
+  {
+    int32_t q_off[SBC_MAX_NUM_OF_CHANNELS * SBC_MAX_NUM_OF_SUBBANDS];
+    uint16_t q_lev[SBC_MAX_NUM_OF_CHANNELS * SBC_MAX_NUM_OF_SUBBANDS];
+    uint8_t q_sh[SBC_MAX_NUM_OF_CHANNELS * SBC_MAX_NUM_OF_SUBBANDS];
+    uint8_t q_nb[SBC_MAX_NUM_OF_CHANNELS * SBC_MAX_NUM_OF_SUBBANDS];
+    uint8_t q_at[SBC_MAX_NUM_OF_CHANNELS * SBC_MAX_NUM_OF_SUBBANDS];
+    uint32_t m = 0, j, acc = Temp, k = (uint32_t)(8 - s32PresentBit), total = 0;
+    static const uint8_t crc4[16] = {0x00, 0x1D, 0x3A, 0x27, 0x74, 0x69, 0x4E, 0x53,
+                                     0xE8, 0xF5, 0xD2, 0xCF, 0x9C, 0x81, 0xA6, 0xBB};
     ps16GenPtr = pstrEncParams->as16Bits;
     ps16ScfPtr = pstrEncParams->as16ScaleFactor;
-    for (s32Ch = s32Sb - 1; s32Ch >= 0; s32Ch--) {
-      s32LoopCount = *ps16GenPtr++;
-      if (s32LoopCount != 0) {
-#if (SBC_IS_64_MULT_IN_QUANTIZER == TRUE)
-        /* finding level from reconstruction part of decoder */
-        u32SfRaisedToPow2 = ((uint32_t)1 << ((*ps16ScfPtr) + 1));
-        u16Levels = (uint16_t)(((uint32_t)1 << s32LoopCount) - 1);
-
-        /* quantizer */
-        s32Temp1 = (*ps32SbPtr >> 2) + (int32_t)(u32SfRaisedToPow2 << 12);
-        s32Temp2 = u16Levels;
-
-        Mult64(s32Temp1, s32Temp2, s32Low, s32Hi);
-
-        s32Low1 = s32Low >> ((*ps16ScfPtr) + 2);
-        s32Low1 &= ((uint32_t)1 << (32 - ((*ps16ScfPtr) + 2))) - 1;
-        s32Hi1 = s32Hi << (32 - ((*ps16ScfPtr) + 2));
-
-        u32QuantizedSbValue0 = (uint16_t)((s32Low1 | s32Hi1) >> 12);
-#else
-        /* finding level from reconstruction part of decoder */
-        u32SfRaisedToPow2 = ((uint32_t)1 << *ps16ScfPtr);
-        u16Levels = (uint16_t)(((uint32_t)1 << s32LoopCount) - 1);
-
-        /* quantizer */
-        s32Temp1 = (*ps32SbPtr >> 15) + u32SfRaisedToPow2;
-        Mult32(s32Temp1, u16Levels, s32Low);
-        s32Low >>= (*ps16ScfPtr + 1);
-        u32QuantizedSbValue0 = (uint16_t)s32Low;
-#endif
-        /*store the number of bits required and the quantized s32Sb
-        sample to ease the coding*/
-        u32QuantizedSbValue = u32QuantizedSbValue0;
-
-        if (s32PresentBit >= s32LoopCount) {
-          Temp <<= s32LoopCount;
-          Temp |= u32QuantizedSbValue;
-          s32PresentBit -= s32LoopCount;
-        } else {
-          while (s32PresentBit < s32LoopCount) {
-            s32LoopCount -= s32PresentBit;
-            u32QuantizedSbValue >>= s32LoopCount;
-
-            /*remove the unwanted msbs*/
-            /*u32QuantizedSbValue <<= 16 - s32PresentBit;
-            u32QuantizedSbValue >>= 16 - s32PresentBit;*/
-
-            Temp <<= s32PresentBit;
-
-            Temp |= u32QuantizedSbValue;
-            /*restore the original*/
-            u32QuantizedSbValue = u32QuantizedSbValue0;
-
-            *(pu8PacketPtr++) = Temp;
-            Temp = 0;
-            s32PresentBit = 8;
-          }
-          Temp <<= s32LoopCount;
-
-          /* remove the unwanted msbs */
-          /*u32QuantizedSbValue <<= 16 - s32LoopCount;
-          u32QuantizedSbValue >>= 16 - s32LoopCount;*/
-
-          Temp |= u32QuantizedSbValue;
-
-          s32PresentBit -= s32LoopCount;
+    for (s32Ch = 0; s32Ch < s32Sb; s32Ch++) {
+      const int32_t nb = ps16GenPtr[s32Ch], scf = ps16ScfPtr[s32Ch];
+      if (nb != 0) {
+        q_at[m] = (uint8_t)s32Ch;
+        q_nb[m] = (uint8_t)nb;
+        q_lev[m] = (uint16_t)(((uint32_t)1 << nb) - 1u);
+        q_off[m] = (int32_t)((uint32_t)1 << (scf + 13));
+        q_sh[m] = (uint8_t)scf;                 /* (the product's shift less the 14 taken before the sum) */
+        total += (uint32_t)nb;
+        m++;
+      }
+    }
+    ps32SbPtr = pstrEncParams->s32SbBuffer;
+    s32NumOfBlocks = pstrEncParams->s16NumOfBlocks;
+    for (s32Blk = s32NumOfBlocks; s32Blk > 0; s32Blk--) {
+      for (j = 0; j < m; j++) {
+        const uint32_t t = (uint32_t)((ps32SbPtr[q_at[j]] >> 2) + q_off[j]);   /* 0 <= t <= 2^(scf+14) */
+        const uint32_t lev = q_lev[j];
+        const uint32_t q = ((t >> 14) * lev + (((t & 0x3FFFu) * lev) >> 14)) >> q_sh[j];
+        acc = (acc << q_nb[j]) | q;
+        k += q_nb[j];
+        while (k >= 8u) {
+          k -= 8u;
+          *(pu8PacketPtr++) = (uint8_t)(acc >> k);
         }
       }
-      ps16ScfPtr++;
-      ps32SbPtr++;
+      ps32SbPtr += s32Sb;
     }
-  }
-
-  Temp <<= s32PresentBit;
-  *pu8PacketPtr = Temp;
-  uint32_t u16PacketLength = pu8PacketPtr - output + 1;
-  /*find CRC*/
-  pu8PacketPtr = output + 1; /*Initialize the ptr*/
-  u8CRC = 0x0F;
-  s32LoopCount = s32Sb >> 1;
-
-  /*
-  The loops is run from the start of the packet till the scale factor
-  parameters. In case of JS, 'join' parameter is included in the packet
-  so that many more bytes are included in CRC calculation.
-  */
-  Temp = *pu8PacketPtr;
-  for (s32Ch = 1; s32Ch < (s32LoopCount + 4); s32Ch++) {
-    /* skip sync word and CRC bytes */
-    if (s32Ch != 3) {
-      for (s32LoopCountJ = 7; s32LoopCountJ >= 0; s32LoopCountJ--) {
+    if (k != 0u || total == 0u) {               /* (AOSP: the last byte, partly filled, or a zero after no bits) */
+      *(pu8PacketPtr++) = (uint8_t)(acc << (8u - k));
+    }
+    u16PacketLength = (uint32_t)(pu8PacketPtr - output);
+    /*find CRC*/
+    pu8PacketPtr = output + 1; /*Initialize the ptr*/
+    u8CRC = 0x0F;
+    s32LoopCount = s32Sb >> 1;
+    for (s32Ch = 1; s32Ch < (s32LoopCount + 4); s32Ch++) {   /* skip sync word and CRC bytes */
+      if (s32Ch != 3) {
+        Temp = *pu8PacketPtr;
+        u8CRC = (uint8_t)((u8CRC << 4) ^ crc4[(u8CRC ^ Temp) >> 4]);
+        u8CRC = (uint8_t)((u8CRC << 4) ^ crc4[(u8CRC >> 4) ^ (Temp & 0x0F)]);
+      }
+      pu8PacketPtr++;
+    }
+    Temp = *pu8PacketPtr;
+    if (pstrEncParams->s16ChannelMode == SBC_JOINT_STEREO) {
+      for (s32LoopCountJ = 7; s32LoopCountJ >= (8 - s32NumOfSubBands); s32LoopCountJ--) {
         u8XoredVal = ((u8CRC >> 7) & 0x01) ^ ((Temp >> s32LoopCountJ) & 0x01);
         u8CRC <<= 1;
         u8CRC ^= (u8XoredVal * 0x1D);
         u8CRC &= 0xFF;
       }
     }
-    Temp = *(++pu8PacketPtr);
   }
-
-  if (pstrEncParams->s16ChannelMode == SBC_JOINT_STEREO) {
-    for (s32LoopCountJ = 7; s32LoopCountJ >= (8 - s32NumOfSubBands); s32LoopCountJ--) {
-      u8XoredVal = ((u8CRC >> 7) & 0x01) ^ ((Temp >> s32LoopCountJ) & 0x01);
-      u8CRC <<= 1;
-      u8CRC ^= (u8XoredVal * 0x1D);
-      u8CRC &= 0xFF;
-    }
-  }
-
   /* CRC calculation ends here */
-
   /* store CRC in packet */
   output[3] = u8CRC;
   return u16PacketLength;

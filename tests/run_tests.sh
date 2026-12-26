@@ -46,6 +46,8 @@ done
 run batt-filter sh -c "$CC -std=c11 -O2 -Wall -Wextra -Werror -Idevice -o $OUT/batt_filter_test tests/batt_filter_test.c && $OUT/batt_filter_test"
 # the boot guard's count of failed starts (device/bootguard.h): another build's words read as it, two builds in turn
 run bootguard sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -o $OUT/bootguard_test tests/bootguard_test.c && $OUT/bootguard_test"
+# the battery's volts and charge from the counts (device/batt_volts.h)
+run batt-volts sh -c "$CC -std=c11 -O2 -Wall -Wextra -Werror -Idevice -o $OUT/batt_volts_test tests/batt_volts_test.c && $OUT/batt_volts_test"
 run trs sh -c "$CC -O2 -w -Ibsp/chip -Ibsp/boards/fm1 -Idevice -o $OUT/trs_test tests/trs_test.c && $OUT/trs_test"
 # USB audio around a render block (device/uac_mix.h) on felucca-bsp's usb.c: the recording without the computer's audio,
 # the computer's at plat_usb_play_gain and MASTER, muted still read; and without usb_audio_out
@@ -174,11 +176,16 @@ run outside-hosts "$PY" tests/outside_hosts_test.py
 run fm1-ports "$PY" tests/fm1_ports_test.py
 run flash-ok sh -c "$CC -std=c99 -Wall -Wextra -Werror -o $OUT/flash_ok_test tests/flash_ok_test.c && $OUT/flash_ok_test"   # device/fm1_flash_ok.h: the flash parts the storage may use
 run midi-rel sh -c "$CC -O2 -std=c99 -Wall -Wextra -Werror -o $OUT/midi_rel_test tests/midi_rel_test.c && $OUT/midi_rel_test"   # include/midi_rel.h
-run boot-pack sh tests/boot_pack_test.sh               # the boot's LZMA load images (boot_pack = true)
+run boot-pack sh tests/boot_pack_test.sh               # the boot's load images (LZMA and, when installed, UPKR)
 # the screen reader's firmware side (device/announce.c, the one copy: fm1-reader's tools/sync_announce.sh copies it to
 # the firmwares not on fm1-base): the protocol, the SAY frames, ann_later's settling
 run announce sh -c "$CC -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o $OUT/announce_test tests/announce_test.c && \
     $OUT/announce_test"
+# the halves the render missed, made up while Bluetooth audio streams (device/bt_catch.c)
+run bt-catch sh -c "$CC -std=c99 -Wall -Wextra -Werror -O2 -Idevice -o $OUT/bt_catch_test tests/bt_catch_test.c && $OUT/bt_catch_test"
+# Bluetooth MIDI clock (device/ble_clock.c): the hold of ticks coming in back to its level after one late burst, a DAW's
+# early clock still held evenly; going out, no tick lost when the main loop stalls
+run ble-clock sh -c "$CC -std=c99 -Wall -Wextra -Werror -O2 -Idevice -o $OUT/ble_clock_test tests/ble_clock_test.c && $OUT/ble_clock_test"
 # the half rendered aside (device/audio_commit.c) over a simulated audio DMA: copied only while its half is free
 run audio-commit sh -c "$CC -std=c99 -Wall -Wextra -Werror -O2 -Idevice -o $OUT/audio_commit_test \
     tests/audio_commit_test.c && $OUT/audio_commit_test"

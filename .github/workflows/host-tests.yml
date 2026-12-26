@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
           submodules: recursive                 # felucca-bsp
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d   # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951   # v10.4.2
 
       - name: Python packages (uv.lock, hash-checked)
         run: uv sync --frozen --group extras
@@ -45,6 +45,11 @@ jobs:
 
       - name: "The template's package (without the radio: its SDK is not pinned here)"
         run: .venv/bin/python tools/build.py template --no-ble
+
+      - name: UPKR for the boot decoder tests
+        run: |
+          cargo install --locked --git https://github.com/exoticorn/upkr --rev a9e56d9d50d1f64cab7590f2c584a12b173e7715 --root "$RUNNER_TEMP/upkr" upkr
+          echo "UPKR=$RUNNER_TEMP/upkr/bin/upkr" >> "$GITHUB_ENV"
 
       - name: Host tests
         env:

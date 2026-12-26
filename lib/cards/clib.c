@@ -861,6 +861,20 @@ int cls_row_name(const char *dir, uint32_t i, int fold, char *o, uint32_t max)
     return x;
 }
 /* the list's place of the file at path (under CS_SAMPLES, "a/b.sfz"), or -1 */
+#if FM1B_MAPPS
+int clib_find(const char *path)                  /* (the samples' list, "SMP001.WAV") */
+{
+    clib_rec_t r[2];
+    const uint32_t n = len_of(path);
+    int x;
+    if (n + sizeof CLIB_DIR >= CLIB_PATH || !clib_n)
+        return -1;
+    memcpy(r[0].path, CLIB_DIR "/", sizeof CLIB_DIR);
+    memcpy(r[0].path + sizeof CLIB_DIR, path, n + 1u);
+    x = pos_of(r);
+    return x < 0 || clib_get((uint32_t)x, &r[1]) || !same(r[1].path, path) ? -1 : x;
+}
+#endif
 int cls_find(const char *path)
 {
     clib_rec_t r[2];

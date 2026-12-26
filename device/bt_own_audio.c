@@ -128,13 +128,83 @@ static void own_bta_keep(void)                    /* ble_poll: a new key or addr
 #define OWN_BTA_GAP_MS 4000u
 static uint8_t own_bta_tries;
 static uint32_t own_bta_t;
+/* the audio set-up, for "Report a problem": lines of the radio's log, which start unlike the other audio
+ * lines (shim_log folds lines of the same first five letters):
+ *   refused at conf: A 03 29          the step (bt_acl.c's stages), what failed (BA_WHY_*) and its two codes
+ * when it failed; then, and when a stream starts:
+ *   sbc FFFF0235 set 21150235 in 01 x2   the device's SBC capabilities, what we set, its own commands we rejected
+ *   asks 13 95 psm 1B                 what else it asked and we refused (bt_acl.c ba_refused): LMP opcodes, a channel;
+ *                                     again when there is more while it plays */
+static char *own_bta_hex(char *q, const uint8_t *p, uint32_t n)
+{
+    for (; n--; p++) {
+        *q++ = "0123456789ABCDEF"[*p >> 4];
+        *q++ = "0123456789ABCDEF"[*p & 15u];
+    }
+    return q;
+}
+static char *own_bta_str(char *q, const char *t)
+{
+    while (*t)
+        *q++ = *t++;
+    return q;
+}
+static uint8_t own_bta_asked[2];                  /* the refusals already logged for this stream */
+static void own_bta_asks(void)
+{
+    char b[40], *q = own_bta_str(b, "asks");
+    if (ba.no_n == own_bta_asked[0] && ba.no_psm == own_bta_asked[1])
+        return;
+    own_bta_asked[0] = ba.no_n, own_bta_asked[1] = ba.no_psm;
+    for (uint32_t i = 0; i < ba.no_n; i++)
+        q = own_bta_hex(own_bta_str(q, " "), &ba.no_op[i], 1);
+    q = own_bta_hex(own_bta_str(q, " psm "), &ba.no_psm, 1);
+    *q = 0;
+    shim_log(b);
+}
+static void own_bta_set(void)
+{
+    char b[40], *q = own_bta_hex(own_bta_str(b, "sbc "), ba.cap, 4);
+    q = own_bta_hex(own_bta_str(q, " set "), ba.conf, 4);
+    q = own_bta_hex(own_bta_str(q, " in "), &ba.in_sig, 1);
+    put_dec(own_bta_str(q, " x"), ba.in_n);
+    shim_log(b);
+    own_bta_asked[0] = own_bta_asked[1] = 0;
+    own_bta_asks();
+}
+static void own_bta_why(void)
+{
+    static const char AT[][5] = {"link", "sdp", "sdpd", "sig", "disc", "caps", "conf", "open", "mdia", "strt", "play", "-"};
+    char b[40], *q;
+    if (!ba.why)
+        return;
+    q = own_bta_str(b, "refused at ");
+    q = own_bta_str(q, AT[ba.why_at <= BA_FAILED ? ba.why_at : BA_FAILED]);
+    q = own_bta_str(q, ": ");
+    *q++ = (char)ba.why;
+    *q++ = ' ';
+    q = own_bta_hex(q, &ba.why_a, 1);
+    *q++ = ' ';
+    q = own_bta_hex(q, &ba.why_b, 1);
+    *q = 0;
+    shim_log(b);
+    own_bta_set();
+    ba.why = 0;
+}
 static void own_bta_poll(void)
 {
-    static uint8_t was_scanning;
+    static uint8_t was_scanning, was_streaming;
     uint32_t st;
+    own_bta_why();
     if (bta.mode == BTA_OFF)
         return;
     st = bta_state();
+    if (st == BTA_S_STREAMING) {
+        if (!was_streaming)
+            own_bta_set();
+        own_bta_asks();
+    }
+    was_streaming = (uint8_t)(st == BTA_S_STREAMING);
     if (was_scanning && st != BTA_S_SCANNING) {   /* a scan over: the answers heard (FHS) and the devices listed */
         char b[40], *q = b;
         for (const char *t = "audio scan: heard "; *t; )
@@ -180,6 +250,8 @@ static void own_bta_attach(void)
     irq_restore(f);
 }
 
+static uint32_t bta_owed __attribute__((unused));     /* (FM1B_BT_STATS: the most halves owed at once since the last read) */
+static uint32_t bta_caught __attribute__((unused));   /* halves made up for the stream (main_fm1.c fm1_alnk0_irq, bt_catch.c) */
 /* ---- the render's output (main_fm1.c render_block, the audio interrupt): 24-bit in int32 -> 16-bit for the SBC
  * encoder, a block of REND_FRAMES in pieces (o 0: silence, the app's app_bt_frames). 1: it streams (the FM-1's own
  * output is muted then) */
@@ -244,6 +316,8 @@ void plat_bta_on(int on)
     if (on) {
         if (ble_state == BLE_OFF)
             ble_start();                          /* (the radio's start-up and calibration are BLE's: rf_share.h) */
+        if (ble_state == BLE_FAILED)
+            return;
         own_bta_attach();
         if (bta.mode == BTA_OFF)
             bta_start(BTA_MAN);
@@ -318,7 +392,7 @@ _Static_assert(PLAT_BTA_STREAMING == BTA_S_STREAMING && PLAT_BTA_READY == BTA_S_
  *   7 i: connect remembered i  8 the remembered devices  9 hang up  10 i: forget remembered i */
 static void bta_line(const char *t)
 {
-    uint8_t f[64];
+    uint8_t f[64 + 40 * FM1B_BT_STATS];
     uint32_t n = 0;
     f[n++] = 0xF0; f[n++] = 0x7D; f[n++] = 0x4C; f[n++] = 0x41; f[n++] = 0x10;
     while (*t && n < sizeof f - 1u)
@@ -331,7 +405,7 @@ static int bta_frame(const uint8_t *p, uint32_t n)
     static const char *const ST[] = {"off", "scanning", "found", "none", "paging", "linked", "setup", "streaming",
                                      "refused", "no-last", "failed", "ready"};
     static const uint8_t end[6] = {0xF0, 0x7D, 0x4C, 0x41, 0x11, 0xF7};
-    char b[48], *q;
+    char b[48 + 40 * FM1B_BT_STATS], *q;          /* (the counters' longest line: 7 numbers) */
     int i, arg = n >= 5u ? p[4] : 0;
     if (n < 4u || p[0] != 0x7Du || p[1] != 0x4Cu || p[2] != 0x41u)
         return 0;
@@ -365,6 +439,66 @@ static int bta_frame(const uint8_t *p, uint32_t n)
         break;
     case 9: plat_bta_hangup(); break;
     case 10: plat_bta_forget(arg); break;
+#if FM1B_BT_STATS
+    case 11: {                                    /* the worst since the last read (feed wait load answer poll, ms; the
+                                                   * deepest queue), then the totals */
+        uint32_t w[6], v[8], k, used = 0;
+        fm1_br_irqs_hold(1);
+        w[0] = bts.feed, w[1] = bts.wait, w[2] = bts.load, w[3] = bts.ans, w[4] = bts.poll, w[5] = bts.hi;
+        bts.feed = bts.wait = bts.load = bts.ans = bts.poll = bts.hi = 0;
+        fm1_br_irqs_hold(0);
+        for (k = 0, q = b, *q++ = 'W'; k < 6u; k++)
+            *q++ = ' ', q = put_dec(q, w[k]);
+        bta_line(b);
+        v[0] = bp.mq_sent, v[1] = bp.mq_drop, v[2] = bp.good, v[3] = bp.nobuf;
+        for (k = 0, q = b, *q++ = 'A'; k < 4u; k++)
+            *q++ = ' ', q = put_dec(q, v[k]);
+        bta_line(b);
+        v[0] = bts.rep, v[1] = bts.hdr, v[2] = bts.oth, v[3] = bti_st.dropped;
+        for (k = 0, q = b, *q++ = 'B'; k < 4u; k++)
+            *q++ = ' ', q = put_dec(q, v[k]);
+        bta_line(b);
+        for (k = 0; k < 79u; k++)
+            used += (uint32_t)bt_afh_used(bp.afh_map, k);
+        v[0] = used, v[1] = blt.afh_switches, v[2] = bp.lmp_in, v[3] = bts.lmp_op, v[4] = bp.mq_busy;
+        v[5] = plat_bta_job_inline(), v[6] = fm1_br_frame(bti_tab, 0)->rssi[1], v[7] = bta_caught;
+        for (k = 0, q = b, *q++ = 'C'; k < 8u; k++)
+            *q++ = ' ', q = put_dec(q, v[k]);
+#if FM1B_BTA_BUFFER
+        {                                         /* the buffer (bt_pace.c): its packets, the most halves owed at once, the
+                                                   * longest it ran dry (ms), both since the last read; its fillings again, and the
+                                                   * longest packet the device takes, slots */
+            char c[48];
+            v[0] = bp_pace_n, v[1] = bta_owed, v[2] = bts.dry, v[3] = bts.refill, v[4] = bp.max_slot;
+            bta_owed = bts.dry = 0;
+            for (k = 0, q = c, *q++ = 'P'; k < 5u; k++)
+                *q++ = ' ', q = put_dec(q, v[k]);
+            bta_line(c);
+        }
+#endif
+        bta_line(b);                              /* (the last: tools/bt_stats.py prints at it) */
+        break;
+    }
+#if FM1B_BTA_BUFFER
+    case 13:                                      /* the buffer's length, packets: live, to compare by ear */
+        bp_pace_n = (uint8_t)(arg > 24 ? 24 : arg);
+        bp_pace.on = 0;
+        break;
+#endif
+    case 12: {                                    /* the last window's answers a channel, two hex digits each */
+        uint32_t k;
+        for (k = 0, q = b; k < 80u; k++) {
+            *q++ = "0123456789ABCDEF"[bts.ch[k] >> 4];
+            *q++ = "0123456789ABCDEF"[bts.ch[k] & 15u];
+            if (k % 20u == 19u) {
+                *q = 0;
+                bta_line(b);
+                q = b;
+            }
+        }
+        break;
+    }
+#endif
     default: break;
     }
     ota_wire_send(end, sizeof end);

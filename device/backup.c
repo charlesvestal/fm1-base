@@ -107,6 +107,7 @@ static int rs_playing(void);
 static void rs_begin(void);
 static void rs_show(uint32_t pct);
 static int rs_ask(void);
+static uint8_t rs_part;                               /* the file leaves parts out (BU_LEFT): the question says so */
 static void rs_reload(void);
 static int rs_rec_erase(void);
 static int rs_rec_prog(uint32_t off, const void *src, uint32_t n);
@@ -662,6 +663,7 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
     rs_taken = 0;
     rs_late = 0;
 #endif
+    rs_part = 0;
     c = bu_crc(0, hd, BU_HEAD);
     pos = BU_HEAD;
     for (i = 0; i < BU_NOBJ; i++) {
@@ -685,6 +687,7 @@ static int restore_rx(uint32_t len, uint32_t crc, int *begun_out)
         if (e->obj == bu_obj(i) && e->len == BU_LEFT && !e->crc) {   /* left out: the object stays as it is */
             e->len = 0;
             e->copy = RS_KEEP;
+            rs_part = 1;
             continue;
         }
         if (e->obj != bu_obj(i) || e->len > ST_PAYLOAD_MAX || pos + e->len + 4u > len) {

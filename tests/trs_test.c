@@ -70,6 +70,14 @@ int main(void)
         feed(b, sizeof b);
         want("start, continue, stop (active sensing ignored)", p, 3);
     }
+    {   /* Song Position Pointer: its two bytes, a clock between them, as one system-common packet (CIN 3); no running
+         * status after it */
+        static const uint8_t b[] = {0x90, 60, 1, 0xF2, 0x54, 0xF8, 0x01, 61, 1, 0x80, 61, 0};
+        static const uint32_t p[] = {PK(0x90, 60, 1), RT(0xF8), 0x13u | 0xF2u << 8 | 0x54u << 16 | 0x01u << 24,
+                                     PK(0x80, 61, 0)};
+        feed(b, sizeof b);
+        want("Song Position Pointer, running status ended after it", p, 4);
+    }
     {   /* SysEx is skipped and ends running status; a clock inside it still counts */
         static const uint8_t b[] = {0x90, 60, 1, 0xF0, 0x7D, 0xF8, 1, 2, 0xF7, 61, 1, 0x80, 61, 0};
         static const uint32_t p[] = {PK(0x90, 60, 1), RT(0xF8), PK(0x80, 61, 0)};

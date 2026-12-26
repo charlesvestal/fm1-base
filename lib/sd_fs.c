@@ -8,7 +8,10 @@
 #include "fatfs/ff.h"
 #include "fatfs/diskio.h"
 
-static FATFS sd_fs PLAT_POOL;              /* the volume, with its sector window (FF_FS_TINY: the files share it) */
+#ifndef SD_PLACE
+#define SD_PLACE PLAT_POOL
+#endif
+static FATFS sd_fs SD_PLACE;              /* the volume, with its sector window (FF_FS_TINY: the files share it) */
 static uint8_t sd_mounted;
 
 DSTATUS disk_status(BYTE pdrv) { return pdrv || plat_sd_sectors() == 0 ? STA_NOINIT : 0; }
@@ -380,7 +383,7 @@ static void sdk_r_stop(void)
 static void sdk_r_failed(void) { sdk.r_bad = plat_ms() | 1u; }   /* (0: none) */
 static int sdk_r_plain(void)               /* a stream failed lately: plain reads, which retry and slow the clock */
 {
-    if (sdk.r_bad && plat_ms() - sdk.r_bad >= 1000u)
+    if (sdk.r_bad && (int32_t)(plat_ms() - sdk.r_bad) >= 1000)    /* (signed: | 1u can be 1 ms ahead) */
         sdk.r_bad = 0;
     return sdk.r_bad != 0;
 }

@@ -256,6 +256,17 @@ const resealed = (b) => {                                      // its CRCs right
   c.link.close();
 }
 {
+  // a firmware with two builds (ID "FM-1_11|FM-1_16", as LOOM-8 and LOOM-8 SD): either found, others refused
+  const PB2 = new Function(`"use strict";\n${m[1].replace('id: "FM-1_11"', 'id: "FM-1_11|FM-1_16"')}\nreturn PB;`)();
+  Object.assign(PB2.DELAY, PB.DELAY);
+  const find2 = (dev) => PB2.find(accessOf(dev), () => dev);
+  const a = await find2(new FakeFM1(img, { identity: "FM-1_16003800" }));
+  const b = await find2(new FakeFM1(img, { identity: "FM-1_11000300" }));
+  const e = await err(find2(new FakeFM1(img, { identity: "FM-1_906" })));
+  check(a && a.id === "FM-1_16003800" && b && b.id === "FM-1_11000300" && e && e.code === "model" && PB2.ID === "FM-1_11",
+        "two identities (FM-1_11|FM-1_16): either build found, another firmware refused");
+}
+{
   const dev = new FakeFM1(other, { stallAfter: 5 });
   const e = await err(PB.restore((await connect(dev)).link, img));
   check(e && e.code === "stopped" && same(dev.image, other), "the FM-1 stops asking: stopped, nothing changed");

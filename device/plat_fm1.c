@@ -3,7 +3,12 @@
 /* fm1-base on the FM-1: plat.h over felucca-bsp's chip and board layers, the panel map, the USB rings and storage.
  * Part of the unity build (unity.c), after usb.c, storage.c and panel.c. */
 
+#if FM1B_MAPPS
+static uint8_t mapp_early;                          /* (an m-app's load, before the tick counts: main_fm1.c mapp_boot) */
+uint32_t plat_ms(void) { return mapp_early ? fm1_ticks() / (1000u * FM1_TICKS_PER_US) : fm1_ms; }
+#else
 uint32_t plat_ms(void) { return fm1_ms; }
+#endif
 
 /* The backlight's brightness (plat_backlight): PA2 switched by the 10 kHz TIMER5 tick (bl_tick, main_fm1.c), lit on
  * `level` of every 16 ticks. The ticks are taken in bit-reversed order (0 8 4 12 2 10 ...), so the lit ticks are spread
@@ -80,6 +85,7 @@ uint32_t plat_master(void) { return master_pos; }
 
 /* the battery: ADC ch3 (its divider), a slow average by the main loop. The stock firmware's thresholds, as X0X, melodee
  * and dxsloop use them, give 0-3 bars; there is no charger line, so a USB host means power */
+#include "batt_volts.h"                         /* its volts (plat_battery_mv) */
 static int32_t batt_raw;
 static int8_t batt_bars = -1;
 int plat_battery(void)                           /* (a level moves once the reading is 4 past its threshold) */
@@ -99,16 +105,12 @@ int plat_battery(void)                           /* (a level moves once the read
 }
 #ifdef APP_BATTERY_RAW
 int32_t plat_battery_raw(void) { return batt_raw; }
-/* the supply (plat_battery_charging): the chip's P33 power registers, read by the main loop (device/main_fm1.c, twice a second,
- * interrupts off: the P33 bus is shared). JieLi AC79 SDK include_lib/driver/cpu/wl82/asm/p33.h: LDO5V_DET_GET = P3_LDO5V_CON
- * (0xA1) bit 5, IS_CHARGE_EN = P3_CHG_CON0 (0x1A) bit 0, CHARGE_FULL_FLAG_GET = P3_CHG_READ (0x19) bit 0 */
-static int8_t supply_st = -1;
-static void plat_supply_read(void)
-{
-    uint8_t ldo = fm1_p33_read(0xA1u), con = fm1_p33_read(0x1Au), rd = fm1_p33_read(0x19u);
-    supply_st = !(ldo & 0x20u) ? 0 : (con & 1u) && !(rd & 1u) ? 2 : 1;
-}
-int plat_battery_charging(void) { return supply_st; }
+/* plat_battery_charging: -1, the chip cannot tell. Measured on an FM-1: with USB power connected the chip's 5 V detect and
+ * charger registers (P33: P3_LDO5V_CON 0xA1, P3_CHG_CON0 0x1A, P3_CHG_READ 0x19) all read 0 (a dump of the whole P33 block
+ * with and without USB power differs nowhere), the PMU's LDO5V ADC channel reads about 0, and the AC7911B's QFN48 has no LDO5V
+ * pin. The charger is a separate IC with its own LED. They used to be read here, and said "on the cell" while it charged. */
+int plat_battery_charging(void) { return -1; }
+int32_t plat_battery_mv(void) { return batt_mv(batt_raw); }
 #endif
 
 
@@ -243,6 +245,7 @@ uint32_t plat_sysex_room(void)
     return !usb.config || usb.suspended || sx_busy ? 0u : (SXQ - (so_w - so_r)) * 3u;   /* (3 bytes a USB-MIDI packet) */
 }
 uint32_t plat_sysex_queued(void) { return (so_w - so_r) * 3u; }
+void plat_sysex_take(void) { sx_collect = 0; }   /* (usb.c: the frame being read is not queued; its F7 finds nothing to queue) */
 uint32_t plat_usb_session(void) { return usb.config ? usb.resets + 1u : 0u; }   /* (usb.c counts the bus resets) */
 int plat_usb_alive(void) { return usb.config && !usb.suspended; }   /* (usb.config stays set when the cable is pulled; usb.suspended says the bus went idle) */
 /* a stream: usb.c's SysEx ring held (sx_busy: ep1_tx sends no note, ann_wire_send waits) from begin to end, a USB-MIDI
@@ -527,7 +530,8 @@ static void midi_counted(int port, int out, uint32_t pkt)
 uint32_t plat_midi_count(int port, int out) { return port >= 0 && port < NPORTS ? midi_n[port][!!out] : 0; }
 uint32_t plat_midi_ago(int port, int out)
 {
-    return port < 0 || port >= NPORTS || !midi_t[port][!!out] ? 0xFFFFFFFFu : plat_ms() - midi_t[port][!!out];
+    uint32_t t = port < 0 || port >= NPORTS ? 0 : midi_t[port][!!out], ago = plat_ms() - t;
+    return !t ? 0xFFFFFFFFu : (int32_t)ago < 0 ? 0 : ago;    /* (| 1u: the stamp can be 1 ms ahead) */
 }
 uint32_t plat_midi_out_room(uint32_t to)
 {

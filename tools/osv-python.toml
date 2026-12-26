@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+# Known vulnerabilities accepted in the build's Python packages (uv.lock), for tools/osv_scan.sh python. They run on the
+# developer's machine and in CI only; nothing of them is in a firmware. Every entry expires: after ignoreUntil the scan
+# fails again, so each is re-checked (update the package first).
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-15
+reason = "Pillow 13.0.0 (ImageMath: INT32_MIN / -1 crashes the process): no fixed release yet; nothing here uses ImageMath or opens a TIFF"

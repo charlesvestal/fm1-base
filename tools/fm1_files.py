@@ -5,7 +5,8 @@
 device/files.c).
 
     python3 tools/fm1_files.py ls [PATH]                 a folder's files and folders (/ by default)
-    python3 tools/fm1_files.py get PATH [LOCAL]          a file from the card (LOCAL: its name here by default)
+    python3 tools/fm1_files.py get PATH [LOCAL]          a file from the card (LOCAL: its name here by default), at the
+                                                         FM-1's full pace (--slow: a request a piece), its speed said
     python3 tools/fm1_files.py put LOCAL PATH            a file to the card (a folder PATH ending in /: the same name)
     python3 tools/fm1_files.py sync LOCALDIR PATH        each file in LOCALDIR to the card's folder PATH, when it is
                                                          missing there or different (size, CRC-32)
@@ -33,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fm1_install as I  # noqa: E402
 import fm1_backup as B  # noqa: E402
 
-LIST, STAT, READ, WRITE, DELETE, RENAME, MKDIR = range(0x70, 0x77)
+LIST, STAT, READ, WRITE, DELETE, RENAME, MKDIR, SREAD, SDATA = range(0x70, 0x79)
 STAT_WAIT = 300.0                         # (a stat's CRC: ~1.5 s a MB on the card; a 100 MB file ~150 s)
 OK, E_CARD, E_NONE, E_IO, E_BAD, E_OFFSET, E_EXISTS = range(7)
 WHY = {E_CARD: "no card in the FM-1", E_NONE: "no such file or folder", E_IO: "the card could not be read or written",
@@ -134,6 +135,54 @@ class Card:
             raise FilesError(-1, f"{path}: it arrived damaged (run this again)")
         return bytes(got)
 
+    def read_fast(self, path, size=None, progress=None):
+        """a file at the FM-1's full pace (its streamed read, 0x77: device/files.c), its size from the answer, the
+        pieces lost on the way asked for again; a firmware without it: read()"""
+        parts, frm, tries, got = {}, 0, 0, 0
+        while True:
+            self.link.send(B.frame(SREAD, struct.pack("<II", frm, 0) + z(path)))
+            done, last = None, time.monotonic()
+            while done is None and time.monotonic() - last < (2.0 if got else self.timeout):
+                pkt = self.link.read(0.05)
+                if pkt is None:
+                    continue
+                f = B.parse_frame(pkt)
+                if not f:
+                    continue
+                if f[0] == SDATA and len(f[1]) > 4:
+                    at = struct.unpack_from("<I", f[1], 0)[0]
+                    if at % 512 or at in parts:
+                        continue
+                    parts[at] = bytes(f[1][4:])
+                    got += len(f[1]) - 4
+                    if progress:
+                        progress(got, size or 0)
+                    last = time.monotonic()
+                elif f[0] == SREAD:
+                    done = bytes(f[1])
+            if done is None and not got:
+                return self.read(path, progress)  # (an older firmware: never answers 0x77)
+            if done is not None:
+                self.check(done, path)
+                if len(done) >= 9:
+                    size = struct.unpack_from("<I", done, 5)[0]
+            if size is None:
+                raise FilesError(-1, f"{path}: a piece went missing")
+            nxt = 0
+            while nxt < size and nxt in parts:
+                nxt += 512
+            if nxt >= size:
+                break
+            tries = tries + 1 if nxt == frm else 0
+            if tries > 3:
+                raise FilesError(-1, f"{path}: a piece went missing")
+            frm = nxt
+        out = bytearray(size)
+        for at, d in parts.items():
+            if at < size:
+                out[at:at + len(d)] = d[:size - at]
+        return bytes(out)
+
     def write(self, path, data, progress=None):
         """data as the card's file path: as path.part, checked, renamed"""
         part = path + ".part"
@@ -196,6 +245,7 @@ def main(argv=None, backend=None, out=sys.stdout):
     ap.add_argument("cmd", choices=["ls", "get", "put", "sync", "rm", "mkdir"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--port")
+    ap.add_argument("--slow", action="store_true", help="get: a request a piece (firmwares before the streamed read)")
     a = ap.parse_args(argv)
     need = {"ls": (0, 1), "get": (1, 2), "put": (2, 2), "sync": (2, 2), "rm": (1, 1), "mkdir": (1, 1)}[a.cmd]
     if not need[0] <= len(a.args) <= need[1]:
@@ -220,8 +270,10 @@ def main(argv=None, backend=None, out=sys.stdout):
             for name, folder, size, _ in card.ls(a.args[0] if a.args else "/"):
                 print(f"{name}/" if folder else f"{name}  {size}", file=out)
         elif a.cmd == "get":
-            data = card.read(a.args[0], bar)
-            print(file=out)
+            t0 = time.monotonic()
+            data = card.read(a.args[0], bar) if a.slow else card.read_fast(a.args[0], None, bar)
+            dt = time.monotonic() - t0
+            print(f"\n{len(data)} bytes in {dt:.2f} s: {len(data) / 1024 / max(dt, 1e-6):.0f} KB/s", file=out)
             with open(a.args[1] if len(a.args) > 1 else os.path.basename(a.args[0]), "wb") as f:
                 f.write(data)
         elif a.cmd == "put":

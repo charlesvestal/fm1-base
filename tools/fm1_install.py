@@ -700,6 +700,12 @@ def install_resources(backend, res, port, out):
         dev.link.close()
 
 
+def is_alsa(platform=sys.platform):
+    """Linux: ALSA's sequencer drops a message larger than its 4096-byte output buffer (snd_seq_midi output_buffer_size),
+    and a 4 KiB answer of the fast install is 4.7 KB: the classic install there (web/fm1ota.js isAlsa, the same)"""
+    return platform.startswith("linux")
+
+
 def ask_tty(prompt):
     try:
         return input(prompt).strip().lower() in ("y", "yes")
@@ -714,7 +720,7 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
     ap.add_argument("--port", metavar="NAME", help="MIDI port to use (part of its name)")
     ap.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     ap.add_argument("--force", action="store_true", help="install a package without the Felucca loader marker")
-    ap.add_argument("--classic", action="store_true", help="never ask the loader for the fast install")
+    ap.add_argument("--classic", action="store_true", help="never ask the loader for the fast install (always so on Linux)")
     ap.add_argument("--resources", metavar="FILE", help="the resource region to write after the update (default: "
                     "NAME-res.bin beside the package, if there: tools/fm1_resources.py)")
     ap.add_argument("--no-resources", action="store_true", help="do not write the resource region")
@@ -725,6 +731,7 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
         if backend is None:
             try:
                 backend = MidoBackend()
+                a.classic = a.classic or is_alsa()
             except ImportError:
                 raise InstallError("usage", "needs mido and python-rtmidi (pip install mido python-rtmidi)")
         return run(a, backend, out, ask)

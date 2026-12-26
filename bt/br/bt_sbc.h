@@ -18,8 +18,9 @@ struct bt_sbc_ctx {
     SBC_ENC_PARAMS p;
 };
 
-/* the encoder set: sample rate 44100 or 48000, bitpool 2..53 (the stream's agreed maximum), joint stereo or stereo */
-void bt_sbc_init(struct bt_sbc_ctx *ctx, uint32_t sample_rate, uint8_t bitpool, uint8_t joint_stereo);
+/* the encoder set: sample rate 44100 or 48000, bitpool 2..53 (the stream's agreed maximum), joint stereo or stereo,
+ * the bits given out by SNR or by loudness: as SET_CONFIGURATION agreed */
+void bt_sbc_init(struct bt_sbc_ctx *ctx, uint32_t sample_rate, uint8_t bitpool, uint8_t joint_stereo, uint8_t snr);
 /* one frame from 128 stereo samples (16-bit, L R interleaved) into out -> its bytes */
 uint32_t bt_sbc_encode(struct bt_sbc_ctx *ctx, const int16_t *pcm, uint8_t *out);
 /* a frame's length for this bitpool (44.1 / 48 kHz, 16 blocks, 8 subbands) */

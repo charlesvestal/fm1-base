@@ -180,6 +180,30 @@ static char *put_dec(char *b, uint32_t v)
     *b = 0;
     return b;
 }
+/* The same, and a character, never past the buffer's end (end: b + sizeof b): what does not fit is left out and the
+ * line still ends. For a line whose length depends on what the numbers have grown to (bt_own.c own_diag_line,
+ * which at 40 bytes ran 3 past its end after some 30,000 packets and spoilt its caller's saved r4). */
+static char *put_dec_n(char *b, const char *end, uint32_t v)
+{
+    char t[12];
+    int n = 0;
+    do {
+        t[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v);
+    while (n && b < end - 1)
+        *b++ = t[--n];
+    *b = 0;
+    return b;
+}
+static char *put_c(char *b, const char *end, char c)
+{
+    if (b < end - 1) {
+        *b++ = c;
+        *b = 0;
+    }
+    return b;
+}
 
 #include "fm1_rf_regs.h"
 /* the radio's calibration as it stands (both stacks): the TX LO trims, RX DC, the RX filter codes and the VCO
@@ -472,27 +496,18 @@ void ble_midi_receive_at(uint32_t pkt, uint32_t t24)   /* from the stack (in ble
  * too (LOOM-8 on a Mac's clock: its sixteenths 60..180 ms apart at 140 BPM, against 104..112 over USB). Each BLE
  * MIDI message carries the millisecond it was sent (13 bits); the quickest one seen gives the two clocks' offset
  * (a message can only be late), and each is let out at its sent time plus the lateness the link has lately had
- * (at most BJ_MAX): spaced as sent, a constant delay later. The rest (notes, CCs ...) comes at once */
+ * (ble_clock.c bj_hold): spaced as sent, a constant delay later. The rest (notes, CCs ...) comes at once */
+#include "ble_clock.c"
 #define BTQ 32u                                  /* (120 ms of ticks at 300 BPM: 15) */
-#define BJ_MAX 120u                              /* a DAW schedules its clock ahead (Logic, Live: ~100 ms) and macOS
-                                                  * sends each tick at once with its future time: they come up to
-                                                  * that much early; held to their times, the steps are as even as
-                                                  * over USB, a constant ~0.1 s later (a DAW's clock delay setting) */
 static struct { uint32_t pkt, due; } ble_tq[BTQ];
 static volatile uint32_t bt_w, bt_r;
-static uint32_t bj_base, bj_late, bj_t, bj_creep, bj_decay;
-static uint8_t bj_have, bj_ts_seen;
+static bj_t bj;
+static uint8_t bj_ts_seen;
 uint32_t bj_ts_prev, bj_gap_min = 0xFFFFu, bj_gap_max, bj_gap_zero, bj_ticks, bj_rel_max;   /* (the log readout) */
-uint32_t ble_jitter_late(void) { return bj_late; }
+uint32_t ble_jitter_late(void) { return bj.late; }
 static void ble_transport(uint32_t pkt, uint32_t ts)
 {
-    uint32_t now = shim_ms(), diff = (now - ts) & 8191u, rel;
-    if (!bj_have || now - bj_t > 2000u) {         /* the first, or after a pause: the offset afresh */
-        bj_base = diff;
-        bj_late = 0;
-        bj_creep = bj_decay = now;
-        bj_have = 1;
-    }
+    uint32_t now = shim_ms(), raw, wait;
     if ((pkt >> 8 & 0xFFu) == 0xF8u) {           /* (the log: the clock's sender gaps and lateness, since read) */
         uint32_t g = (ts - bj_ts_prev) & 8191u;
         if (bj_ts_seen && g < 1000u) {
@@ -504,30 +519,12 @@ static void ble_transport(uint32_t pkt, uint32_t ts)
         bj_ts_seen = 1;
         bj_ticks++;
     }
-    bj_t = now;
-    if (now - bj_creep >= 1000u) {                /* (the two crystals drift: the offset may grow; a quicker one
-                                                   * sets it back at once) */
-        bj_base = (bj_base + 1u) & 8191u;
-        bj_creep = now;
-    }
-    rel = (diff - bj_base) & 8191u;
-    if (rel >= 4096u) {                           /* quicker than any yet: the offset */
-        bj_base = diff;
-        rel = 0;
-    }
-    if (rel > bj_rel_max)
-        bj_rel_max = rel;
-    if (rel > BJ_MAX)
-        rel = BJ_MAX;
-    if (rel > bj_late)
-        bj_late = rel;
-    else if (now - bj_decay >= 1000u && bj_late) {   /* (the lateness allowed shrinks again, a ms a second) */
-        bj_late--;
-        bj_decay = now;
-    }
+    wait = bj_hold(&bj, now, ts, &raw);
+    if (raw > bj_rel_max)
+        bj_rel_max = raw;
     if (bt_w - bt_r < BTQ) {
         ble_tq[bt_w % BTQ].pkt = pkt & ~0xE0u;
-        ble_tq[bt_w % BTQ].due = now + (bj_late - rel);
+        ble_tq[bt_w % BTQ].due = now + wait;
         __asm__ volatile("" ::: "memory");
         bt_w++;
         ble_rx_count++;
@@ -567,16 +564,14 @@ static int ble_midi_in(uint32_t *pkt, uint32_t *from)   /* from: its link's out,
     return 1;
 }
 /* out: every message with the millisecond it was queued (fm1_ms), which goes with it as its BLE MIDI
- * timestamp. MIDI clock waits in its own short ring (a few ticks at most: later than that they are no
- * use) so a stream of clock never holds up notes; the drain merges the two in time order. Each link has its
- * own two, so a slow one holds up only itself. */
-#define BCQ 4u
+ * timestamp. MIDI clock waits in its own short ring (ble_clock.c bclk_t: a few ticks, the rest counted) so a
+ * stream of clock never holds up notes; the drain merges the two in time order. Each link has its own two, so a
+ * slow one holds up only itself. */
 static struct ble_out {
     uint32_t q[BQ];
     uint16_t ms[BQ];
     uint32_t w, r;
-    uint16_t clk_ms[BCQ];
-    volatile uint32_t cw, cr;
+    bclk_t clk;
 } ble_out[BLINKS];
 static uint32_t ble_midi_out_room(uint32_t to)   /* free slots in the out rings of to's links: the fewest among
                                                    * those listening; 0: none is */
@@ -599,13 +594,9 @@ static void ble_midi_tap(uint32_t pkt, uint32_t to)   /* main loop (locked) or t
         struct ble_out *o = &ble_out[l];
         if (!(to & BLE_TO[l]) || !(ble_conn >> l & 1u))
             continue;
-        if (((pkt >> 8) & 0xFFu) == 0xF8u) {
-            if (o->cw - o->cr < BCQ) {
-                o->clk_ms[o->cw % BCQ] = ms;
-                RING_PUBLISH();
-                o->cw++;
-            }
-        } else if (o->w - o->r < BQ) {
+        if (((pkt >> 8) & 0xFFu) == 0xF8u)
+            bclk_put(&o->clk, ms);
+        else if (o->w - o->r < BQ) {
             o->q[o->w % BQ] = pkt;
             o->ms[o->w % BQ] = ms;
             RING_PUBLISH();
@@ -620,20 +611,21 @@ static void ble_midi_drain(int l)                 /* main loop: what waits for l
     struct ble_out *o = &ble_out[l];
     int round;
     for (round = 0; round < 4; round++) {
-        uint32_t pkts[16], n = 0, ni = 0, ci, nw, cw, sent, k;
+        uint32_t pkts[16], n = 0, ni = 0, ci = 0, nw, sent, k, nc = 0;
         uint16_t ms[16];
         uint8_t is_clk[16];
+        bclk_snap_t cs;
         uint32_t f = plat_lock();                 /* a snapshot: the tick may add meanwhile */
         nw = o->w;
-        cw = o->cw;
+        bclk_snap(&o->clk, &cs);
         plat_unlock(f);
-        ci = o->cr;
         ni = o->r;
-        while (n < 16u && (ni != nw || ci != cw)) {
-            int take_clk = ci != cw && (ni == nw || ms_before(o->clk_ms[ci % BCQ], o->ms[ni % BQ]));
+        while (n < 16u && (ni != nw || ci != cs.n)) {
+            uint16_t cm = ci != cs.n ? bclk_ms(&o->clk, &cs, ci) : 0u;
+            int take_clk = ci != cs.n && (ni == nw || ms_before(cm, o->ms[ni % BQ]));
             if (take_clk) {
                 pkts[n] = 0xFu | 0xF8u << 8;
-                ms[n] = o->clk_ms[ci % BCQ];
+                ms[n] = cm;
                 is_clk[n++] = 1;
                 ci++;
             } else {
@@ -650,10 +642,11 @@ static void ble_midi_drain(int l)                 /* main loop: what waits for l
             return;                               /* the stack is full: what did not go stays for the next poll */
         for (k = 0; k < sent; k++) {
             if (is_clk[k])
-                o->cr++;
+                nc++;
             else
                 o->r++;
         }
+        bclk_done(&o->clk, &cs, nc);
         RING_PUBLISH();
         ble_tx_count += sent;
     }
@@ -732,7 +725,7 @@ static void ble_poll(void)
     for (l = 0; l < BLINKS; l++) {
         if (!(conn >> l & 1u)) {
             ble_out[l].r = ble_out[l].w;          /* a link gone: nothing stale for the next one */
-            ble_out[l].cr = ble_out[l].cw;
+            bclk_clear(&ble_out[l].clk);
         }
         ble_midi_drain(l);
     }

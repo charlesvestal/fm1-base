@@ -24,17 +24,7 @@
 #ifndef SD_TRIES
 #define SD_TRIES 4
 #endif
-#if FM1B_CPU_396
-#define SD_LSB_KHZ 66000u
-#define SD_LSB_TOP 66000u
-#elif defined(APP_CPU_396)                 /* (the clock the app's choice: the start's divider for the faster) */
-#define SD_LSB_KHZ (plat_cpu_396() ? 66000u : 60000u)
-#define SD_LSB_TOP 66000u
-#else
-#define SD_LSB_KHZ 60000u                  /* SPI1's source: LSB, 60 MHz at the stock 360 MHz */
-#define SD_LSB_TOP 60000u
-#endif
-#define SD_BAUD_SLOW ((SD_LSB_TOP + 399u) / 400u - 1u)          /* 400 kHz at most: the start */
+#include "sd_wake.c"                    /* the clocks, the commands' CRC, sd_wake */
 #ifndef FM1B_SD_FINE
 #define FM1B_SD_FINE 0
 #endif
@@ -49,7 +39,6 @@ static const uint16_t SD_BAUDS[] = {2u, 3u, 5u, 11u, SD_BAUD_SLOW};   /* LSB / (
 #define SD_STEP0 0u                        /* (a test: the clock search starts this many steps down) */
 #endif
 #define SD_ACMD 0x80u
-#define SD_R1_IDLE 0x01u
 #define SD_R1_ILLEGAL 0x04u
 
 static struct {
@@ -64,7 +53,12 @@ static struct {
     uint32_t sectors, crc_errors, retries, why[SD_NWHY];
     uint8_t token;                         /* the last error token (plat_sd_info) */
 } sd;
-static uint8_t sd_blk[512] __attribute__((aligned(4))) PLAT_POOL;   /* a block when the caller's buffer can't take DMA */
+#if FM1B_MAPPS
+#define SD_PLACE                           /* (.bss, below where an m-app is loaded: main_fm1.c mapp_boot) */
+#else
+#define SD_PLACE PLAT_POOL
+#endif
+static uint8_t sd_blk[512] __attribute__((aligned(4))) SD_PLACE;   /* a block when the caller's buffer can't take DMA */
 
 /* A call's time budget: every wait and retry stops at its deadline, so a card that's gone or stuck busy (its DO held
  * low) costs a call SD_CALL_MS at most, not the sum of each step's own limit; with the card then taken for lost
@@ -143,18 +137,6 @@ static uint16_t sd_crc16(const uint8_t *p, uint32_t n)
     while (n--)
         c = (c << 8 ^ SD_CRC16[(c >> 8 ^ *p++) & 0xFFu]) & 0xFFFFu;
     return (uint16_t)c;
-}
-
-static uint8_t sd_crc7(const uint8_t *p, uint32_t n)   /* the commands' (x^7 + x^3 + 1), in bits 7..1 */
-{
-    uint32_t c = 0, i, b;
-    for (i = 0; i < n; i++)
-        for (b = 0x80u; b; b >>= 1) {
-            c <<= 1;
-            if ((c & 0x80u) ^ (p[i] & b ? 0x80u : 0u))
-                c ^= 0x09u;
-        }
-    return (uint8_t)(c << 1 & 0xFEu);
 }
 
 static int sd_ready(uint32_t ms)           /* the card not busy (its DO high) within ms */
@@ -375,23 +357,6 @@ static void sd_end(void)
     fm1_sd_close(lcd_baud_run);            /* (the panel's clock: lcd.c) */
     if (us > sd.slow_us)
         sd.slow_us = us, sd.slow_ms = plat_ms();
-}
-
-/* Before the panel's first command (lcd.c lcd_init). A card still in SD mode from power-on reads its CMD line, which
- * is the panel's data line, whatever its CS says, so the panel's traffic reaches it as SD-mode commands; some cards
- * are then left refusing ACMD41 (0x05) until they lose power (m-bootloader#44). CMD0 with the card selected puts it in
- * SPI mode, where it hears only what it is selected for. A few ms; with no card, no harm. Then SPI1 at the panel's
- * set-up clock again (lcd_baud). */
-static void sd_wake(uint32_t lcd_baud) __attribute__((unused));   /* (unused in the SD tests) */
-static void sd_wake(uint32_t lcd_baud)
-{
-    uint32_t i;
-    fm1_sd_open(SD_BAUD_SLOW);
-    for (i = 0; i < 10; i++)
-        fm1_sd_xfer(0xFFu);                /* >= 74 clocks, deselected */
-    for (i = 0; i < 4 && sd_cmd(0, 0) != SD_R1_IDLE; i++)
-        ;
-    fm1_sd_close(lcd_baud);
 }
 
 static int sd_init(void)                   /* the card from power-on (or any state) to ready, at 400 kHz */

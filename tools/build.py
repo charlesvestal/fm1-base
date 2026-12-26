@@ -82,6 +82,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   bt_audio_jobs = true       with bt_audio and cpu2: the app runs the stream's SBC frames as render jobs (plat.h plat_bta_job*,
                              FM1B_BTA_JOBS): 1,280 B more pool for the two kept frames. Off by default: the feed
                              encodes them, and the calls do nothing. Not with cpu2_fallback
+  bt_audio_buffer = 12       with bt_audio: packets (8.7 ms each, 24 at most) held back when the stream starts, then sent
+                             evenly, so a render that falls behind for a moment leaves no gap in the headphones (FM1B_BTA_BUFFER,
+                             bt/br/bt_pace.c). It adds that much latency and no RAM. Off (0) by default
   bt_audio_sim = true        with bt_audio: the host simulator and the browser emulator built with FM1B_BT_AUDIO, on
                              fm1-base's stand-in for plat_bta_* (the script's "bta add NAME"); off by default, so an
                              app keeps its own stand-in there (without FM1B_BT_AUDIO)
@@ -196,6 +199,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   sd_read_ahead = 16         with sd: an app's read stream (plat_sd_read_open) read ahead in SPI1's interrupt, up to this many
                              blocks (FM1B_SD_AHEAD: device/sd_ahead.h; ~544 B of the pool each), so the card streams on
                              while the render holds the main loop up. 0 (the default): read as plat_sd_read_next asks
+  sd_wake = true             without sd: an SD card on the panel's wires (the m-card) put in SPI mode at the start
+                             (FM1B_SD_WAKE: device/sd_wake.c), so the panel's traffic doesn't leave it unreadable for a
+                             firmware installed after this one. With no card, a few ms
   sd_clock_fine = true       with sd: the start's clock search (and the steps down after errors) through every clock SPI1
                              has between 20 and 5 MHz (20 15 12 10 8.57 7.5 6.67 6 5; FM1B_SD_FINE), not 20 15 10 5: a
                              board whose ceiling falls between them runs nearer it; the start tries more steps on it
@@ -240,7 +246,7 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   cpu2_stack = 4096          its jobs' stack, bytes (FM1_CPU1_USTACK_BYTES: default 2816, the lowest 256 a guard the
                              core's stack limit traps in), a multiple of 8, 1024..16384: an app whose jobs go deeper
                              (plat_cpu2_stack reads how deep they went)
-  cache_ram_ways = 2         2, 4 or 7 of the data cache's 8 ways of 4 KiB used as RAM at 0x01F28000 (FM1B_CACHE_RAM:
+  cache_ram_ways = 2         2, 4, 6 or 7 of the data cache's 8 ways of 4 KiB used as RAM at 0x01F28000 (FM1B_CACHE_RAM:
                              felucca-bsp's chip/fm1_cache_ram.h, plat_cache_ram in plat.h): set and tested at the start,
                              before anything uses them; a failed test puts the cache back and gives 0 bytes. The ways
                              kept are the flash's data cache: fewer of them make big flash reads slower (7 as RAM: 57x
@@ -278,6 +284,8 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              none of its code is built (~180 B of flash and a little of every tick)
   card_files = true          the card's files over USB (FM1B_CARD_FILES: device/files.c; needs sd and backup): list,
                              read, write, delete, rename (tools/fm1_files.py, web/fm1files.js); about 2 KB of flash
+  mapps = true               an m-app opened from the firmware, and its answer (FM1B_MAPPS: lib/mapp.h, docs/MAPPS.md;
+                             needs sd): the FM-1 restarts into a RAM app of the m-card (a sampler) and back
   audio_aside = true         each audio half rendered into a buffer of its own and copied into the DMA's half only
                              while that half is still free (FM1B_AUDIO_ASIDE, device/audio_commit.c, Henri David's): a
                              late render leaves the half playing whole instead of tearing it. 2 KiB of RAM; off by default
@@ -323,6 +331,9 @@ app.h); the build prints what it has.
   boot_pack = true           .ram_text and .data stored LZMA-packed (tools/boot_pack.py, Melodee's; device/boot_lzma.h): the
                              boot unpacks them, the decoder's tables in the pool before it is cleared (about 9 KB of
                              flash back on a large app)
+  boot_pack = "upkr"         instead use UPKR with a CRC16 per section (device/boot_upkr.h). Needs upkr on PATH or
+                             UPKR=/path/to/upkr for device builds. Install the tested revision with:
+                             cargo install --locked --git https://github.com/exoticorn/upkr --rev a9e56d9d50d1f64cab7590f2c584a12b173e7715 upkr
   ble_stack = "own"          with ble: Optimist's own Bluetooth stack (bt/: Henri David's, docs/bt/BLE-STACK.md;
                              FM1B_BLE_OWN) instead of JieLi's libraries: nothing of the SDK's linked, no shim
   ble_pairing = true         with ble_stack = "own": pairing and an encrypted link (LE legacy pairing, Just Works),
@@ -1141,6 +1152,14 @@ def bta_mem_flags():
     return ["-DFM1B_BTA_MEM=1"] if v == "app" and CONF.get("bt_audio") else []
 
 
+def bta_buffer_flags():
+    """fm1.toml bt_audio_buffer = N (with bt_audio): N packets of the stream held back, then sent evenly (bt/br/bt_pace.c)"""
+    v = CONF.get("bt_audio_buffer", 0)
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 24:
+        raise SystemExit(f"build: fm1.toml bt_audio_buffer = {v!r}: 0 to 24 packets (8.7 ms each)")
+    return [f"-DFM1B_BTA_BUFFER={v}"] if v else []
+
+
 def bta_jobs_flags():
     """fm1.toml bt_audio_jobs = true (with bt_audio): the app runs the stream's SBC frames as render jobs (plat.h
     plat_bta_job*, FM1B_BTA_JOBS). It needs cpu2 (the jobs' lock is the two cores'), and not cpu2_fallback: a second core
@@ -1353,12 +1372,12 @@ def usb_serial_note(conf):
 
 
 def cache_ram_ways():
-    """fm1.toml cache_ram_ways: the data cache's ways used as RAM, 0 (none: off), 2, 4 or 7 (FM1B_CACHE_RAM=N in the
+    """fm1.toml cache_ram_ways: the data cache's ways used as RAM, 0 (none: off), 2, 4, 6 or 7 (FM1B_CACHE_RAM=N in the
     environment over it)"""
     v = os.environ.get("FM1B_CACHE_RAM")
     n = int(v) if v is not None and v.isdigit() else CONF.get("cache_ram_ways", 0)
-    if not isinstance(n, int) or isinstance(n, bool) or n not in (0, 2, 4, 7):
-        raise SystemExit(f"fm1.toml cache_ram_ways {n!r}: 0, 2, 4 or 7 (of the data cache's 8 ways)")
+    if not isinstance(n, int) or isinstance(n, bool) or n not in (0, 2, 4, 6, 7):
+        raise SystemExit(f"fm1.toml cache_ram_ways {n!r}: 0, 2, 4, 6 or 7 (of the data cache's 8 ways)")
     return n
 
 
@@ -1383,6 +1402,37 @@ def write_sizes(img, syms):
     sizes = {"flash": len(img), "ram": sym("_bss_end") - sym("_data_start"), "pool": sym("_pool_end") - sym("_pool_start"),
              "ramtext": sym("_rt_end") - sym("_rt_start"), "app_slot": app_slot()}
     (OUT / "sizes.json").write_text(json.dumps(sizes, indent=1) + "\n")
+
+
+def pack_ble_rf_tables(tables_bytes):
+    """UPKR-pack ble_rf_prog inside generated ble_rf_tables.h (reuses boot_upkr + cv_px at radio start)."""
+    import binascii
+    text = tables_bytes.decode("utf-8")
+    m = re.search(r"static const uint8_t ble_rf_prog\[(\d+)\]\s*=\s*\{([^}]+)\};", text, re.S)
+    if not m:
+        return tables_bytes
+    raw = bytes(int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", m.group(2)))
+    if len(raw) != int(m.group(1)):
+        raise SystemExit(f"build: ble_rf_prog length mismatch ({len(raw)} vs {m.group(1)})")
+    packed = boot_pack.pack_upkr(raw)
+    if len(packed) >= len(raw):
+        return tables_bytes
+    crc = binascii.crc_hqx(raw, 0)
+    rows = [
+        "    " + ", ".join(f"0x{b:02X}" for b in packed[i:i + 24])
+        for i in range(0, len(packed), 24)
+    ]
+    repl = (
+        "#define BLE_RF_PROG_PACKED 1\n"
+        f"#define BLE_RF_PROG_RAW_LEN {len(raw)}u\n"
+        f"#define BLE_RF_PROG_CRC16 0x{crc:04x}u\n"
+        f"static const uint8_t ble_rf_prog_pk[{len(packed)}] = {{\n"
+        + ",\n".join(rows)
+        + "\n};\n"
+        "static uint8_t (*ble_rf_prog_ptr)[BLE_RF_PROG_RAW_LEN];\n"
+        "#define ble_rf_prog (*ble_rf_prog_ptr)"
+    )
+    return (text[:m.start()] + repl + text[m.end():]).encode("utf-8")
 
 
 def wifi_own_flags(host=False):
@@ -1414,6 +1464,8 @@ def wifi_own_flags(host=False):
 def build_app():
     flags = [*CFLAGS, *FPU, *inc(BSP / "chip", BSP / "boards" / "fm1", SRC / "device", SRC / "include", SRC / "lib", APP, GEN,
                                  *(APP / d for d in CONF.get("include", []) + CONF.get("device_include", [])))]
+    if CONF.get("boot_pack") == "upkr":
+        flags.append("-DFM1B_BOOT_UPKR=1")
     if BLE and OWN:                               # the own stack: its units in the unity build (device/bt_own.c)
         flags += ["-DFM1B_BLE=1", "-DFM1B_BLE_OWN=1", *inc(SRC / "bt" / "ble", SRC / "bt" / "br")]
         if CONF.get("ble_central"):
@@ -1422,6 +1474,7 @@ def build_app():
                 flags.append("-DBLE_CENTRAL=3")
         if CONF.get("bt_audio"):                   # Bluetooth audio out (A2DP source, bt/br)
             flags += ["-DFM1B_BT_AUDIO=1", *bta_mem_flags()]
+            flags += bta_buffer_flags()            # the stream's buffer (bt_pace.c)
             flags += bta_jobs_flags()              # the app's render jobs encode the SBC frames (plat_bta_job*)
             if CONF.get("bt_log"):                 # its step-by-step lines on the radio's log (fm1_remote.py log)
                 flags.append("-DFM1B_BT_LOG=1")
@@ -1435,6 +1488,8 @@ def build_app():
             flags.append("-DBLE_DIAG=0")
         GEN.mkdir(parents=True, exist_ok=True)    # the radio's start-up program (fm1_ble_rf.h includes it)
         tables = (BSP / "chip" / "ble_rf_tables_v15.h").read_bytes()   # (Apache-2.0: JieLi's rf_init, from V15)
+        if CONF.get("boot_pack") == "upkr" and CONF.get("ble_rf_pack", True):
+            tables = pack_ble_rf_tables(tables)
         if not (GEN / "ble_rf_tables.h").exists() or (GEN / "ble_rf_tables.h").read_bytes() != tables:
             (GEN / "ble_rf_tables.h").write_bytes(tables)
     elif BLE:
@@ -1467,7 +1522,7 @@ def build_app():
         flags.append("-DFM1B_DBGSTATS=1")         # the debug stats in flash (device/dbgstats.c)
     if CONF.get("midi_stamp") and "FM1B_MIDI_STAMP" not in os.environ:
         flags.append("-DFM1B_MIDI_STAMP=1")       # MIDI in stamped where it lands (plat_midi_in_t24; unity.c)
-    for flag in ("FM1B_CDC", "FM1B_UAC", "FM1B_UAC_OUT", "FM1B_TRS", "FM1B_MIDI_STAMP", "FM1B_ERASE_SLICED"):
+    for flag in ("FM1B_CDC", "FM1B_UAC", "FM1B_UAC_OUT", "FM1B_TRS", "FM1B_MIDI_STAMP", "FM1B_ERASE_SLICED", "FM1B_BT_STATS"):
         v = os.environ.get(flag)    # unset: fm1.toml's, the app's (app.h) or the platform's default (device/unity.c)
         if v in ("0", "1"):
             flags.append(f"-D{flag}={v}")
@@ -1602,14 +1657,14 @@ def build_app():
     def symv(name):
         return int(re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M).group(1), 16)
     img = bytearray((OUT / "text.bin").read_bytes())
-    if CONF.get("boot_pack"):                     # boot_pack = true: .ram_text and .data stored LZMA-packed from _rt_load
+    if CONF.get("boot_pack"):                     # .ram_text and .data packed from _rt_load
         global BOOT_PACKED                        # (tools/boot_pack.py, Melodee's), main_fm1.c unpacks them
         raw = [(OUT / sect).read_bytes() if (OUT / sect).exists() else b"" for sect in boot_pack.SECTIONS]
         load = symv("_rt_load")
         if load % 4 or load - APP_XIP < len(img):
             raise SystemExit(f"_rt_load {load:#x}: not word aligned, or over the image")
         img += b"\xff" * (load - APP_XIP - len(img))
-        packed = boot_pack.pack_images(raw)
+        packed = boot_pack.pack_images(raw, upkr=CONF["boot_pack"] == "upkr")
         img += packed
         BOOT_PACKED = (sum(map(len, raw)), len(packed))
         img += b"\xff" * (-len(img) % 4)
@@ -1859,6 +1914,11 @@ def check(img, syms, dis, rt):
                          f"{sym('wifi_txb'):#x} / {sym('wifi_rxb'):#x} (below 0x01C20000)" + (", Ableton Link (GPL-3.0-only)" if LINK else ""))
     if os.environ.get("FM1B_POOL_SPARE", "").isdigit():   # an app's own build for itself (a demo build with mirror)
         spare = int(os.environ["FM1B_POOL_SPARE"])
+    if BOOT_PACKED:                               # the boot decoder runs from the flash alone (tools/boot_pack.py)
+        upkr = CONF.get("boot_pack") == "upkr"
+        errors += boot_pack.check_decoder(syms, dis, APP_XIP, APP_XIP + app_slot(), upkr=upkr)
+        codec = "UPKR" if upkr else "LZMA"
+        notes.append(f"boot_pack: .ram_text + .data {BOOT_PACKED[0]} B stored as {BOOT_PACKED[1]} B ({codec}, unpacked at boot)")
     if "SRAM" in LAYOUT:                          # device/app_packed.ld: one packed region, one budget
         org, size = LAYOUT["SRAM"]
         used = sym("_pool_end") - org
@@ -1866,16 +1926,10 @@ def check(img, syms, dis, rt):
                      f"free {size - used} B ({spare} kept spare)")
         if size - used < spare:                   # keep some of the SRAM spare
             errors.append(f"SRAM headroom {size - used} B < {spare} B")
-        if BOOT_PACKED:                           # the boot decoder runs from the flash alone (tools/boot_pack.py)
-            errors += boot_pack.check_decoder(syms, dis, APP_XIP, APP_XIP + app_slot())
-            notes.append(f"boot_pack: .ram_text + .data {BOOT_PACKED[0]} B stored as {BOOT_PACKED[1]} B (LZMA, unpacked at boot)")
         return errors, notes
     (_, rt_max), (_, ram), (_, pool_max) = LAYOUT["RAMTEXT"], LAYOUT["RAM"], LAYOUT["POOL"]   # (app.ld, app_wifi.ld)
     notes.append(f"image {len(img)} B; RAM code .ram_text {rt} B of {rt_max}; RAM .data+.bss {bss} B of {ram}; "
                  f"pool {pool} B of {pool_max}")
-    if BOOT_PACKED:                               # the boot decoder runs from the flash alone (tools/boot_pack.py)
-        errors += boot_pack.check_decoder(syms, dis, APP_XIP, APP_XIP + app_slot())
-        notes.append(f"boot_pack: .ram_text + .data {BOOT_PACKED[0]} B stored as {BOOT_PACKED[1]} B (LZMA, unpacked at boot)")
     if bss > ram:
         errors.append("RAM region overflow")
     if pool_max - pool < spare:                   # keep some of the pool spare
@@ -2118,8 +2172,11 @@ def opt_flags():
     flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
                                            ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"),
-                                           ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"))
+                                           ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"),
+                                           ("mapps", "FM1B_MAPPS"))
             if (CONF.get(key, key in OPT_ON) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
+    if "-DFM1B_MAPPS=1" in flags and "-DFM1B_SD=1" not in flags:
+        raise SystemExit("fm1.toml mapps needs sd = true")
     if CONF.get("usb_drive"):
         if not CONF.get("sd"):
             raise SystemExit("fm1.toml usb_drive needs sd = true")
@@ -2141,6 +2198,8 @@ def opt_flags():
         flags.append("-DFM1B_SD_CHECK=2")
     elif CONF.get("sd") and os.environ.get("FM1B_SD_CHECK") == "1":   # (a test build: every block a read stream gives
         flags.append("-DFM1B_SD_CHECK=1")                            # that starts SDCK + its number checked)
+    if CONF.get("sd_wake") and not CONF.get("sd"):   # (sd = true does it itself)
+        flags.append("-DFM1B_SD_WAKE=1")
     if CONF.get("sd") and CONF.get("sd_clock_fine"):
         flags.append("-DFM1B_SD_FINE=1")
     if CONF.get("sd") and CONF.get("sd_sck_hd"):
@@ -2340,6 +2399,8 @@ def build_web():
     emu.mkdir(parents=True, exist_ok=True)
     web_inc = [f"-I{d}" for d in (SRC / "host", SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))]
     wf = CONF.get("web_cflags", [])
+    if CONF.get("sd"):                       # (the card in memory, emu_web.c web_card_new: FatFs formats it; a card's
+        wf = [*wf, "-DFF_USE_MKFS=1", "-sALLOW_MEMORY_GROWTH=1"]   # files can be big)
     o2_objs = o2_objects("emcc", ["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],
                          emu / "o2")
     o2_objs += web_objects(["-O2", "-ffp-contract=off", "-std=gnu99", "-w", "-DPLAT_HOST", "-DPLAT_WEB", *wf, *opt_flags(), *web_inc],
@@ -2516,6 +2577,8 @@ def main():
             sys.stderr.write(r.stderr)
             raise SystemExit(f"build: conf_gen {c[0]} failed")
         CONF.update(parse_conf(r.stdout, c[0]))
+    if CONF.get("boot_pack", False) not in (False, True, "upkr"):
+        raise SystemExit('fm1.toml: boot_pack must be false, true (LZMA) or "upkr"')
     NAME = CONF.get("name", APP.name).lower()
     BLE = bool(CONF.get("ble")) and not a.no_ble
     OWN = BLE and CONF.get("ble_stack", "jieli") == "own"

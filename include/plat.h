@@ -80,12 +80,14 @@ int plat_headphones(void);             /* the headphone jack's switch (PB5: 0 wi
                                         * pass and debounced (a state counts once the pin held it 100 ms: the contact
                                         * bounces ~150 ms a plug): 1 headphones in, 0 nothing plugged; -1 not read yet (the
                                         * host: its script's "jack"). The speaker mutes itself in hardware on a plug */
-int plat_battery_charging(void);       /* the supply, read from the chip's own power registers twice a second (P33: P3_LDO5V_CON bit 5
-                                        * LDO5V_DET, P3_CHG_CON0 bit 0 CHARGE_EN, P3_CHG_READ bit 0 the charge-full flag; JieLi AC79
-                                        * SDK p33.h): 0 no 5 V on the supply pin (running on the cell), 1 5 V present and the
-                                        * chip's charger not running (full, off, or an external charger), 2 5 V present, the chip's
-                                        * charger on and not full = charging; -1 not read yet. The registers are the SDK's: not yet
-                                        * measured on an FM-1. Built for an app with APP_BATTERY_RAW (below) */
+int plat_battery_charging(void);       /* whether the battery is charging: -1, the chip cannot tell (an FM-1 has no charger line it can
+                                        * read: the charger is a separate IC; plat_battery's 4, a USB host configured, says data, not
+                                        * charge). 0 on the cell, 1 powered and not charging, 2 charging are for a board whose chip
+                                        * reads its charger. Built for an app with APP_BATTERY_RAW (below) */
+int32_t plat_battery_mv(void);         /* the cell's volts in mV from plat_battery_raw (device/batt_volts.h: 6.61 mV a count, measured on one
+                                        * unit with a meter between 3.65 and 4.14 V; the rest of the units are not), 0 = not read yet. About
+                                        * 45 mV high while a charger is connected, and lower under load (the cell's own sag). Built for an
+                                        * app with APP_BATTERY_RAW (below) */
 
 /* lights: bright buttons and keys, and dim ones (a short pulse each scan frame; a bright bit wins); glow 0 the dim
  * ones off, 1 low, 2 high. Bit NB in buttons / dim_buttons is PLAY's second, green LED */
@@ -690,6 +692,11 @@ int plat_sysex_send(const uint8_t *frame, uint32_t n);   /* 0 = queued whole; -1
 uint32_t plat_sysex_room(void);        /* the bytes of SysEx the ring takes now without a wait: 0 with no computer, the
                                         * bus asleep, or a send under way. A send that must never wait checks it */
 uint32_t plat_sysex_queued(void);      /* the bytes still in the ring, not yet read (0: all out) */
+/* from app_sysex_byte (APP_SYSEX_BYTE, below), inside a frame: the rest of it is the app's, read byte by byte there, and
+ * it is not queued for the main loop (no app_sysex for it). The main loop takes one frame a pass, so with a screen
+ * drawn every pass many small frames fill that queue, and the notes behind them wait too. Not for the platform's own
+ * frames (F0 7D 53, F0 7D 4C, the update's): taken, they are lost */
+void plat_sysex_take(void);
 /* a frame streamed as it is made, for one too long to build first (a screen mirrored as it is drawn): begin, its bytes
  * F0 .. F7 in any number of puts, end. The ring is the stream's from begin to end (no other SysEx, no note out in
  * between: keep it short), each packet going in as soon as it is whole. A put waits while the ring is full and the
@@ -1107,7 +1114,7 @@ uint32_t plat_cpu2_stack(void);        /* how deep its stack (2816 B; fm1.toml c
  * through a pointer, as any flash function. Device: the core's number register (felucca-bsp's fm1_cnum); host: 1
  * while the simulated second core runs a job (an app with APP_HOST_CPU2 has its own) */
 uint32_t plat_core(void);
-/* Cache RAM (fm1.toml cache_ram_ways = 2, 4 or 7: FM1B_CACHE_RAM; felucca-bsp's chip/fm1_cache_ram.h): that many of the
+/* Cache RAM (fm1.toml cache_ram_ways = 2, 4, 6 or 7: FM1B_CACHE_RAM; felucca-bsp's chip/fm1_cache_ram.h): that many of the
  * data cache's 8 ways of 4 KiB used as RAM at 0x01F28000, set and tested at the start before anything else runs; a
  * failed test puts the cache back and gives 0 bytes. Objects the app places there itself (section .cache_ram, NOLOAD:
  * zeroed by the test, never RAM after a failure) come first; base is what is left after them, for the app's own use
@@ -1167,7 +1174,7 @@ int app_stats_quiet(void);
  *   APP_SPLASH      void app_splash(void)         the first screen at boot, instead of the name
  *   APP_GAIN(m)     the render's gain from MASTER's position m (0..4096; default the square, m * m >> 12)
  *   APP_BATTERY_RAW (no function) plat_battery_raw and plat_battery_charging are built (the battery's reading, for
- *                   an app's own volts; whether 5 V is on the supply and the chip's charger runs)
+ *                   an app's own volts; the charging state, -1 on the FM-1)
  *   APP_CPU_KHZ     (no function) plat_cpu_khz is built (the CPU's clock)
  *   APP_CPU_396     int app_cpu_396(void)        at the start, once, before the platform's set-up (the store readable:
  *                   plat_store_head): 1 = run the CPU at 396 MHz instead of the stock 360 (the app's saved setting; fm1.toml
@@ -1184,7 +1191,8 @@ int app_stats_quiet(void);
  *                   (p: the bytes between F0 and F7); 1 = the app's. Its answers: plat_sysex_send. Main loop
  *   APP_SYSEX_BYTE  void app_sysex_byte(uint8_t b)   every byte of a SysEx from USB, F0 and F7 too (realtime bytes
  *                   left out; another status inside ends the frame, unseen here), as it comes: an app's own frames longer
- *                   than APP_SYSEX's (640 bytes between F0 and F7; a DX7 bank is 4104). In the USB interrupt: keep it short
+ *                   than APP_SYSEX's (640 bytes between F0 and F7; a DX7 bank is 4104). In the USB interrupt: keep it short.
+ *                   A frame it has recognised it can keep for itself with plat_sysex_take() (above)
  *   APP_USB_CMD     void app_usb_cmd(const uint8_t *d, uint32_t n)   a frame in the update's framing (above). Main loop
  *   APP_USB_HOST_NAME (no function) plat_usb_host_name is built (the USB host reads the device's product string)
  *   APP_REDRAW      void app_redraw(void)        draw the whole screen again at the next frame (the mirror lost a part)
@@ -1249,6 +1257,12 @@ int app_stats_quiet(void);
  * int app_backup_put(uint32_t obj, const void *src, uint32_t len) (a restore's pooled object: 1 the app staged it,
  * its flash copies are erased at the commit, and the app makes it current in app_backup_restored; 0 the flash's; < 0
  * failed). A restore refused or failed calls no app_backup_restored: the app drops what it staged (app_ui_init)
+ *
+ * The card's files over USB (fm1.toml card_files = true: device/files.c): APP_CARD_FILES_LEND (optional, app.h): the app
+ * gives the card's sector cache memory while a computer reads or writes files (plat_sd_cache: the folders and the FAT
+ * read again for every file opened otherwise, ~30 ms a file in a folder of a few hundred), with void
+ * app_card_files_lend(void), called by each request (main loop): the memory lent if it isn't yet, and taken back by the
+ * app itself once the requests have stopped (a second or two)
  *
  * Companion services over USB (fm1.toml companion = true: FM1B_COMPANION 1, device/companion.c; docs/COMPANION.md,
  * tools/fm1_companion.py): a computer asks what the firmware is and has (the platform services built, APP_NAME,
