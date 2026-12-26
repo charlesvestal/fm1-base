@@ -84,6 +84,10 @@ int plat_battery_charging(void);       /* whether the battery is charging: -1, t
                                         * read: the charger is a separate IC; plat_battery's 4, a USB host configured, says data, not
                                         * charge). 0 on the cell, 1 powered and not charging, 2 charging are for a board whose chip
                                         * reads its charger. Built for an app with APP_BATTERY_RAW (below) */
+int32_t plat_battery_mv(void);         /* the cell's volts in mV from plat_battery_raw (device/batt_volts.h: 6.61 mV a count, measured on one
+                                        * unit with a meter between 3.65 and 4.14 V; the rest of the units are not), 0 = not read yet. About
+                                        * 45 mV high while a charger is connected, and lower under load (the cell's own sag). Built for an
+                                        * app with APP_BATTERY_RAW (below) */
 
 /* lights: bright buttons and keys, and dim ones (a short pulse each scan frame; a bright bit wins); glow 0 the dim
  * ones off, 1 low, 2 high. Bit NB in buttons / dim_buttons is PLAY's second, green LED */

@@ -85,6 +85,7 @@ uint32_t plat_master(void) { return master_pos; }
 
 /* the battery: ADC ch3 (its divider), a slow average by the main loop. The stock firmware's thresholds, as X0X, melodee
  * and dxsloop use them, give 0-3 bars; there is no charger line, so a USB host means power */
+#include "batt_volts.h"                         /* its volts (plat_battery_mv) */
 static int32_t batt_raw;
 static int8_t batt_bars = -1;
 int plat_battery(void)                           /* (a level moves once the reading is 4 past its threshold) */
@@ -109,6 +110,7 @@ int32_t plat_battery_raw(void) { return batt_raw; }
  * with and without USB power differs nowhere), the PMU's LDO5V ADC channel reads about 0, and the AC7911B's QFN48 has no LDO5V
  * pin. The charger is a separate IC with its own LED. They used to be read here, and said "on the cell" while it charged. */
 int plat_battery_charging(void) { return -1; }
+int32_t plat_battery_mv(void) { return batt_mv(batt_raw); }
 #endif
 
 
