@@ -226,7 +226,7 @@ run romref "$PY" tests/romref_test.py
 run cpu2-stack "$PY" tests/cpu2_stack_test.py
 # the build's note on 64-bit multiplies beside loads (tools/build.py mul64_near_loads): what counts as the product used
 run mul64-note "$PY" tests/mul64_note_test.py
-# fm1.toml bt_audio_jobs (tools/build.py bta_jobs_flags): needs cpu2, refused with cpu2_fallback
+# fm1.toml bt_audio_jobs (tools/build.py bta_jobs_flags): needs cpu2, goes with cpu2_fallback
 run bta-jobs-flags "$PY" tests/bta_jobs_flags_test.py
 # app.h APP_RES_BASE against the app area's end (tools/build.py res_base): a region inside the app area stops the build
 run res-base "$PY" tests/res_base_test.py
