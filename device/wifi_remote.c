@@ -66,6 +66,8 @@ static struct {
     uint16_t code_port;                               /* (its port: the answer when PLAY lets it in) */
     uint32_t play_since;                              /* PLAY held since (plat_ms) while a device waits ... */
     uint8_t play_down;                                /* ... when this is 1; 2: a hold used or void, let go first */
+    volatile uint8_t play_held;                       /* a whole hold, for wr_poll to act on ... */
+    volatile uint32_t play_ip;                        /* ... for the device that waited then (0: nobody waited) */
     uint16_t code;                                    /* the code shown, 0..9999 */
     uint8_t code_tries, code_shown;
     uint32_t code_drawn, asked;                       /* the last time it was drawn; the last answer asking for it */
@@ -109,9 +111,9 @@ static void wr_new_code(uint32_t ip)
     uint8_t r[2];
     own_rand(r, 2);
     wr.code = (uint16_t)(((uint32_t)r[0] | (uint32_t)r[1] << 8) % 10000u);
+    wr.code_since = plat_ms();                        /* (before the two that say a device waits: wr_play reads them) */
     wr.code_ip = ip;
     wr.code_until = plat_ms() + WR_CODE_MS;
-    wr.code_since = plat_ms();
     wr.code_tries = 0;
     wr.code_drawn = plat_ms() - 1000u;
 }
@@ -166,7 +168,8 @@ void plat_wifi_remote_show_join(void) { wr_show_join(WR_PW_MS); }
 /* The FM-1's own PLAY (plat_buttons, the panel's: never a remote's), down or not, polled: held WR_PLAY_HOLD_MS while
  * a device waits, the hold begun after it began waiting, it lets that device in; held as long with nobody waiting, how
  * to join the network is shown. PLAY itself is always the app's: a short press works as ever, and a hold is what the
- * app sees of a held button. Returns 0 (kept for its caller) */
+ * app sees of a held button. It only notes the hold, wr_poll does the rest (an app may read its buttons in an
+ * interrupt, and the network is the main loop's). Returns 0 (kept for its caller) */
 #define WR_PLAY_HOLD_MS 2000u
 static int wr_play(int down)
 {
@@ -187,11 +190,20 @@ static int wr_play(int down)
     if (plat_ms() - wr.play_since < WR_PLAY_HOLD_MS)
         return 0;
     wr.play_down = 2;                                 /* (once a hold) */
-    if (wr_code_on())
-        wr_admit(wr.code_ip, wr.code_port);
-    else
-        wr_show_join(WR_PW_MS);                       /* nobody waiting: the network's name and password */
+    wr.play_ip = wr_code_on() ? wr.code_ip : 0u;
+    wr.play_held = 1;
     return 0;
+}
+static void wr_play_do(void)                          /* the main loop: what a whole hold asked for */
+{
+    uint32_t ip = wr.play_ip;
+    if (!wr.play_held)
+        return;
+    wr.play_held = 0;
+    if (!ip)
+        wr_show_join(WR_PW_MS);                       /* nobody waiting: the network's name and password */
+    else if (wr_code_on() && wr.code_ip == ip)        /* (still that device) */
+        wr_admit(ip, wr.code_port);
 }
 
 /* the app's way in (APP_WIFI_ADMIT, or any app): a device waits; let it in (1 done, 0 none waiting) */
@@ -352,6 +364,7 @@ static void wr_poll(void)
     static const char digits[] = "0123456789";
     if (!wr.open && plat_wifi_addr() && plat_net_udp_open(WR_PORT, wr_rx, 0) == 0)
         wr.open = 1;
+    wr_play_do();
     if (wr_code_on()) {                               /* drawn again and again: the app draws over it */
         if (plat_ms() - wr.code_drawn >= 400u) {
             char t[] = "OR CODE 0000";

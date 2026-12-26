@@ -138,6 +138,8 @@ int main(void)
 #if FM1B_WIFI_AP
     /* PLAY held 2 s with nobody waiting: the name and password for 30 s */
     wr_play(1); now += WR_PLAY_HOLD_MS; wr_play(1);
+    assert(!wr_pw_on());                                 /* (noted only: the main loop does it) */
+    wr_poll();
     assert(wr_pw_on());
     now += 500; wr_poll();
     assert(!strcmp(shown, "PASSWORD 12345678"));
@@ -246,7 +248,11 @@ int main(void)
     now += 1999;
     assert(wr_play(1) == 0 && wr_code_on());
     now += 1;
-    assert(wr_play(1) == 0 && answer() == 1 && sent_ip == B && wr_find(B) >= 0 && wr_p[wr_find(B)].port == 4002 && !wr_code_on());
+    i = sends;
+    assert(wr_play(1) == 0 && sends == i && wr_code_on() && wr_find(B) < 0);   /* noted: nothing sent from wr_play (an
+                                                          * app may read its buttons in an interrupt) */
+    wr_poll();
+    assert(answer() == 1 && sent_ip == B && wr_find(B) >= 0 && wr_p[wr_find(B)].port == 4002 && !wr_code_on());
     assert(wr_play(1) == 0 && wr_play(0) == 0);          /* (in: PLAY goes on being the app's) */
     wr_poll();
     assert(redraws == 3);
@@ -265,7 +271,9 @@ int main(void)
         now += 100;
         assert(wr_play(1) == 0);                         /* held again, now that it waits */
         now += WR_PLAY_HOLD_MS;
-        assert(wr_play(1) == 0 && wr_find(D) >= 0 && !wr_code_on());
+        assert(wr_play(1) == 0);
+        wr_poll();
+        assert(wr_find(D) >= 0 && !wr_code_on());
         /* still held: a second device asking now is not let in by that hold */
         now += 10;
         rx(0, E, 4005, note, sizeof note, 0);
@@ -276,7 +284,17 @@ int main(void)
         now += 100;
         assert(wr_play(1) == 0);
         now += WR_PLAY_HOLD_MS;
-        assert(wr_play(1) == 0 && wr_find(E) >= 0);
+        assert(wr_play(1) == 0);
+        wr_new_code(D);                                  /* another device took its place before the main loop came */
+        wr_poll();
+        assert(wr_find(E) < 0 && wr_code_on() && wr.code_ip == D);   /* the hold was for E: D is not let in */
+        wr_new_code(E);
+        now += 10;
+        assert(wr_play(0) == 0 && wr_play(1) == 0);
+        now += WR_PLAY_HOLD_MS;
+        assert(wr_play(1) == 0);
+        wr_poll();
+        assert(wr_find(E) >= 0);
         assert(wr_play(0) == 0);
         wr_poll();
     }
@@ -299,6 +317,7 @@ int main(void)
     assert(wr_find(A) < 0 && wr_find(0xC0A80410u) >= 0 && wr_find(0xC0A80413u) >= 0);
     /* a device paired: PLAY held asks for the password, but it isn't shown over a paired device's screen */
     wr_play(0); wr_play(1); now += WR_PLAY_HOLD_MS; wr_play(1); wr_play(0);
+    wr_poll();
     assert(!wr_pw_on());
     printf("wifi_remote: ok\n");
     return 0;
